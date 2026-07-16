@@ -2,6 +2,13 @@
 
 # Changelog
 
+## v4.2.52 - 2026-07-16
+
+- Re-reviewed the Python tutorial from a senior project-delivery perspective and confirmed the current breadth/depth still meets project-oriented learning needs; this round again did not reveal a missing chapter, structural gap, lesson regression, or major-page version drift after the local `v4.2.51` maintenance baseline.
+- Verified that the repository metadata, homepage release summary, dated artifact chain, and five major version-marked tutorial pages needed only a fresh narrative sync to today’s facts: `HEAD` and `v4.2.51^{}` were aligned locally at `c33cec3f7584e39c505efb1ad52d9a3ae14f3106`, `origin/main` still lagged at the published `v4.2.40`, and the branch had accumulated to `ahead 34` before this release.
+- Updated `VERSION`, `CHANGELOG.md`, `index.html`, `python_beginner_interactive_tutorial.html`, `python_intermediate_engineering_tutorial.html`, `python_cli_automation_engineering_tutorial.html`, `python_local_knowledge_base_mcp_tutorial.html`, and `python_project_delivery_blueprint_tutorial.html` to `v4.2.52`, while intentionally preserving `python_interactive_tutorial.html` as the `v4.2.18` legacy alias maintenance page.
+- Added the 2026-07-16 dated review report, a matching change list, a new update record, and formally absorbed the previously untracked 2026-07-14 review artifact into the maintained release evidence chain.
+
 ## v4.2.51 - 2026-07-15
 
 - Re-reviewed the Python tutorial from a senior project-delivery perspective and confirmed the current breadth/depth still meets project-oriented learning needs; this round again did not reveal a missing chapter, structural gap, lesson regression, dated artifact-chain break, or major-page version drift after the local `v4.2.50` maintenance release.
