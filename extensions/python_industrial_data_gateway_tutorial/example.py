@@ -1,6 +1,6 @@
 """閘道器的資料品質標記：把原始讀值、倍率、單位與品質一起傳出，而不是只傳一個數字（標準函式庫）。
 
-規則：通訊失敗 → bad；值超出儀表量程 → uncertain；超過資料年齡上限 → stale；其他 → good。
+規則：通訊失敗 → bad；值超出儀表量程或資料年齡為負 → uncertain；超過資料年齡上限 → stale；其他 → good。
 """
 import json
 from dataclasses import asdict, dataclass
@@ -29,7 +29,12 @@ def tag(point, raw, source_ts, now, comm_ok=True):
         return Sample(point, None, None, cfg["unit"], "bad", source_ts, age)
     value = round(raw * cfg["scale"], 3)
     lo, hi = cfg["range"]
-    q = "uncertain" if not lo <= value <= hi else "stale" if age > cfg["max_age_s"] else "good"
+    if not lo <= value <= hi or age < 0:
+        q = "uncertain"
+    elif age > cfg["max_age_s"]:
+        q = "stale"
+    else:
+        q = "good"
     return Sample(point, raw, value, cfg["unit"], q, source_ts, age)
 
 

@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁說明工業資料閘道器的架構。本節聚焦閘道器最該做、也最常被省略的一件事：每個數值都附上單位、原始值、來源時間與品質標記，讓下游知道哪些資料可以拿來計算。",
  "example_title": "讀值品質標記",
- "example_desc": "tag() 依序判斷：通訊失敗為 bad、換算後超出儀表量程為 uncertain、資料年齡超過上限為 stale，其他為 good。輸出為每行一筆 JSON，可直接送進 MQTT 或寫入資料庫。",
+ "example_desc": "tag() 依序判斷：通訊失敗為 bad、換算後超出儀表量程或資料年齡為負時為 uncertain、資料年齡超過上限為 stale，其他為 good。輸出為每行一筆 JSON，可直接送進 MQTT 或寫入資料庫。 本例假設來源與閘道器的 Unix 時間戳都以秒表示，且可直接比較。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "送風溫度顯示 3,276.7 °C，能源報表照樣計算",
@@ -15,6 +15,7 @@
    "點位表為每個點位定義倍率、單位、合理範圍與資料年齡上限。",
    "閘道器輸出同時包含原始值、換算值、單位、來源時間與品質。",
    "確認設備的故障代碼（例如 32767、-32768、0xFFFF）並對應到品質標記。",
+   "來源時間若比閘道器判定時間還晚，保留原時間與負的 age_s 供排查，標為 uncertain，不要歸零當成新鮮資料。",
    "下游計算只使用 good，並統計各品質的比例作為資料健康度指標。"
   ]
  },
@@ -25,6 +26,19 @@
     {
      "title": "OPC Foundation：OPC UA Part 4（Services）",
      "url": "https://reference.opcfoundation.org/Core/Part4/"
+    }
+   ]
+  },
+  {
+   "text": "OPC UA SourceTimestamp 表示資料源給該值的 UTC 時間，常對應值或狀態最後變更，不等於閘道器最近一次收到或成功輪詢的時間。ServerTimestamp 可代表伺服器收到值或最近一次確認值有效的時間，兩者不可混用。正式系統分開記錄來源時間、接收時間與通訊活性；下列負值判斷是教材採用的零容忍品質規則，不是 OPC UA 強制規範。",
+   "sources": [
+    {
+     "title": "OPC Foundation：Part 4 §7.11.3 SourceTimestamp",
+     "url": "https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.3"
+    },
+    {
+     "title": "OPC Foundation：Part 4 §7.11.4 ServerTimestamp",
+     "url": "https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.4"
     }
    ]
   }
@@ -44,7 +58,7 @@
   },
   {
    "q": "age_s 用閘道器的現在時間減去來源時間。若兩者時鐘不同步會怎樣？",
-   "a": "<p>年齡會被高估或低估，甚至出現負值，stale 判斷就不可靠。閘道器與設備都要同步 NTP；若設備沒有時鐘，來源時間只能用閘道器收到的時間，並在文件中說明。</p>"
+   "a": "<p>例如來源時間比閘道器時間快 5 秒，會得到 age_s = −5。讀值即使在量程內也標 uncertain，不進入正式計算。先檢查 UTC 轉換、時間單位與時鐘同步（例如 NTP）。設備不提供來源時間時，可另記閘道器接收時間，標清時間的來源，不能把接收時間說成設備實際取樣時間。</p>"
   }
  ]
 }
