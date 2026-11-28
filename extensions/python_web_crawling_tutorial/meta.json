@@ -10,7 +10,7 @@
   "title": "每天抓公開能源資料，被對方封鎖 IP",
   "paragraphs": [
    "某整合商每天從公用事業網站抓公開的月用電統計，程式每次都重新下載所有歷史月份，也沒有限速。對方網站把這種流量視為異常並封鎖了來源 IP，導致整批報表中斷。",
-   "改成條件請求後，未變更的月份只回 304，範例中傳輸量從 192.5 KB 降到 144.5 KB；在真實情境中，歷史月份幾乎不變，節省比例會更高。再加上 User-Agent 聯絡資訊與固定間隔，對方也能在有疑慮時聯絡，而不是直接封鎖。"
+   "條件請求讓未變更的月份回 304，不再傳本文。範例仍發出 4 次 HTTP 請求、占用 4 個限速名額；傳輸從 192,480 降到 144,480 bytes，約少 25%。若要減少請求數，優先使用供應方的增量資料、官方批次下載，或在快取仍新鮮且政策允許時直接使用快取。"
   ],
   "steps": [
    "先確認資料是否有官方 API 或開放資料下載，有就不要爬網頁。",
@@ -21,7 +21,7 @@
  },
  "updates": [
   {
-   "text": "Robots Exclusion Protocol 已在 2022 年標準化為 RFC 9309，規定同時符合多條規則時以最長（最具體）的規則為準。實測 Python 3.13.18、3.14.10、3.15.2 的 urllib.robotparser 已採最長匹配；仍在用的 3.12（實測 3.12.16）則依出現順序採第一條符合的規則，規則順序混雜時兩者結果不同。Crawl-delay 不在 RFC 9309 內，是部分網站的延伸用法。",
+   "text": "RFC 9309 規定，以符合路徑且比對位元組最多的規則為準。這個範例的實測分界在 CPython 3.13.14 與 3.14.5；3.13.13、3.14.4 仍先取第一個匹配。不能只寫「3.13 以上」。另外，Crawl-delay 不在 RFC 9309 內，是部分站方與解析工具的延伸。",
    "sources": [
     {
      "title": "RFC 9309",
@@ -30,6 +30,10 @@
     {
      "title": "Python 文件：urllib.robotparser",
      "url": "https://docs.python.org/3/library/urllib.robotparser.html"
+    },
+    {
+     "title": "CPython #138907：robotparser 的 RFC 9309 支援與回補",
+     "url": "https://github.com/python/cpython/issues/138907"
     }
    ]
   },
@@ -41,12 +45,25 @@
      "url": "https://pypi.org/project/beautifulsoup4/"
     }
    ]
+  },
+  {
+   "text": "304 不含回應本文，但仍是一筆向伺服器發出的驗證請求。",
+   "sources": [
+    {
+     "title": "RFC 9110 §15.4.5：304 Not Modified",
+     "url": "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5"
+    },
+    {
+     "title": "RFC 9111 §4.2：快取新鮮度",
+     "url": "https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2"
+    }
+   ]
   }
  ],
  "exercises": [
   {
-   "q": "把 bms-report-bot 群組的 Allow 與 Disallow 兩行對調（Disallow: / 在前），/public/energy/2026-11 還能擷取嗎？請分別用 Python 3.12 與 3.13 以上驗證。",
-   "a": "<p>Python 3.13 以上（實測 3.13.18）依 RFC 9309 採最長匹配，Allow: /public/energy/ 比 Disallow: / 更具體，判定允許。Python 3.12.13 依出現順序先遇到 Disallow: /，判定不允許。撰寫 robots.txt 時把較具體的 Allow 放在前面，兩種實作的結果才會一致；爬蟲程式也應在部署環境實測，不要假設行為。</p>"
+   "q": "把 bms-report-bot 群組的 Allow 與 Disallow 兩行對調（Disallow: / 在前），/public/energy/2026-11 還能擷取嗎？比較 CPython 3.13.13／3.13.14、3.14.4／3.14.5。",
+   "a": "<p>在 3.13.13 和 3.14.4，先命中 Disallow: /，因此拒絕。在 3.13.14 和 3.14.5，Allow: /public/energy/ 最具體，判定允許。原始順序的 Allow 本來就在前，四個版本都允許。上線要記錄完整修補版本，再用部署環境重跑；robots.txt 的許可不取代站方授權。</p>"
   },
   {
    "q": "為什麼 /admin/users 被拒絕，即使 * 群組也寫了 Disallow: /admin/？",
@@ -54,11 +71,11 @@
   },
   {
    "q": "伺服器沒有提供 ETag，只有 Last-Modified，Crawler 要怎麼改？",
-   "a": "<p>快取改存 Last-Modified 的值，請求時帶 If-Modified-Since。注意 Last-Modified 只有秒級精度，同一秒內多次更新可能漏判；若頁面很重要，可再比對內容雜湊。</p>"
+   "a": "<p>改存 Last-Modified，驗證時帶 If-Modified-Since。它只有秒級精度，同一秒內更新可能辨識不出。取得 200 的完整本文後才能用雜湊辨識變動；304 沒有本文，不能靠該回應補做雜湊驗證。</p>"
   },
   {
    "q": "若一天要抓 2,000 個頁面、Crawl-delay 為 10 秒，至少需要多少時間？可以開多執行緒加速嗎？",
-   "a": "<p>2,000 × 10 = 20,000 秒，約 5.6 小時。對同一主機開多執行緒會違反對方的速率要求，不應該這樣做。應減少需要抓的頁面（條件請求、增量抓取），或洽詢對方是否提供批次下載。</p>"
+   "a": "<p>按本範例的同主機送出間隔模型，從 t=0 起送，首末相差 (2,000−1) × 10 = 19,990 秒（5 小時 33 分 10 秒），末次完成還要加回應時間。多執行緒共用同一限速預算，不會提高允許的送出頻率；304 仍占一個名額。</p>"
   }
  ]
 }
