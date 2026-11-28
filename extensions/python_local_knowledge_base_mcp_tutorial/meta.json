@@ -49,6 +49,18 @@
   {
    "q": "check_result() 只檢查 resultType。實務上還應該檢查哪些欄位？",
    "a": "<p>依方法而定：tools/list、resources/list 等可快取的結果要有 ttlMs 與 cacheScope；tools/call 要檢查 isError 與 content／structuredContent；結果 _meta 中的 serverInfo 可用來記錄對方版本。resultType 為 input_required 時要依 inputRequests 補資料後重送原請求。</p>"
+  },
+  {
+   "q": "用範例的 request() 組一個 tools/call（工具 search_notes），分別做兩種竄改：(a) 拿掉 Mcp-Name 標頭；(b) 把 MCP-Protocol-Version 改成 2025-11-25、Mcp-Name 改成 delete_notes。check_headers() 各回傳什麼？tools/list 沒有 Mcp-Name 又如何？",
+   "a": "<p>(a) 回傳 ['Mcp-Name 與工具名稱不一致']：缺少標頭時 headers.get() 得到 None，與本文的 search_notes 不同，視為不一致。(b) 回傳兩項：版本不一致（HeaderMismatch -32020）與 Mcp-Name 不一致。tools/list 不帶 Mcp-Name 時回傳 ['OK']，因為範例只對 tools/call 比對工具名稱。三種情況都已實際執行驗證。</p><p>閘道器若以 Mcp-Name 做存取控制，(a) 這種沒有標頭的請求也應直接拒絕，而不是當成「沒有工具名稱、不必檢查」。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "閘道器只看標頭，伺服器負責比對標頭與本文",
+   "file": "diagram-header-check-sequence.svg",
+   "caption": "對應範例的 request()、check_headers() 與 check_result()，以及現場案例的繞過風險：閘道器依 Mcp-Name 放行不等於安全，伺服器端的比對才擋得住標頭與本文不一致的請求。"
   }
  ]
 }

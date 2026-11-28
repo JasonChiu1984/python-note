@@ -49,6 +49,24 @@
   {
    "q": "參數化查詢可以防止所有 SQL 相關的問題嗎？",
    "a": "<p>不行。表名、欄位名與 ORDER BY 方向不能參數化，若要依使用者輸入決定，必須用白名單對應。權限控制（例如查詢帳號只能讀特定表）也是必要的另一層防護。</p>"
+  },
+  {
+   "q": "若把 safe_path() 的 is_relative_to 換成 str(p).startswith(str(BASE))，輸入 ../reports-old/2026-11.csv 與 sub/../../reports/2026-09.csv 各會怎樣？",
+   "a": "<p>第一個解析成 /srv/bms/reports-old/2026-11.csv。字串前綴比對會誤放行，因為 \"/srv/bms/reports-old\" 確實以 \"/srv/bms/reports\" 開頭；is_relative_to 逐段比較，reports-old 不等於 reports，所以拒絕。</p><p>第二個解析成 /srv/bms/reports/2026-09.csv，兩種寫法都允許，而且這是正確結果：路徑繞出去又繞回報表目錄，最終位置仍在允許範圍內。這也說明為什麼要檢查 resolve() 之後的最終路徑，而不是檢查輸入字串裡有沒有「..」。兩個輸入都已實際執行驗證。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "safe_path() 流程：先算出最終路徑，再逐段比較",
+   "file": "diagram-safe-path-flow.svg",
+   "caption": "對應範例的 safe_path() 與三個測試輸入，另加絕對路徑與相鄰目錄 reports-old 兩個例子；路徑以 BASE = /srv/bms/reports 解析，不需要目錄實際存在。"
+  },
+  {
+   "kind": "architecture",
+   "title": "不可信輸入到三個輸出點，各有一道控制",
+   "file": "diagram-input-sinks-architecture.svg",
+   "caption": "對應範例的三段程式與現場案例：同一份不可信輸入分別流向資料庫、檔案系統與日誌，每條路徑各自需要控制；紅框是範例沒有涵蓋、仍要另外處理的情況。"
   }
  ]
 }
