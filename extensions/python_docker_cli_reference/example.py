@@ -18,6 +18,12 @@ INSPECT = [
 ]
 
 
+def healthcheck_enabled(config):
+    """判斷 inspect 的容器探針組態，不判斷目前健康狀態。"""
+    test = (config.get("Healthcheck") or {}).get("Test")
+    return bool(test and len(test) > 1 and test[0] in ("CMD", "CMD-SHELL"))
+
+
 def findings():
     ps = {row["Names"]: row for row in map(json.loads, PS_JSONL.splitlines())}
     for c in INSPECT:
@@ -25,7 +31,7 @@ def findings():
         issues = []
         if ps[name]["State"] == "restarting" or c["RestartCount"] > 5:
             issues.append(f"重啟 {c['RestartCount']} 次，先看 docker logs --tail 50 {name}")
-        if not c["Config"]["Healthcheck"]:
+        if not healthcheck_enabled(c["Config"]):
             issues.append("沒有 HEALTHCHECK")
         if c["Config"]["User"] in ("", "root", "0"):
             issues.append("以 root 執行")

@@ -3,7 +3,7 @@
   "checked": "2026-11-28",
   "intro": "本頁整理了 Docker 指令與預期輸出。本節把 docker ps 與 docker inspect 的 JSON 輸出交給 Python 檢查，一次找出現場最常見的容器問題：重啟迴圈、沒有健康檢查、以 root 執行、沒有記憶體上限與使用 :latest。",
   "example_title": "容器健康度批次檢查",
-  "example_desc": "範例內嵌兩段模擬輸出；實際使用時把 docker ps -a --format '{{json .}}' 與 docker inspect 的結果存成檔案再讀入。檢查規則可依專案增減。",
+  "example_desc": "範例內嵌兩段模擬輸出；實際使用時把 docker ps -a --format '{{json .}}' 與 docker inspect 的結果存成檔案再讀入。檢查規則可依專案增減。 檢查的是探針是否啟用，不等同於目前健康。若承襲的探針由 HEALTHCHECK NONE 明確停用，inspect 可回傳 Test: [\"NONE\"]；不能只看 Healthcheck 物件是否存在。",
   "run_note": "只需 Python 3.10 以上，無第三方套件；不需要安裝 Docker",
   "case": {
     "title": "Modbus 輪詢容器重啟 147 次，資料庫卻沒告警",
@@ -12,7 +12,7 @@
       "範例把這類問題變成可定期執行的檢查：重啟次數過多、缺少 HEALTHCHECK、以 root 執行、沒有記憶體上限，以及使用無法追溯版本的 :latest 標籤。InfluxDB 的重啟政策為 no，主機重開機後不會自動啟動，也被一併列出。"
     ],
     "steps": [
-      "每個容器都定義 HEALTHCHECK，檢查實際功能（例如最近一次成功輪詢的時間），而不只是程序存在。",
+      "先確認探針已啟用，再個別核對目前的 State.Health.Status 和功能性證據，例如最近一次成功輪詢或寫入的時間。只看到 Up，或只看到探針組態，都不代表資料持續進來。",
       "記錄部署時實際的映像 ID 或 digest；即使是具版本號的標籤也可能變動。",
       "Dockerfile 指定非 root 使用者；記憶體上限在容器執行或 Compose 設定，並以 inspect 驗證。",
       "把範例的檢查排入每日排程，結果送到既有的告警管道。"
@@ -25,6 +25,19 @@
         {
           "title": "PyPI：docker",
           "url": "https://pypi.org/project/docker/"
+        }
+      ]
+    },
+    {
+      "text": "Docker Engine 的 HealthConfig 用 Test 的首項區分 NONE、CMD 和 CMD-SHELL；容器的目前健康狀態另由 State.Health 提供。",
+      "sources": [
+        {
+          "title": "Docker Engine API：HealthConfig",
+          "url": "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/HealthConfig/"
+        },
+        {
+          "title": "Dockerfile：HEALTHCHECK",
+          "url": "https://docs.docker.com/reference/dockerfile/#healthcheck"
         }
       ]
     }
@@ -40,7 +53,7 @@
     },
     {
       "q": "若要把「重啟次數大於 5」改成「最近一小時內重啟超過 3 次」，需要哪些資料？",
-      "a": "<p>RestartCount 是累計值，無法得知時間分布。需要定期記錄 RestartCount 與時間，計算一小時內的差值；或讀取 docker events 的 die／start 事件。</p>"
+      "a": "<p>同一個容器 ID 的兩次快照相差 1 小時，計數由 147 增到 151，這一小時是 4 次；147 到 147 則是 0 次，不能因累計值高就叫做仍在重啟。容器重建（ID 改變）或計數倒退時要重設基準，不能以名稱直接相減。State 為 restarting 或新鮮資料停止更新要另行處理；用事件流時也要處理斷線與資料缺口。</p>"
     },
     {
       "q": "為什麼 :latest 被列為問題？",
@@ -49,6 +62,10 @@
     {
       "q": "把 modbus-poller 修好：加上 HEALTHCHECK、User 改成 app、記憶體上限 256 MiB（268435456）、映像改成 bms/poller:2.4.1，State 為 running。RestartCount 仍是 147，再跑 findings() 會列出什麼？",
       "a": "<p>modbus-poller 仍列出一項：「重啟 147 次，先看 docker logs --tail 50 modbus-poller」，因為條件是 State 為 restarting <strong>或</strong> RestartCount &gt; 5，而 RestartCount 是累計值，修好後不會自己變小。influxdb 的四項不變，bms-gateway 仍是 OK。已改範例資料實際執行驗證。</p><p>要讓檢查反映「現在是否還在重啟」，需記錄上次檢查時的 RestartCount，只對差值告警，或改讀 docker events 的 die／start 事件（見第 3 題）。</p>"
+    },
+    {
+      "q": "docker inspect 回傳 Healthcheck: {\"Test\": [\"NONE\"]}，是否代表探針已啟用？",
+      "a": "<p>沒有。NONE 是明確停用，雖然 Healthcheck 物件存在仍應報「沒有 HEALTHCHECK」。CMD 或 CMD-SHELL 且有指令只表示配置了探針，是否通過要看目前 State.Health.Status。</p>"
     }
   ],
   "diagrams": [
