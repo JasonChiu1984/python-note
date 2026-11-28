@@ -29,12 +29,17 @@ def read_cells(data):
     for c in root.iterfind(".//m:c", NS):
         ref, typ = c.get("r"), c.get("t")
         f, v = c.find("m:f", NS), c.find("m:v", NS)
+        cached = v.text if v is not None and v.text else None   # openpyxl 存檔時寫成空的 <v />
         if typ == "inlineStr":
             yield ref, "字串", c.find(".//m:t", NS).text
         elif f is not None:
-            yield ref, "公式", f"={f.text}，快取值 {v.text if v is not None else '無（從未在 Excel 中計算）'}"
+            yield ref, "公式", f"={f.text}，快取值 {cached or '無（從未在 Excel 中計算）'}"
+        elif typ == "s":
+            yield ref, "共用字串索引", int(cached)            # 要再查 xl/sharedStrings.xml，不能當數值
+        elif typ in (None, "n"):
+            yield ref, "數值", float(cached)
         else:
-            yield ref, "數值", float(v.text)
+            yield ref, f"其他型別 t={typ}", cached           # b 布林、e 錯誤、str 公式字串
 
 
 if __name__ == "__main__":

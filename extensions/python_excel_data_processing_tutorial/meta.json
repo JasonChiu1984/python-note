@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁用 openpyxl 處理點位表。本節打開 xlsx 的外殼看看裡面：它其實是 zip 包著 XML。理解結構後，就能明白為什麼前導零會不見、為什麼公式儲存格用 data_only=True 會讀到 None。",
  "example_title": "拆解 xlsx：字串、數值與公式",
- "example_desc": "範例產生一個只含工作表 XML 的最小 xlsx（不是完整合法的 Excel 檔，Excel 可能無法開啟，但足以示範結構），再用 zipfile 與 ElementTree 讀回。D2 的公式有快取值，D3 從未在 Excel 中計算過，所以沒有快取值。",
+ "example_desc": "範例產生一個只含工作表 XML 的最小 xlsx（不是完整合法的 Excel 檔，Excel 可能無法開啟，但足以示範結構），再用 zipfile 與 ElementTree 讀回。D2 的公式有快取值，D3 從未在 Excel 中計算過，所以沒有快取值。 read_cells() 依序判斷 inlineStr、公式、共用字串索引（t=\"s\"）與數值，其他型別原樣回報；空的 <v /> 視為沒有快取值。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "程式產生的報表，公式欄位讀回來全是空的",
@@ -45,6 +45,24 @@
   {
    "q": "用 openpyxl 讀取時，要同時取得公式與快取值該怎麼做？",
    "a": "<p>分別以 data_only=False 與 data_only=True 各載入一次：前者取得公式字串，後者取得快取值。兩者對照可以找出從未被 Excel 計算過的公式。</p>"
+  },
+  {
+   "q": "把 read_cells() 用在 openpyxl 3.1.5 存出的點表，以及一份 Excel 存的檔案（A1 是 t=\"s\" 的 <v>0</v>、B1 是 t=\"b\" 的 <v>1</v>）。若只用「inlineStr → 公式 → 其餘都是 float」三段判斷，會讀錯哪些格？",
+   "a": "<p>兩處會錯（已用 openpyxl 3.1.5 產生檔案、以兩版程式實際執行比對）：</p><ul><li>openpyxl 存檔時公式格寫成 <code>&lt;f&gt;C2&amp;gt;24&lt;/f&gt;&lt;v /&gt;</code>，&lt;v&gt; 存在但內容是空的。只檢查 <code>v is not None</code> 會印出「快取值 None」，而不是「無（從未在 Excel 中計算）」。</li><li>Excel 檔的 A1 會被讀成數值 0.0、B1 讀成 1.0。前者其實是共用字串表第 0 筆，後者是布林 TRUE。</li></ul><p>本頁範例因此先把空的 &lt;v /&gt; 當成沒有快取值，再分出 t=\"s\" 與「沒有 t 或 t=\"n\"」才轉 float，其他型別原樣回報。另外，openpyxl 3.1.5 存出的檔案沒有 xl/sharedStrings.xml，字串都以 inlineStr 寫在格內；不能假設所有 xlsx 都長這樣。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": ".xlsx 是 zip 包著 XML：點表各部分存在哪裡",
+   "file": "diagram-xlsx-package-architecture.svg",
+   "caption": "零件清單取自 openpyxl 3.1.5 存出、含一個 Table 的實際檔案。值、格式（styles.xml）與表格範圍（table1.xml）分在不同零件，所以「設成文字格式」補不回已經以數值寫入而遺失的前導零。"
+  },
+  {
+   "kind": "flow",
+   "title": "read_cells() 的儲存格分類順序",
+   "file": "diagram-read-cells-flow.svg",
+   "caption": "對應範例的 read_cells()：先排除字串與公式，再分出共用字串索引，最後才轉成數值。只有正確分類，才能判斷「公式沒有快取值」與「前導零是否還在」。"
   }
  ]
 }
