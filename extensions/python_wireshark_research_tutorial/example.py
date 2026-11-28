@@ -1,4 +1,8 @@
-"""不用 Wireshark 也能讀 pcap：產生一個含 Modbus TCP 請求的 pcap，再逐層解析（標準函式庫 struct）。"""
+"""不用 Wireshark 也能讀 pcap：產生一個含 Modbus TCP 請求的 pcap，再逐層解析（標準函式庫 struct）。
+
+只讀本範例的 classic pcap：未加 VLAN 標籤的 Ethernet／IPv4／TCP，
+每筆記錄都含完整的 FC03 請求。真實擷取要先重組 TCP，再依 MBAP Length 分框。
+"""
 import struct
 
 
@@ -16,6 +20,7 @@ def build_pcap():
 
 
 def parse(data):
+    """逐層列印本節完整 FC03 樣本，不支援一般擷取檔。"""
     magic, vmaj, vmin, _, _, snaplen, linktype = struct.unpack_from("<IHHiIII", data, 0)
     assert magic == 0xA1B2C3D4, "非 little-endian 微秒格式 pcap"
     print(f"pcap v{vmaj}.{vmin}，snaplen {snaplen}，linktype {linktype}（1 = Ethernet）")
