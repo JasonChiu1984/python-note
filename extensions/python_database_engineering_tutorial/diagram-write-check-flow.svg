@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-labelledby="dg-dbw-title dg-dbw-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dbw-title">一筆讀值寫入 reading 表時的檢查順序</title>
+  <desc id="dg-dbw-desc">對應延伸範例的三種寫入。INSERT 一筆 point_id、ts、value、quality 後，SQLite 先檢查 NOT NULL 與 CHECK：quality 不是 good、uncertain、bad 之一時拋出 IntegrityError，CHECK constraint failed，例如 ok 或大寫 GOOD，即使語句帶 ON CONFLICT 也一樣。通過後檢查主鍵 point_id 加 ts 是否已存在：不存在就新增一列，若已建立 idx_reading_ts 也一併更新索引。已存在時看語句是否帶 ON CONFLICT DO UPDATE：沒有就拋出 IntegrityError，UNIQUE constraint failed，也就是重送被拒；有就只更新 value 為 excluded.value，範例中 P001 的值變成 25.0，不會多出一列。另外，ts 單位寫錯成毫秒時不會撞到主鍵，會悄悄多出一列。</desc>
+  <defs>
+    <marker id="dg-dbw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="60" y="12" width="340" height="50" rx="25" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="230,88 400,118 230,148 60,118"/>
+    <polygon class="dg-box" points="230,178 400,208 230,238 60,208"/>
+    <polygon class="dg-box" points="230,288 400,318 230,348 60,318"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="440" y="92" width="304" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="440" y="182" width="304" height="52" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="440" y="292" width="304" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="60" y="384" width="340" height="52" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dbw-arrow)">
+    <line x1="230" y1="62" x2="230" y2="86"/>
+    <line x1="400" y1="118" x2="438" y2="118"/>
+    <line x1="230" y1="148" x2="230" y2="176"/>
+    <line x1="400" y1="208" x2="438" y2="208"/>
+    <line x1="230" y1="238" x2="230" y2="286"/>
+    <line x1="400" y1="318" x2="438" y2="318"/>
+    <line x1="230" y1="348" x2="230" y2="382"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="34" font-weight="700">INSERT INTO reading VALUES (?,?,?,?)</text>
+    <text x="230" y="52" font-size="12">point_id, ts, value, quality</text>
+    <text x="230" y="114">CHECK：quality 合法？</text>
+    <text x="230" y="131" font-size="12">good／uncertain／bad</text>
+    <text x="230" y="204">主鍵 (point_id, ts)</text>
+    <text x="230" y="220">已存在？</text>
+    <text x="230" y="314">語句帶 ON CONFLICT</text>
+    <text x="230" y="330">… DO UPDATE？</text>
+    <text x="592" y="113" font-weight="700">IntegrityError：CHECK failed</text>
+    <text x="592" y="132" font-size="12">'ok'、大寫 'GOOD' 都被拒；UPSERT 也一樣</text>
+    <text x="592" y="203" font-weight="700">新增一列</text>
+    <text x="592" y="222" font-size="12">若已建 idx_reading_ts，也一併更新索引</text>
+    <text x="592" y="313" font-weight="700">IntegrityError：UNIQUE failed</text>
+    <text x="592" y="332" font-size="12">閘道器重送被拒，呼叫端要自己處理</text>
+    <text x="230" y="405" font-weight="700">只更新 value = excluded.value</text>
+    <text x="230" y="424" font-size="12">P001 在 1795800000 的值變成 25.0，不會多一列</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="406" y="110">否</text>
+    <text x="238" y="166">是</text>
+    <text x="406" y="200">否</text>
+    <text x="238" y="268">是</text>
+    <text x="406" y="310">否</text>
+    <text x="238" y="370">是</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="440" y="392">主鍵只能擋「同一個鍵」：</text>
+    <text x="440" y="410">ts 誤寫成毫秒（1795800000000）不會撞鍵，</text>
+    <text x="440" y="428">會悄悄多出一列，要靠範圍 CHECK 擋下。</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="480">'1795800060' 這類文字會因 INTEGER 型別親和性轉成整數，仍能撞到主鍵；</text>
+    <text x="380" y="500">真正漏網的是數值合法、單位錯誤的資料。</text>
+  </g>
+</svg>

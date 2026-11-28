@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="dg-clf-title dg-clf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-clf-title">bmsctl set 決定結束碼的流程</title>
+  <desc id="dg-clf-desc">對應延伸範例的 run 函式。第一步 argparse 解析參數，若拋出 SystemExit，例如缺少 --value，就回傳結束碼 2；只有 --help 時 e.code 為 0，回傳 0。第二步檢查 value 是否在 5.0 到 15.0 之間，不在範圍內就回傳結束碼 2，此時還沒有處理任何設備；NaN 與無限大因為比較結果都是 False，也會被擋下。第三步逐台處理設備，離線的 CH-03 放進 failed，其餘放進 ok，有 --apply 時模式為 apply，否則為 dry-run。最後依清單決定結束碼：failed 為空回傳 0 全部成功；failed 不為空且 ok 為空回傳 3 全部失敗；兩者都不為空回傳 1 部分成功。每種結果都附帶 JSON 摘要。</desc>
+  <defs>
+    <marker id="dg-clf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="70" y="12" width="320" height="50" rx="25" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="230,84 390,112 230,140 70,112"/>
+    <polygon class="dg-box" points="230,166 390,194 230,222 70,194"/>
+    <rect class="dg-box" x="70" y="248" width="320" height="66" rx="6"/>
+    <polygon class="dg-box" points="230,340 390,368 230,396 70,368"/>
+    <polygon class="dg-box" points="230,422 390,450 230,478 70,450"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="440" y="88" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="170" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="440" y="344" width="300" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="440" y="426" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="70" y="506" width="320" height="50" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-clf-arrow)">
+    <line x1="230" y1="62" x2="230" y2="82"/>
+    <line x1="390" y1="112" x2="438" y2="112"/>
+    <line x1="230" y1="140" x2="230" y2="164"/>
+    <line x1="390" y1="194" x2="438" y2="194"/>
+    <line x1="230" y1="222" x2="230" y2="246"/>
+    <line x1="230" y1="314" x2="230" y2="338"/>
+    <line x1="390" y1="368" x2="438" y2="368"/>
+    <line x1="230" y1="396" x2="230" y2="420"/>
+    <line x1="390" y1="450" x2="438" y2="450"/>
+    <line x1="230" y1="478" x2="230" y2="504"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="33" font-weight="700">run(argv)</text>
+    <text x="230" y="51" font-size="12">先驗證全部參數，再碰任何設備</text>
+    <text x="230" y="117">parse_args 拋出 SystemExit？</text>
+    <text x="230" y="199">5.0 ≤ value ≤ 15.0？</text>
+    <text x="230" y="270" font-weight="700">逐台處理 devices</text>
+    <text x="230" y="288" font-size="12">離線（CH-03）→ failed，其餘 → ok</text>
+    <text x="230" y="305" font-size="12">mode：有 --apply 才是 apply，否則 dry-run</text>
+    <text x="230" y="373">failed 是空的？</text>
+    <text x="230" y="455">ok 是空的？</text>
+    <text x="590" y="109" font-weight="700">結束碼 2：用法錯誤</text>
+    <text x="590" y="127" font-size="12">例：缺 --value；只有 --help 時回傳 0</text>
+    <text x="590" y="191" font-weight="700">結束碼 2：參數超出範圍</text>
+    <text x="590" y="209" font-size="12">例：--value 20；nan、inf 的比較皆為 False</text>
+    <text x="590" y="365" font-weight="700">結束碼 0：全部成功</text>
+    <text x="590" y="383" font-size="12">例：set CH-01 CH-02 --value 7.5</text>
+    <text x="590" y="447" font-weight="700">結束碼 3：全部失敗</text>
+    <text x="590" y="465" font-size="12">例：set CH-03 --value 7.5 --apply</text>
+    <text x="230" y="527" font-weight="700">結束碼 1：部分成功</text>
+    <text x="230" y="545" font-size="12">例：CH-01 成功、CH-03 失敗（--apply --json）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="396" y="104">是</text>
+    <text x="238" y="156">否</text>
+    <text x="396" y="186">否</text>
+    <text x="238" y="238">是</text>
+    <text x="396" y="360">是</text>
+    <text x="238" y="412">否</text>
+    <text x="396" y="442">是</text>
+    <text x="238" y="496">否</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="440" y="516">四種結束碼都附 JSON 摘要（mode、ok、failed），</text>
+    <text x="440" y="534">兩個「結束碼 2」都發生在寫入任何設備之前。</text>
+    <text x="440" y="552">dry-run 也會把離線設備列進 failed。</text>
+  </g>
+</svg>

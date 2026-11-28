@@ -45,6 +45,28 @@
   {
    "q": "若排程系統只認得 0 與非 0，結束碼 1 與 3 的區分還有意義嗎？",
    "a": "<p>有。即使排程只判斷成敗，包裝腳本或告警規則可以依結束碼決定動作：1 重試失敗的設備，3 可能代表網路整體中斷要通知人員。</p>"
+  },
+  {
+   "q": "有人把範圍檢查改寫成 <code>if args.value &lt; 5.0 or args.value &gt; 15.0: return EXIT_USAGE, …</code>，看起來和範例等價。執行 <code>bmsctl set CH-01 --value nan</code> 時兩種寫法各得到什麼？",
+   "a": "<p>argparse 的 <code>type=float</code> 會把字串 <code>nan</code>、<code>inf</code> 轉成浮點數，不會報用法錯誤。範例的 <code>not 5.0 &lt;= value &lt;= 15.0</code> 對 NaN 為 True，回傳結束碼 2 與 <code>{\"error\": \"value nan 超出 5–15\"}</code>（已實際執行驗證，inf 也一樣被擋下）。改寫後的 <code>nan &lt; 5.0 or nan &gt; 15.0</code> 兩個比較都是 False，NaN 會通過檢查，被當成設定點寫進冰機。</p><p>範圍檢查要寫成「在範圍內才放行」，不要寫成「超出範圍才拒絕」；或先用 <code>math.isfinite()</code> 排除非有限值。寫測試時把 nan、inf、-inf 列為固定的邊界案例。</p>"
+  },
+  {
+   "q": "執行 <code>bmsctl set CH-01 CH-01 --value 7.5 --apply</code> 會得到什麼結果？對真實設備有什麼影響，應該怎麼處理？",
+   "a": "<p>範例回傳結束碼 0，摘要為 <code>\"ok\": [\"CH-01\", \"CH-01\"]</code>（已實際執行驗證），也就是同一台冰機被寫入兩次。寫入固定值是冪等的，結果通常相同，但會多一次通訊，摘要的成功台數也會比實際設備數多，排程據此統計會失真；若指令是「加 0.5 °C」這類相對調整，就會真的加兩次。</p><p>可在驗證階段用 <code>dict.fromkeys(args.devices)</code> 保留順序去除重複並在輸出中提示，或直接以結束碼 2 拒絕重複的設備名稱。同樣屬於「執行前完整驗證」的一部分。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "bmsctl set 決定結束碼的流程",
+   "file": "diagram-exit-code-flow.svg",
+   "caption": "對應範例的 run()：兩個「結束碼 2」都在處理設備之前回傳，所以參數錯誤不會寫入任何設備；之後只看 ok 與 failed 兩個清單是否為空，就能決定 0、1、3。"
+  },
+  {
+   "kind": "sequence",
+   "title": "夜間排程依結束碼與 JSON 摘要只重試失敗的冰機",
+   "file": "diagram-retry-sequence.svg",
+   "caption": "對應範例的第二、三個指令與現場案例：結束碼 1 告訴排程「有部分失敗」，JSON 的 failed 清單告訴它「重試哪一台」；重試仍失敗得到結束碼 3，才通知值班人員。"
   }
  ]
 }
