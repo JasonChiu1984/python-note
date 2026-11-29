@@ -24,8 +24,9 @@ db.execute("INSERT INTO reading VALUES ('P001', 1795800000, 25.0, 'good') "
            "ON CONFLICT(point_id, ts) DO UPDATE SET value=excluded.value")
 print("改用 UPSERT 後的值：", db.execute("SELECT value FROM reading WHERE point_id='P001' AND ts=1795800000").fetchone()[0])
 
-q1 = "SELECT avg(value) FROM reading WHERE point_id='P010' AND ts BETWEEN 1795800000 AND 1795803600"
-q2 = "SELECT avg(value) FROM reading WHERE ts BETWEEN 1795800000 AND 1795803600"
+# 相鄰報表用半開區間 [開始, 結束)，交界的讀值只屬於下一個區間。
+q1 = "SELECT avg(value) FROM reading WHERE point_id='P010' AND ts >= 1795800000 AND ts < 1795803600"
+q2 = "SELECT avg(value) FROM reading WHERE ts >= 1795800000 AND ts < 1795803600"
 for name, q in (("依點位＋時間", q1), ("只依時間", q2)):
     plan = " | ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + q))
     print(f"{name}：{plan}")

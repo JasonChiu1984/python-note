@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="dg-dbq-title dg-dbq-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-dbq-title">reading 表的兩棵 B-tree 與四種查詢的走法</title>
-  <desc id="dg-dbq-desc">對應延伸範例的資料表與 EXPLAIN QUERY PLAN 結果。reading 是 WITHOUT ROWID 表，資料直接存在主鍵 B-tree 中，鍵為 point_id 加 ts，同一點位的讀值依時間相鄰存放，欄位 value 與 quality 也在這裡，重複寫入檢查與 UPSERT 都靠這個鍵。之後建立的 idx_reading_ts 是第二棵 B-tree，鍵為 ts，並附帶主鍵欄 point_id，但沒有 value。查詢一：依點位加時間範圍，走 SEARCH USING PRIMARY KEY。查詢二：只依時間、還沒有時間索引時，只能 SCAN 掃過全部一萬筆。查詢三：建立時間索引後，avg(value) 走 SEARCH USING INDEX idx_reading_ts，再依主鍵回到主鍵 B-tree 取 value。查詢四：只算筆數時索引已含所需欄位，走 COVERING INDEX，不必回主鍵 B-tree。</desc>
+  <desc id="dg-dbq-desc">對應延伸範例的資料表與 EXPLAIN QUERY PLAN 結果。四個查詢的時間條件都是含起點、不含終點。reading 是 WITHOUT ROWID 表，資料直接存在主鍵 B-tree 中，鍵為 point_id 加 ts，同一點位的讀值依時間相鄰存放，欄位 value 與 quality 也在這裡，重複寫入檢查與 UPSERT 都靠這個鍵。之後建立的 idx_reading_ts 是第二棵 B-tree，鍵為 ts，並附帶主鍵欄 point_id，但沒有 value。查詢一：依點位加時間範圍，走 SEARCH USING PRIMARY KEY。查詢二：只依時間、還沒有時間索引時，只能 SCAN 掃過全部一萬筆。查詢三：建立時間索引後，avg(value) 走 SEARCH USING INDEX idx_reading_ts，再依主鍵回到主鍵 B-tree 取 value。查詢四：只算筆數時索引已含所需欄位，走 COVERING INDEX，不必回主鍵 B-tree。</desc>
   <defs>
     <marker id="dg-dbq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -25,13 +25,13 @@
   </g>
   <g fill="currentColor" text-anchor="middle">
     <text x="141" y="53" font-weight="700">① 點位＋時間範圍</text>
-    <text x="141" y="73" font-size="12">point_id = ? AND ts BETWEEN ? AND ?</text>
+    <text x="141" y="73" font-size="12">point_id = ? AND ts &gt;= ? AND ts &lt; ?</text>
     <text x="141" y="153" font-weight="700">② 只依時間（尚無時間索引）</text>
-    <text x="141" y="173" font-size="12">ts BETWEEN ? AND ?</text>
+    <text x="141" y="173" font-size="12">ts &gt;= ? AND ts &lt; ?</text>
     <text x="141" y="285" font-weight="700">③ 只依時間（已建時間索引）</text>
-    <text x="141" y="305" font-size="12">SELECT avg(value) … ts BETWEEN</text>
+    <text x="141" y="305" font-size="12">avg(value) … ts &gt;= ? AND ts &lt; ?</text>
     <text x="141" y="373" font-weight="700">④ 只數筆數</text>
-    <text x="141" y="393" font-size="12">SELECT count(*) … ts BETWEEN</text>
+    <text x="141" y="393" font-size="12">count(*) … ts &gt;= ? AND ts &lt; ?</text>
     <text x="622" y="50" font-weight="700">主鍵 B-tree（WITHOUT ROWID）</text>
     <text x="622" y="76">鍵：(point_id, ts)</text>
     <text x="622" y="98">欄位：value、quality</text>
