@@ -20,9 +20,10 @@ if __name__ == "__main__":
     print(f"冰機 {chiller_kw} kW → {chiller_kw / rt:.3f} kW/RT，COP {q / chiller_kw:.2f}")
     print(f"全廠 {plant_kw} kW → {plant_kw / rt:.3f} kW/RT，COP {q / plant_kw:.2f}")
     print()
-    print("同樣冷量下，ΔT 對冰水流量與泵浦用電的影響（泵浦功率 ∝ 流量³ 的上限估計）：")
+    print("同樣冷量下，ΔT 對冰水流量與泵浦用電的影響（同一阻力曲線、效率近似不變的立方估算）：")
     for dt in (5.5, 4.5, 3.5):
         flow = q / (CP * dt)
+        # 示意：同一摩擦主導的管路，揚程近似隨流量平方成長，整體效率近似不變。
         pump = chw_pump * (flow / 45.0) ** 3
         print(f"  ΔT {dt} °C → 流量 {flow:5.1f} L/s，冰水泵約 {pump:5.1f} kW，"
               f"全廠 {(chiller_kw + pump + cw_pump + tower) / rt:.3f} kW/RT")
