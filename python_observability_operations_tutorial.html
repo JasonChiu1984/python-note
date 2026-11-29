@@ -763,7 +763,7 @@ if __name__ == "__main__":
     <text x="230" y="460">14.4× 與 6× 取自本頁正文的教學範例門檻，</text>
     <text x="230" y="478">不是通用政策；同一組雙窗口用 AND。</text>
   </g>
-</svg><figcaption><strong>流程圖｜錯誤預算消耗速率的告警判斷流程</strong>：把範例算出的燃燒速率接到本頁正文「告警門檻」表：先確認樣本足夠，再依雙窗口條件決定呼叫值班或開工單，告警後依維度拆解。14.4× 與 6× 是正文的教學範例門檻，不是通用政策。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：從 NDJSON 日誌計算 SLI 與錯誤預算</h3><p>每行一個 JSON 事件，非輪詢事件（config_reload）先過濾。P95 用 statistics.quantiles 計算，只看成功的請求；錯誤預算消耗速率 = 實際錯誤率 ÷ 允許錯誤率。</p><p><a class="button" download href="extensions/python_observability_operations_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從結構化日誌計算 SLI：成功率、P95 延遲、錯誤預算消耗（標準函式庫）。&quot;&quot;&quot;
+</svg><figcaption><strong>流程圖｜錯誤預算消耗速率的告警判斷流程</strong>：把範例算出的燃燒速率接到本頁正文「告警門檻」表：先確認樣本足夠，再依雙窗口條件決定呼叫值班或開工單，告警後依維度拆解。14.4× 與 6× 是正文的教學範例門檻，不是通用政策。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：從 NDJSON 日誌計算 SLI 與錯誤預算</h3><p>每行一個 JSON 事件，非輪詢事件（config_reload）先過濾。P95 用 statistics.quantiles 計算，只看成功的請求；錯誤預算消耗速率 = 實際錯誤率 ÷ 允許錯誤率。 沒有輪詢時，成功率與消耗速率顯示無資料。有輪詢但全部失敗時，仍顯示 0% 成功率及錯誤明細，不計算成功延遲的 P95。</p><p><a class="button" download href="extensions/python_observability_operations_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從結構化日誌計算 SLI：成功率、P95 延遲、錯誤預算消耗（標準函式庫）。&quot;&quot;&quot;
 import json
 from statistics import quantiles
 
@@ -782,28 +782,45 @@ LOG = &quot;&quot;&quot;\
 SLO_SUCCESS = 0.99                       # 目標：99% 輪詢成功
 
 
-if __name__ == &quot;__main__&quot;:
-    polls = [r for r in map(json.loads, LOG.splitlines()) if r[&quot;event&quot;] == &quot;poll&quot;]
+def report(log):
+    polls = [r for r in map(json.loads, log.splitlines()) if r[&quot;event&quot;] == &quot;poll&quot;]
     ok = sum(r[&quot;ok&quot;] for r in polls)
-    rate = ok / len(polls)
+    rate = ok / len(polls) if polls else None
     lat = [r[&quot;ms&quot;] for r in polls if r[&quot;ok&quot;]]
-    p95 = quantiles(lat, n=20, method=&quot;inclusive&quot;)[-1]
-    budget = 1 - SLO_SUCCESS
-    burn = (1 - rate) / budget
-    print(f&quot;輪詢 {len(polls)} 次，成功率 {rate:.1%}（SLO {SLO_SUCCESS:.0%}）&quot;)
-    print(f&quot;成功請求延遲 P95 = {p95:.0f} ms，最大 {max(lat)} ms&quot;)
-    print(f&quot;錯誤預算消耗速率 {burn:.1f} 倍（&gt; 1 代表照此速度會在期限前耗盡）&quot;)
+    if rate is None:
+        print(f&quot;輪詢 0 次，成功率無資料（SLO {SLO_SUCCESS:.0%}）&quot;)
+    else:
+        print(f&quot;輪詢 {len(polls)} 次，成功率 {rate:.1%}（SLO {SLO_SUCCESS:.0%}）&quot;)
+
+    if len(lat) &gt;= 2:
+        p95 = quantiles(lat, n=20, method=&quot;inclusive&quot;)[-1]
+        print(f&quot;成功請求延遲 P95 = {p95:.0f} ms，最大 {max(lat)} ms&quot;)
+    elif lat:
+        print(f&quot;成功請求延遲 P95 無資料（1 筆：{lat[0]} ms）&quot;)
+    else:
+        print(&quot;成功請求延遲 P95 無資料（0 筆）&quot;)
+
+    if rate is None:
+        print(&quot;錯誤預算消耗速率無資料&quot;)
+    else:
+        budget = 1 - SLO_SUCCESS
+        burn = (1 - rate) / budget
+        print(f&quot;錯誤預算消耗速率 {burn:.1f} 倍（&gt; 1 代表照此速度會在期限前耗盡）&quot;)
     by_dev = {}
     for r in polls:
         by_dev.setdefault(r[&quot;device&quot;], []).append(r[&quot;ok&quot;])
     print(&quot;各設備成功率：&quot;, {d: f&quot;{sum(v) / len(v):.0%}&quot; for d, v in sorted(by_dev.items())})
     errs = [(r[&quot;ts&quot;], r[&quot;device&quot;], r[&quot;err&quot;]) for r in polls if not r[&quot;ok&quot;]]
     print(&quot;錯誤事件：&quot;, errs)
+
+
+if __name__ == &quot;__main__&quot;:
+    report(LOG)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>輪詢 9 次，成功率 77.8%（SLO 99%）
 成功請求延遲 P95 = 144 ms，最大 180 ms
 錯誤預算消耗速率 22.2 倍（&gt; 1 代表照此速度會在期限前耗盡）
 各設備成功率： {&#x27;M01&#x27;: &#x27;100%&#x27;, &#x27;M02&#x27;: &#x27;100%&#x27;, &#x27;M03&#x27;: &#x27;33%&#x27;}
-錯誤事件： [(&#x27;10:00:02&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;), (&#x27;10:00:07&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;)]</code></pre><h3>工程現場案例：整體成功率 78%，其實只有一台電表有問題</h3><p>值班儀表板顯示輪詢成功率只有 77.8%，錯誤預算以 22 倍的速度消耗，看起來整個系統都有問題。依設備拆開後發現 M01、M02 都是 100%，只有 M03 一直逾時，是那台電表的通訊線鬆脫。</p><p>結構化日誌的價值在於能事後以不同維度重新切分。若日誌只寫「poll failed」的自由文字，就很難這樣快速定位。延遲也一樣：M02 有一次 180 ms，P95 被拉到 144 ms，若 SLO 是 P95 &lt; 100 ms 就要查原因。</p><ol><li>日誌每筆事件包含固定欄位：時間、事件名稱、設備、結果、耗時、錯誤類型。</li><li>先定義 SLO（例如 99% 輪詢成功、P95 &lt; 100 ms），再從日誌計算 SLI。</li><li>告警以錯誤預算消耗速率為準，短時間高倍率與長時間中倍率各設一條規則。</li><li>整體指標異常時，依設備、地點、版本等維度拆解，找出集中的來源。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 OpenTelemetry Python SDK 最新版為 1.45.2、structlog 26.1.0。結構化日誌欄位若採 OpenTelemetry 語意慣例命名，之後接入追蹤與指標系統會比較容易。 <a href="https://pypi.org/project/opentelemetry-sdk/">來源：PyPI：opentelemetry-sdk</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 P95 只用成功請求的延遲計算？</p><details><summary>看解答</summary><p>逾時請求的 1,000 ms 是逾時設定值，不是真實延遲，混在一起會讓 P95 反映逾時設定而不是系統表現。成功率與延遲分開看，各自代表可用性與效能。</p></details></li><li><p>若 SLO 是 99%，30 天內允許失敗的比例是多少？以每 5 秒輪詢 3 台設備計，大約是多少次？</p><details><summary>看解答</summary><p>1%。30 天 × 86,400 秒 ÷ 5 × 3 台 = 1,555,200 次，允許約 15,552 次失敗。</p></details></li><li><p>錯誤預算消耗速率 22.2 倍代表什麼？</p><details><summary>看解答</summary><p>照目前的錯誤率，30 天的錯誤預算約 30 ÷ 22.2 ≈ 1.35 天就會用完。速率越高，越需要立即處理。</p></details></li><li><p>日誌最後一行 config_reload 為什麼要保留，而不是只記錄輪詢？</p><details><summary>看解答</summary><p>變更事件是排查的重要線索：若錯誤在設定重新載入後開始增加，就能快速找到原因。計算 SLI 時過濾掉，但保留在同一個日誌流中以便對照時間。</p></details></li><li><p>範例呼叫 <code>quantiles(lat, n=20, method="inclusive")</code>。若省略 method，用預設值計算同一組 7 個成功延遲，P95 會是多少？哪一個適合寫進報表？</p><details><summary>看解答</summary><p>statistics.quantiles 的預設 method 是 "exclusive"，同一組資料算出 251.4 ms（已實際執行驗證），比最大值 180 ms 還大；inclusive 則是 144.3 ms，印成 144 ms。exclusive 把資料視為母體的抽樣，會往資料範圍外推估尾端，樣本少時特別明顯；inclusive 把資料當成完整母體，結果一定落在最小值與最大值之間。</p><p>從日誌計算 SLI 時，資料就是這段期間的全部請求，用 inclusive 才不會報出一個沒有任何請求真的發生過的延遲。另外，7 筆樣本的 P95 本身就不穩定，報表上應同時列出樣本數，樣本太少時改看最大值或拉長窗口。</p></details></li><li><p>範例的 9 筆輪詢涵蓋 10:00:01 到 10:00:12，約 11 秒，燃燒速率 22.2 倍。依本頁正文的告警門檻表，這個數字能直接呼叫值班嗎？若同樣的錯誤率持續 1 小時，會用掉 30 天錯誤預算的多少？</p><details><summary>看解答</summary><p>不能。正文的快速呼叫條件是 1 小時與 5 分鐘窗口同時超過 14.4 倍；11 秒、9 筆樣本屬於「分母太小」，只要 M03 再成功一次，成功率就從 77.8% 跳到 80%，燃燒速率從 22.2 倍降到 20.0 倍，波動太大不能當作告警依據。</p><p>若錯誤率 2/9 在流量均勻的簡化下持續 1 小時，用掉 22.2 × 1 ÷ 720 ≈ 3.09% 的 30 天預算（30 天 = 720 小時，已用程式計算）；1 小時窗口的燃燒速率也會超過 14.4 倍，只要 5 分鐘窗口同樣超過，就符合正文的快速呼叫條件。實際上該做的是依設備拆解，M03 的 33% 指向單一設備的通訊問題，而不是整個系統。</p></details></li></ol></section><!-- extension:end -->
+錯誤事件： [(&#x27;10:00:02&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;), (&#x27;10:00:07&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;)]</code></pre><h3>工程現場案例：整體成功率 78%，其實只有一台電表有問題</h3><p>值班儀表板顯示輪詢成功率只有 77.8%，錯誤預算以 22 倍的速度消耗，看起來整個系統都有問題。依設備拆開後發現 M01、M02 都是 100%，只有 M03 一直逾時，是那台電表的通訊線鬆脫。</p><p>結構化日誌的價值在於能事後以不同維度重新切分。若日誌只寫「poll failed」的自由文字，就很難這樣快速定位。延遲也一樣：M02 有一次 180 ms，P95 被拉到 144 ms，若 SLO 是 P95 &lt; 100 ms 就要查原因。</p><ol><li>日誌每筆事件包含固定欄位：時間、事件名稱、設備、結果、耗時、錯誤類型。</li><li>先定義 SLO（例如 99% 輪詢成功、P95 &lt; 100 ms），再從日誌計算 SLI。</li><li>正式告警採定義好的長、短窗口與最低樣本條件。本範例的 9 筆資料只用來示範計算，不能單獨決定是否呼叫值班。</li><li>整體指標異常時，依設備、地點、版本等維度拆解，找出集中的來源。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 OpenTelemetry Python SDK 最新版為 1.45.2、structlog 26.1.0。結構化日誌欄位若採 OpenTelemetry 語意慣例命名，之後接入追蹤與指標系統會比較容易。 <a href="https://pypi.org/project/opentelemetry-sdk/">來源：PyPI：opentelemetry-sdk</a></li><li>Python 3.13 起 statistics.quantiles 接受單筆資料，較早版本至少兩筆。本範例統一要求兩筆成功延遲才算示範 P95；這不是正式告警或統計穩健性的門檻。 <a href="https://docs.python.org/3/library/statistics.html#statistics.quantiles">來源：Python statistics.quantiles</a> <a href="https://sre.google/workbook/alerting-on-slos/">來源：Google SRE：Alerting on SLOs</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 P95 只用成功請求的延遲計算？</p><details><summary>看解答</summary><p>逾時請求的 1,000 ms 是逾時設定值，不是真實延遲，混在一起會讓 P95 反映逾時設定而不是系統表現。成功率與延遲分開看，各自代表可用性與效能。</p></details></li><li><p>若 SLO 是 99%，30 天內允許失敗的比例是多少？以每 5 秒輪詢 3 台設備計，大約是多少次？</p><details><summary>看解答</summary><p>1%。30 天 × 86,400 秒 ÷ 5 × 3 台 = 1,555,200 次，允許約 15,552 次失敗。</p></details></li><li><p>錯誤預算消耗速率 22.2 倍代表什麼？</p><details><summary>看解答</summary><p>22.2 倍表示這段資料的錯誤比例約是 SLO 所允許比例的 22.2 倍。若新 30 天週期的請求量均勻、錯誤率維持且預算尚未用過，約 30 ÷ 22.2 = 1.35 天耗盡。11 秒的示範資料不是上述假設成立的證據。</p></details></li><li><p>日誌最後一行 config_reload 為什麼要保留，而不是只記錄輪詢？</p><details><summary>看解答</summary><p>變更事件是排查的重要線索：若錯誤在設定重新載入後開始增加，就能快速找到原因。計算 SLI 時過濾掉，但保留在同一個日誌流中以便對照時間。</p></details></li><li><p>沒有輪詢、全部輪詢失敗，以及只有一筆成功，報表有何不同？</p><details><summary>看解答</summary><p>沒有輪詢表示無有效分母，成功率和消耗速率無資料；99% SLO 下，全失敗是 0% 成功率、100 倍消耗速率，仍列出每台設備和錯誤。兩種情況都沒有成功延遲。只有一筆成功時列出觀測值與樣本數，不把單一值當成 P95。生產告警還要按窗口與資料量另設門檻。</p></details></li><li><p>範例呼叫 <code>quantiles(lat, n=20, method="inclusive")</code>。若省略 method，用預設值計算同一組 7 個成功延遲，P95 會是多少？哪一個適合寫進報表？</p><details><summary>看解答</summary><p>statistics.quantiles 的預設 method 是 "exclusive"，同一組資料算出 251.4 ms（已實際執行驗證），比最大值 180 ms 還大；inclusive 則是 144.3 ms，印成 144 ms。exclusive 把資料視為母體的抽樣，會往資料範圍外推估尾端，樣本少時特別明顯；inclusive 把資料當成完整母體，結果一定落在最小值與最大值之間。</p><p>從日誌計算 SLI 時，資料就是這段期間的全部請求，用 inclusive 才不會報出一個沒有任何請求真的發生過的延遲。另外，7 筆樣本的 P95 本身就不穩定，報表上應同時列出樣本數，樣本太少時改看最大值或拉長窗口。</p></details></li><li><p>範例的 9 筆輪詢涵蓋 10:00:01 到 10:00:12，約 11 秒，燃燒速率 22.2 倍。依本頁正文的告警門檻表，這個數字能直接呼叫值班嗎？若同樣的錯誤率持續 1 小時，會用掉 30 天錯誤預算的多少？</p><details><summary>看解答</summary><p>不能。正文的快速呼叫條件是 1 小時與 5 分鐘窗口同時超過 14.4 倍；11 秒、9 筆樣本屬於「分母太小」，只要 M03 再成功一次，成功率就從 77.8% 跳到 80%，燃燒速率從 22.2 倍降到 20.0 倍，波動太大不能當作告警依據。</p><p>若錯誤率 2/9 在流量均勻的簡化下持續 1 小時，用掉 22.2 × 1 ÷ 720 ≈ 3.09% 的 30 天預算（30 天 = 720 小時，已用程式計算）；1 小時窗口的燃燒速率也會超過 14.4 倍，只要 5 分鐘窗口同樣超過，就符合正文的快速呼叫條件。實際上該做的是依設備拆解，M03 的 33% 指向單一設備的通訊問題，而不是整個系統。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

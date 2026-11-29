@@ -17,20 +17,37 @@ LOG = """\
 SLO_SUCCESS = 0.99                       # 目標：99% 輪詢成功
 
 
-if __name__ == "__main__":
-    polls = [r for r in map(json.loads, LOG.splitlines()) if r["event"] == "poll"]
+def report(log):
+    polls = [r for r in map(json.loads, log.splitlines()) if r["event"] == "poll"]
     ok = sum(r["ok"] for r in polls)
-    rate = ok / len(polls)
+    rate = ok / len(polls) if polls else None
     lat = [r["ms"] for r in polls if r["ok"]]
-    p95 = quantiles(lat, n=20, method="inclusive")[-1]
-    budget = 1 - SLO_SUCCESS
-    burn = (1 - rate) / budget
-    print(f"輪詢 {len(polls)} 次，成功率 {rate:.1%}（SLO {SLO_SUCCESS:.0%}）")
-    print(f"成功請求延遲 P95 = {p95:.0f} ms，最大 {max(lat)} ms")
-    print(f"錯誤預算消耗速率 {burn:.1f} 倍（> 1 代表照此速度會在期限前耗盡）")
+    if rate is None:
+        print(f"輪詢 0 次，成功率無資料（SLO {SLO_SUCCESS:.0%}）")
+    else:
+        print(f"輪詢 {len(polls)} 次，成功率 {rate:.1%}（SLO {SLO_SUCCESS:.0%}）")
+
+    if len(lat) >= 2:
+        p95 = quantiles(lat, n=20, method="inclusive")[-1]
+        print(f"成功請求延遲 P95 = {p95:.0f} ms，最大 {max(lat)} ms")
+    elif lat:
+        print(f"成功請求延遲 P95 無資料（1 筆：{lat[0]} ms）")
+    else:
+        print("成功請求延遲 P95 無資料（0 筆）")
+
+    if rate is None:
+        print("錯誤預算消耗速率無資料")
+    else:
+        budget = 1 - SLO_SUCCESS
+        burn = (1 - rate) / budget
+        print(f"錯誤預算消耗速率 {burn:.1f} 倍（> 1 代表照此速度會在期限前耗盡）")
     by_dev = {}
     for r in polls:
         by_dev.setdefault(r["device"], []).append(r["ok"])
     print("各設備成功率：", {d: f"{sum(v) / len(v):.0%}" for d, v in sorted(by_dev.items())})
     errs = [(r["ts"], r["device"], r["err"]) for r in polls if not r["ok"]]
     print("錯誤事件：", errs)
+
+
+if __name__ == "__main__":
+    report(LOG)
