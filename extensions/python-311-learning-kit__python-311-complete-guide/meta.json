@@ -1,76 +1,76 @@
 {
- "lang": "zh",
- "checked": "2026-11-29",
- "min_python": [
-  3,
-  11
- ],
- "intro": "3.11 最常被工程專案用到的是 asyncio.TaskGroup、except* 與 tomllib。本節把三者放在同一個輪詢情境：從 TOML 讀取設備清單，同時輪詢，並依例外類型分別處理。",
- "example_title": "TaskGroup、except* 與 tomllib",
- "example_desc": "M01 正常、M02 會逾時、M03 立即拒絕連線。注意輸出：M03 一失敗，TaskGroup 就取消其他任務，所以 M01 雖然只要 0.01 秒也沒有結果，M02 也來不及逾時。這是 TaskGroup「一個失敗、全部取消」的語意。",
- "run_note": "需要 Python 3.11 以上",
- "case": {
-  "title": "一台設備離線，整批輪詢都沒有資料",
-  "paragraphs": [
-   "某專案把 asyncio.gather 改成 TaskGroup 後，發現只要一台設備拒絕連線，同一批其他設備的讀值全部消失。這不是錯誤，而是 TaskGroup 的設計：適合「全部成功才有意義」的工作，例如同一筆交易的多個步驟。",
-   "設備輪詢通常希望各自獨立：在 read() 內部捕捉例外並回傳品質為 bad 的結果，讓 TaskGroup 只處理真正的程式錯誤；或者每台設備各自一個 TaskGroup。"
+  "lang": "zh",
+  "checked": "2026-11-29",
+  "min_python": [
+    3,
+    11
   ],
-  "steps": [
-   "決定一批工作是「全有全無」還是「各自獨立」。",
-   "各自獨立的工作在協程內部處理預期內的例外（逾時、拒絕連線）。",
-   "用 except* 依類型處理 ExceptionGroup，避免只看第一個例外。",
-   "設定檔改用 tomllib 讀取，不再需要第三方 toml 套件。"
-  ]
- },
- "updates": [
-  {
-   "text": "Python 3.11 的最後一個 bugfix 版本是 2024 年 4 月的 3.11.9，之後只發布安全性修補，預計 2027 年 10 月終止支援。新專案建議至少使用 3.13。",
-   "sources": [
+  "intro": "3.11 最常被工程專案用到的是 asyncio.TaskGroup、except* 與 tomllib。本節把三者放在同一個輪詢情境：從 TOML 讀取設備清單，同時輪詢，並依例外類型分別處理。",
+  "example_title": "TaskGroup、except* 與 tomllib",
+  "example_desc": "本次 M03 立即拒絕連線。TaskGroup 取消仍在執行的 M01、M02 並等待收尾；M01 尚未完成，M02 還沒到逾時門檻。若有任務先完成，結果仍可保留。",
+  "run_note": "需要 Python 3.11 以上",
+  "case": {
+    "title": "一台拒絕連線時，其他設備還沒讀完",
+    "paragraphs": [
+      "任務拋出 CancelledError 以外的例外時，TaskGroup 取消還沒完成的同組任務並等待收尾。已完成的結果仍可保留，已寫入的資料不會自動回復。若要求整批提交，先收集與驗證結果，再用資料庫交易一次寫入。",
+      "若設備讀值彼此獨立，在 read() 內只捕捉預期的通訊錯誤（例如拒絕連線或逾時），回傳帶設備名稱與 bad 品質的結果。不要吞掉非預期的程式錯誤；收到取消時完成必要清理後讓取消繼續傳遞。"
+    ],
+    "steps": [
+      "決定哪些失敗要取消未完成的同組任務，哪些只影響單台設備的讀值。",
+      "各自獨立的工作在協程內部處理預期內的例外（逾時、拒絕連線）。",
+      "用 except* 依類型處理 ExceptionGroup，避免只看第一個例外。",
+      "設定檔改用 tomllib 讀取，不再需要第三方 toml 套件。"
+    ]
+  },
+  "updates": [
     {
-     "title": "Python 文件：Status of Python versions",
-     "url": "https://devguide.python.org/versions/"
+      "text": "Python 3.11 的最後一個 bugfix 版本是 2024 年 4 月的 3.11.9，之後只發布安全性修補，預計 2027 年 10 月終止支援。新專案建議至少使用 3.13。",
+      "sources": [
+        {
+          "title": "Python 文件：Status of Python versions",
+          "url": "https://devguide.python.org/versions/"
+        },
+        {
+          "title": "PEP 664：Python 3.11 Release Schedule",
+          "url": "https://peps.python.org/pep-0664/"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "q": "要讓 M01 的結果保留下來，最簡單的改法是什麼？",
+      "a": "<p>在 read() 內用 try/except 捕捉 ConnectionError 與 TimeoutError，回傳 (name, None) 之類的結果而不是丟出例外。TaskGroup 就不會取消其他任務。</p>"
     },
     {
-     "title": "PEP 664：Python 3.11 Release Schedule",
-     "url": "https://peps.python.org/pep-0664/"
+      "q": "如果把 M03 的 delay 改成 0.03（不再拒絕連線），輸出會變成什麼？",
+      "a": "<p>M01 與 M03 成功，M02 在 0.05 秒逾時。TaskGroup 收到 TimeoutError 後取消其他任務，但此時 M01、M03 已經完成，結果仍會保留；輸出「逾時 1 台」與兩台的成功結果。</p>"
+    },
+    {
+      "q": "except* TimeoutError 與 except TimeoutError 有何不同？",
+      "a": "<p>except* 用來匹配 ExceptionGroup 內的例外，可以同時進入多個 except* 區塊；一般 except 只匹配單一例外，對 TaskGroup 丟出的 ExceptionGroup 不會生效。</p>"
+    },
+    {
+      "q": "tomllib 可以寫入 TOML 嗎？",
+      "a": "<p>不行，tomllib 只能讀取。需要寫入時使用第三方套件，例如 tomli-w。</p>"
+    },
+    {
+      "q": "把 M01 的 delay 也改成 -1（M01、M03 都拒絕連線），輸出會變成什麼？為什麼 TaskGroup 已經要取消其他任務，群組裡卻有兩個例外？",
+      "a": "<p>輸出「連線錯誤： ['M01 拒絕連線', 'M03 拒絕連線']」與「成功： {}」（已用 Python 3.11.18 與 3.13 實際執行驗證）。兩台都在任務的第一步、還沒遇到任何 await 就丟出例外。M01 失敗後，TaskGroup 的處理是透過任務的完成回呼進行，回呼要等事件迴圈排到才執行；在那之前 M02、M03 的第一步已經跑完，M03 也丟出了例外。</p><p>這次兩項失敗都發生在取消生效前，所以 except* ConnectionError 一次取得兩個例外。清理階段若另外拋出非取消例外，也可能納入例外群組。寫告警或日誌時要逐一處理 <code>eg.exceptions</code>，不要只記第一個。</p> <p>這是本範例使用預設事件迴圈時觀察到的結果，不保證並行例外的數量或順序。請記錄設備識別與錯誤類型，不依賴例外在群組中的位置。</p>"
     }
-   ]
-  }
- ],
- "exercises": [
-  {
-   "q": "要讓 M01 的結果保留下來，最簡單的改法是什麼？",
-   "a": "<p>在 read() 內用 try/except 捕捉 ConnectionError 與 TimeoutError，回傳 (name, None) 之類的結果而不是丟出例外。TaskGroup 就不會取消其他任務。</p>"
-  },
-  {
-   "q": "如果把 M03 的 delay 改成 0.03（不再拒絕連線），輸出會變成什麼？",
-   "a": "<p>M01 與 M03 成功，M02 在 0.05 秒逾時。TaskGroup 收到 TimeoutError 後取消其他任務，但此時 M01、M03 已經完成，結果仍會保留；輸出「逾時 1 台」與兩台的成功結果。</p>"
-  },
-  {
-   "q": "except* TimeoutError 與 except TimeoutError 有何不同？",
-   "a": "<p>except* 用來匹配 ExceptionGroup 內的例外，可以同時進入多個 except* 區塊；一般 except 只匹配單一例外，對 TaskGroup 丟出的 ExceptionGroup 不會生效。</p>"
-  },
-  {
-   "q": "tomllib 可以寫入 TOML 嗎？",
-   "a": "<p>不行，tomllib 只能讀取。需要寫入時使用第三方套件，例如 tomli-w。</p>"
-  },
-  {
-   "q": "把 M01 的 delay 也改成 -1（M01、M03 都拒絕連線），輸出會變成什麼？為什麼 TaskGroup 已經要取消其他任務，群組裡卻有兩個例外？",
-   "a": "<p>輸出「連線錯誤： ['M01 拒絕連線', 'M03 拒絕連線']」與「成功： {}」（已用 Python 3.11.18 與 3.13 實際執行驗證）。兩台都在任務的第一步、還沒遇到任何 await 就丟出例外。M01 失敗後，TaskGroup 的處理是透過任務的完成回呼進行，回呼要等事件迴圈排到才執行；在那之前 M02、M03 的第一步已經跑完，M03 也丟出了例外。</p><p>所以 ExceptionGroup 會收集「取消生效前已經失敗」的所有任務，except* ConnectionError 一次拿到兩個。寫告警或日誌時要逐一處理 <code>eg.exceptions</code>，不要只記第一個。</p>"
-  }
- ],
- "diagrams": [
-  {
-   "kind": "sequence",
-   "title": "一台拒絕連線，TaskGroup 取消整批輪詢",
-   "file": "diagram-taskgroup-cancel-sequence.svg",
-   "caption": "對應範例輸出：M03 第一步就丟出 ConnectionRefusedError，TaskGroup 隨即取消還在等待的 M01、M02。M02 收到的是 CancelledError，不是 TimeoutError，所以 except* TimeoutError 不會進入，三台都沒有結果。"
-  },
-  {
-   "kind": "flow",
-   "title": "except* 分流與結果收集",
-   "file": "diagram-except-star-flow.svg",
-   "caption": "對應 main() 的 try／except* 與後面的迴圈：兩個 except* 可以先後都執行，沒被匹配的例外會包成新群組往外拋。收集結果時要同時檢查 done、cancelled 與 exception()，直接呼叫 result() 會在被取消的任務上丟出 CancelledError。"
-  }
- ]
+  ],
+  "diagrams": [
+    {
+      "kind": "sequence",
+      "title": "一台拒絕連線，TaskGroup 取消尚未完成的輪詢",
+      "file": "diagram-taskgroup-cancel-sequence.svg",
+      "caption": "對應範例輸出：M03 第一步就丟出 ConnectionRefusedError，TaskGroup 隨即取消還在等待的 M01、M02。M02 收到的是 CancelledError，不是 TimeoutError，所以 except* TimeoutError 不會進入，三台都沒有結果。"
+    },
+    {
+      "kind": "flow",
+      "title": "except* 分流與結果收集",
+      "file": "diagram-except-star-flow.svg",
+      "caption": "對應 main() 的 try／except* 與後面的迴圈：兩個 except* 可以先後都執行，沒被匹配的例外會包成新群組往外拋。收集結果時要同時檢查 done、cancelled 與 exception()，直接呼叫 result() 會在被取消的任務上丟出 CancelledError。"
+    }
+  ]
 }

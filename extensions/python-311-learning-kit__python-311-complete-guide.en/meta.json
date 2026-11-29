@@ -1,76 +1,76 @@
 {
- "lang": "en",
- "checked": "2026-11-29",
- "min_python": [
-  3,
-  11
- ],
- "intro": "The 3.11 features engineering projects use most are asyncio.TaskGroup, except* and tomllib. This section combines them in one polling scenario: read a device list from TOML, poll concurrently, and handle failures by exception type.",
- "example_title": "TaskGroup, except* and tomllib",
- "example_desc": "M01 is healthy, M02 times out and M03 refuses the connection at once. Note the output: as soon as M03 fails, TaskGroup cancels the other tasks, so M01 returns nothing even though it needs only 0.01 s, and M02 never reaches its timeout. That is TaskGroup's one-fails-all-cancel semantics.",
- "run_note": "needs Python 3.11 or later",
- "case": {
-  "title": "One device goes offline and the whole batch loses its data",
-  "paragraphs": [
-   "A project replaced asyncio.gather with TaskGroup and found that one device refusing a connection wiped out the readings of every other device in the batch. This is by design: TaskGroup suits work that only makes sense when every part succeeds, such as the steps of one transaction.",
-   "Device polling usually wants independent results. Catch expected exceptions inside read() and return a reading with bad quality, so TaskGroup only sees real programming errors; or give each device its own TaskGroup."
+  "lang": "en",
+  "checked": "2026-11-29",
+  "min_python": [
+    3,
+    11
   ],
-  "steps": [
-   "Decide whether a batch is all-or-nothing or independent.",
-   "For independent work, handle expected exceptions (timeouts, refused connections) inside the coroutine.",
-   "Use except* to handle every exception in an ExceptionGroup, not just the first.",
-   "Read configuration with tomllib; no third-party toml package is needed."
-  ]
- },
- "updates": [
-  {
-   "text": "Python 3.11's last bugfix release was 3.11.9 in April 2024; since then it has received security fixes only, and it is expected to reach end of life in October 2027. New projects should use 3.13 or later.",
-   "sources": [
+  "intro": "The 3.11 features engineering projects use most are asyncio.TaskGroup, except* and tomllib. This section combines them in one polling scenario: read a device list from TOML, poll concurrently, and handle failures by exception type.",
+  "example_title": "TaskGroup, except* and tomllib",
+  "example_desc": "In this run, M03 immediately refuses the connection. TaskGroup cancels and awaits the still-running M01 and M02; M01 never finishes and M02 never reaches its timeout. A task that had already finished would keep its result.",
+  "run_note": "needs Python 3.11 or later",
+  "case": {
+    "title": "One device fails before the other readings finish",
+    "paragraphs": [
+      "When a task raises an exception other than CancelledError, TaskGroup cancels unfinished siblings and waits for their cleanup. It does not undo completed results or writes. If the batch must be atomic, gather and validate its results first, then commit them in a database transaction.",
+      "For independent polling, catch expected transport errors such as refusal and timeout in read() and return a bad-quality result with the device identity. Keep unexpected defects distinct, and let cancellation propagate after cleanup."
+    ],
+    "steps": [
+      "Decide which failures should cancel unfinished siblings and which are independent device outcomes.",
+      "For independent work, handle expected exceptions (timeouts, refused connections) inside the coroutine.",
+      "Use except* to handle every exception in an ExceptionGroup, not just the first.",
+      "Read configuration with tomllib; no third-party toml package is needed."
+    ]
+  },
+  "updates": [
     {
-     "title": "Python Developer's Guide: Status of Python versions",
-     "url": "https://devguide.python.org/versions/"
+      "text": "Python 3.11's last bugfix release was 3.11.9 in April 2024; since then it has received security fixes only, and it is expected to reach end of life in October 2027. New projects should use 3.13 or later.",
+      "sources": [
+        {
+          "title": "Python Developer's Guide: Status of Python versions",
+          "url": "https://devguide.python.org/versions/"
+        },
+        {
+          "title": "PEP 664: Python 3.11 Release Schedule",
+          "url": "https://peps.python.org/pep-0664/"
+        }
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "q": "What is the simplest change that keeps M01's result?",
+      "a": "<p>Catch ConnectionError and TimeoutError inside read() and return something like (name, None) instead of raising. TaskGroup then has no reason to cancel the other tasks.</p>"
     },
     {
-     "title": "PEP 664: Python 3.11 Release Schedule",
-     "url": "https://peps.python.org/pep-0664/"
+      "q": "If M03's delay becomes 0.03 (no refusal), what is printed?",
+      "a": "<p>M01 and M03 succeed and M02 times out at 0.05 s. When TaskGroup receives the TimeoutError the other two have already finished, so their results are kept: \"1 device(s) timed out\" plus two successful readings.</p>"
+    },
+    {
+      "q": "How does except* TimeoutError differ from except TimeoutError?",
+      "a": "<p>except* matches exceptions inside an ExceptionGroup and several except* clauses can run for one group. A plain except matches a single exception and does not catch the ExceptionGroup raised by TaskGroup.</p>"
+    },
+    {
+      "q": "Can tomllib write TOML?",
+      "a": "<p>No, it only reads. Use a third-party package such as tomli-w to write.</p>"
+    },
+    {
+      "q": "Change M01's delay to -1 as well, so both M01 and M03 refuse the connection. What is printed? Why does the group hold two exceptions when the TaskGroup is already cancelling the other tasks?",
+      "a": "<p>It prints \"Connection errors: ['M01 refused the connection', 'M03 refused the connection']\" and \"Succeeded: {}\" (verified by running it on Python 3.11.18 and 3.13). Both tasks raise on their first step, before reaching any await. The TaskGroup reacts to M01's failure through the task's done callback, and that callback runs only when the event loop gets to it; by then M02 and M03 have already run their first step, and M03 has raised too.</p><p>In this run, the group contains both ConnectionError instances because both tasks failed before cancellation took effect. A task that raises a different error during cleanup can also contribute an exception. When you write alerts or logs, handle every item in <code>eg.exceptions</code>, not only the first one.</p> <p>This is the outcome observed with the default event loop in this fixture, not a promise about the number or order of concurrent exceptions. Log the device identity and error type, not the position in the exception group.</p>"
     }
-   ]
-  }
- ],
- "exercises": [
-  {
-   "q": "What is the simplest change that keeps M01's result?",
-   "a": "<p>Catch ConnectionError and TimeoutError inside read() and return something like (name, None) instead of raising. TaskGroup then has no reason to cancel the other tasks.</p>"
-  },
-  {
-   "q": "If M03's delay becomes 0.03 (no refusal), what is printed?",
-   "a": "<p>M01 and M03 succeed and M02 times out at 0.05 s. When TaskGroup receives the TimeoutError the other two have already finished, so their results are kept: \"1 device(s) timed out\" plus two successful readings.</p>"
-  },
-  {
-   "q": "How does except* TimeoutError differ from except TimeoutError?",
-   "a": "<p>except* matches exceptions inside an ExceptionGroup and several except* clauses can run for one group. A plain except matches a single exception and does not catch the ExceptionGroup raised by TaskGroup.</p>"
-  },
-  {
-   "q": "Can tomllib write TOML?",
-   "a": "<p>No, it only reads. Use a third-party package such as tomli-w to write.</p>"
-  },
-  {
-   "q": "Change M01's delay to -1 as well, so both M01 and M03 refuse the connection. What is printed? Why does the group hold two exceptions when the TaskGroup is already cancelling the other tasks?",
-   "a": "<p>It prints \"Connection errors: ['M01 refused the connection', 'M03 refused the connection']\" and \"Succeeded: {}\" (verified by running it on Python 3.11.18 and 3.13). Both tasks raise on their first step, before reaching any await. The TaskGroup reacts to M01's failure through the task's done callback, and that callback runs only when the event loop gets to it; by then M02 and M03 have already run their first step, and M03 has raised too.</p><p>So the ExceptionGroup collects every task that failed before the cancellation took effect, and except* ConnectionError receives both. When you write alerts or logs, handle every item in <code>eg.exceptions</code>, not only the first one.</p>"
-  }
- ],
- "diagrams": [
-  {
-   "kind": "sequence",
-   "title": "One refused connection cancels the whole TaskGroup poll",
-   "file": "diagram-taskgroup-cancel-sequence.svg",
-   "caption": "Matches the example output: M03 raises ConnectionRefusedError on its first step, and the TaskGroup cancels M01 and M02 while they are still waiting. M02 gets CancelledError, not TimeoutError, so except* TimeoutError is never entered and no device has a result."
-  },
-  {
-   "kind": "flow",
-   "title": "How except* splits the group and how results are collected",
-   "file": "diagram-except-star-flow.svg",
-   "caption": "Matches the try/except* in main() and the loop after it: both except* blocks can run in turn, and anything unmatched is re-raised in a new group. When collecting results, check done, cancelled and exception() together; calling result() on a cancelled task raises CancelledError."
-  }
- ]
+  ],
+  "diagrams": [
+    {
+      "kind": "sequence",
+      "title": "One refused connection cancels the unfinished polls",
+      "file": "diagram-taskgroup-cancel-sequence.svg",
+      "caption": "Matches the example output: M03 raises ConnectionRefusedError on its first step, and the TaskGroup cancels M01 and M02 while they are still waiting. M02 gets CancelledError, not TimeoutError, so except* TimeoutError is never entered and no device has a result."
+    },
+    {
+      "kind": "flow",
+      "title": "How except* splits the group and how results are collected",
+      "file": "diagram-except-star-flow.svg",
+      "caption": "Matches the try/except* in main() and the loop after it: both except* blocks can run in turn, and anything unmatched is re-raised in a new group. When collecting results, check done, cancelled and exception() together; calling result() on a cancelled task raises CancelledError."
+    }
+  ]
 }
