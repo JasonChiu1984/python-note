@@ -1004,7 +1004,7 @@ if tagged_hash != record_hash(content) or length != str(len(content)):
 </section>
 <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明打包與發布工程。本節把發布前最常出錯的檢查寫成程式：版本號是否為 PEP 440 的標準寫法、是否大於已發行的版本、wheel 檔名代表什麼，以及產生校驗用的 SHA256SUMS。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-pvg-title dg-pvg-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-pvg-title">候選版本號的發行前檢查</title>
-  <desc id="dg-pvg-desc">對應延伸範例主程式。候選版本字串先檢查是否符合 PEP 440 的標準寫法。不是標準寫法時，再看 normalize() 能否判讀：能判讀的寫法例如 v2.5.0 會被工具正規化為 2.5.0、2.5.0-beta 會變成 2.5.0b0，仍然拒絕並要求改寫成標準寫法；判讀不了的例如 release-2.5 或 2.5.0-1，拒絕並改用 packaging.version 確認。是標準寫法時，再比較是否大於已發行的最後一版 2.4.1：2.4.1 是重用、2.4.0 是倒退，都拒絕；2.5.0rc1 與 2.5.0 可發行，接著建置 sdist 與 wheel 並產生 SHA256SUMS。能被正規化不等於可以發行，標籤、檔名與套件庫應該是同一個字串。</desc>
+  <desc id="dg-pvg-desc">對應延伸範例主程式。候選版本字串先檢查是否符合 PEP 440 的標準寫法。不是標準寫法時，再看 normalize() 能否判讀：能判讀的寫法例如 v2.5.0 會被工具正規化為 2.5.0、2.5.0-beta 會變成 2.5.0b0，仍然拒絕並要求改寫成標準寫法；判讀不了的例如 release-2.5 或 2.5.0-1，拒絕並改用 packaging.version 確認。是標準寫法時，實務仍應用 packaging.version.Version 比較。教學比較鍵只接受三段版號及 a、b、rc，遇到 post、dev、local、epoch 或不同段數會明確拒絕，不會截短當成正式版。支援格式再比較是否大於已發行的最後一版 2.4.1：2.4.1 是重用、2.4.0 是倒退，都拒絕；2.5.0rc1 與 2.5.0 可發行，接著建置 sdist 與 wheel 並產生 SHA256SUMS。能被正規化不等於可以發行，標籤、檔名與套件庫應該是同一個字串。</desc>
   <defs>
     <marker id="dg-pvg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -1061,9 +1061,9 @@ if tagged_hash != record_hash(content) or length != str(len(content)):
   </g>
   <g fill="currentColor" font-size="12" text-anchor="middle">
     <text x="450" y="440">能被正規化不等於可以發行：Git 標籤、wheel 檔名與套件庫頁面應該是同一個字串。</text>
-    <text x="450" y="460">判讀不了的字串一律拒絕，不要讓檢查程式猜。</text>
+    <text x="450" y="460">此圖的比較範例限 x.y.z 與 a/b/rc；其他格式交由 packaging.version.Version。</text>
   </g>
-</svg><figcaption><strong>流程圖｜候選版本號的發行前檢查</strong>：對應範例主程式：先看是不是標準寫法；能被正規化的寫法（v2.5.0、2.5.0-beta）也要求改寫，讓標籤、檔名與套件庫一致；判讀不了的直接拒絕。通過後才比較是否大於已發行的最後一版，最後建置並產生 SHA256SUMS。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：版本號、wheel 檔名與 SHA256SUMS</h3><p>CANONICAL 採用版本規格附錄的標準寫法正規表示式（另加 local 版本）。v2.5.0、2.5.0-beta 這類寫法其實能被安裝工具接受，只是會被正規化成 2.5.0、2.5.0b0；normalize() 只示範前導 v、大小寫、分隔符號與 alpha／beta 拼法幾條常見規則，完整解析與比較請使用 packaging.version。wheel_info() 拆解檔名中的套件、版本與相容性標籤。範例的成品內容為示意。</p><p><a class="button" download href="extensions/python_packaging_release_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;發行前檢查：版本號是否為 PEP 440 標準寫法、版本遞增、wheel 檔名解析與 SHA256SUMS 產生（標準函式庫）。&quot;&quot;&quot;
+</svg><figcaption><strong>流程圖｜候選版本號的發行前檢查</strong>：對應範例主程式：先看是不是標準寫法；能被正規化的寫法（v2.5.0、2.5.0-beta）也要求改寫，讓標籤、檔名與套件庫一致；判讀不了的直接拒絕。通過後，僅三段版號與 a/b/rc 可進入示範比較；正式發行以 packaging.version.Version 比較是否大於已發行的最後一版，最後建置並產生 SHA256SUMS。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：版本號、wheel 檔名與 SHA256SUMS</h3><p>CANONICAL 採用版本規格附錄的標準寫法正規表示式（另加 local 版本）。v2.5.0、2.5.0-beta 這類寫法其實能被安裝工具接受，只是會被正規化成 2.5.0、2.5.0b0；normalize() 只示範前導 v、大小寫、分隔符號與 alpha／beta 拼法幾條常見規則，完整解析與比較請使用 packaging.version。wheel_info() 拆解檔名中的套件、版本與相容性標籤。範例的成品內容為示意。 標準寫法檢查與排序範圍不同：例如 2.5.0.post1 是標準寫法，但不能交給教材的 parse()；它只比較 x.y.z 與 a/b/rc，對其他格式明確拒絕。</p><p><a class="button" download href="extensions/python_packaging_release_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;發行前檢查：版本號是否為 PEP 440 標準寫法、版本遞增、wheel 檔名解析與 SHA256SUMS 產生（標準函式庫）。&quot;&quot;&quot;
 import hashlib
 import re
 
@@ -1076,7 +1076,7 @@ TAGS = {&quot;alpha&quot;: &quot;a&quot;, &quot;a&quot;: &quot;a&quot;, &quot;be
 
 def normalize(v):
     &quot;&quot;&quot;只處理常見寫法：前導 v、大寫、分隔符號、alpha／beta 拼法、省略的預發行序號。&quot;&quot;&quot;
-    m = LOOSE.match(v.strip().lower())
+    m = LOOSE.fullmatch(v.strip().lower())
     if not m:
         return None
     rel = &quot;.&quot;.join(str(int(x)) for x in m[&quot;rel&quot;].split(&quot;.&quot;))
@@ -1084,7 +1084,10 @@ def normalize(v):
 
 
 def parse(v):
-    m = re.match(r&quot;(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?&quot;, v)
+    &quot;&quot;&quot;教學排序鍵：只比較三段版號和可選的 a/b/rc，其他格式明確拒絕。&quot;&quot;&quot;
+    m = re.fullmatch(r&quot;([0-9]+)\.([0-9]+)\.([0-9]+)(?:(a|b|rc)([0-9]+))?&quot;, v)
+    if m is None or CANONICAL.fullmatch(v) is None:
+        raise ValueError(f&quot;{v!r} 不在本範例排序範圍；請使用 packaging.version.Version&quot;)
     nums = tuple(int(x) for x in m.groups()[:3])
     pre = {&quot;a&quot;: 0, &quot;b&quot;: 1, &quot;rc&quot;: 2, None: 3}[m.group(4)]
     return nums + (pre, int(m.group(5) or 0))
@@ -1099,7 +1102,7 @@ def wheel_info(name):
 
 if __name__ == &quot;__main__&quot;:
     for v in (&quot;2.4.1&quot;, &quot;2.5.0rc1&quot;, &quot;2.5&quot;, &quot;v2.5.0&quot;, &quot;2.5.0-beta&quot;, &quot;2.5.0.post1&quot;, &quot;1!2.0&quot;, &quot;release-2.5&quot;):
-        if CANONICAL.match(v):
+        if CANONICAL.fullmatch(v):
             print(f&quot;{v:&lt;12} 標準寫法&quot;)
         elif (n := normalize(v)) is not None:
             print(f&quot;{v:&lt;12} 非標準寫法：工具會正規化為 {n}，發行前請直接改寫&quot;)
@@ -1133,7 +1136,7 @@ release-2.5  無法辨識（完整規則請用 packaging.version）
 {&#x27;套件&#x27;: &#x27;bmsfast&#x27;, &#x27;版本&#x27;: &#x27;2.5.0&#x27;, &#x27;Python&#x27;: &#x27;cp313&#x27;, &#x27;ABI&#x27;: &#x27;cp313&#x27;, &#x27;平台&#x27;: &#x27;manylinux_2_28_x86_64&#x27;}
 SHA256SUMS：
 67c0d8f7de19e30c2d5891030a0b37cbfcdd240852b53055c0b28290ad52290b  bmsgateway-2.5.0-py3-none-any.whl
-d3d5861e9ea6cbf19696b47dd712a900fbb326192e16813e3e2114bb8117e6ec  bmsgateway-2.5.0.tar.gz</code></pre><h3>工程現場案例：Git 標籤 v2.5.0-beta 直接當版本號，成品卻叫 2.5.0b0</h3><p>某團隊在 Git 標籤用 v2.5.0-beta，並直接把它寫進套件版本。這不是 PEP 440 的標準寫法，但規格允許工具正規化：前導 v 被去掉、-beta 變成 b0，所以安裝工具仍把它排在 2.4.1 之後。問題出在其他地方：wheel 檔名、套件庫頁面寫的是 2.5.0b0，部署腳本卻拿標籤字串去找檔案，結果找不到；下一次若打 v2.5.0-beta2 又會變成 2.5.0b2，序號與團隊的認知對不起來。正確做法是一開始就寫標準寫法 2.5.0b1，標籤用 v2.5.0b1。</p><p>另一個常見錯誤是重新發行同一個版本號：修了一個錯誤又以 2.4.1 上傳。套件庫通常不允許覆蓋，就算內部套件庫允許，已安裝 2.4.1 的機器也不會更新。範例的檢查會拒絕不大於已發行版本的候選版本。</p><ol><li>版本號只在 pyproject.toml 維護，Git 標籤由它產生（例如 v + 版本號）。</li><li>發行前檢查版本號是標準寫法（不是只要能被正規化）並且遞增。</li><li>建置 sdist 與 wheel 後產生 SHA256SUMS，與成品一起保存。</li><li>使用 Trusted Publishing 等機制上傳，並保留建置紀錄。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>版本號規格現由 Python Packaging User Guide 的 Version specifiers 維護（源自 PEP 440）；wheel 的平台標籤 manylinux_x_y 依 PEP 600。本頁核對時 uv 最新版 0.13.10，可用 uv build 建置、uv publish 上傳。 <a href="https://packaging.python.org/en/latest/specifications/version-specifiers/">來源：Version specifiers 規格</a> <a href="https://peps.python.org/pep-0600/">來源：PEP 600</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>2.5.0rc1 為什麼小於 2.5.0？</p><details><summary>看解答</summary><p>依 PEP 440，預發行版本（a、b、rc）排在同一版本號的正式版之前。parse() 把正式版的預發行等級設為 3，大於 rc 的 2，所以比較時正式版較大。</p></details></li><li><p>cp313-cp313-manylinux_2_28_x86_64 代表什麼？</p><details><summary>看解答</summary><p>只適用 CPython 3.13、使用 CPython 3.13 的 ABI、需要 glibc 2.28 以上的 x86_64 Linux。在 Python 3.14 或 macOS 上，安裝工具不會選用這個 wheel。</p></details></li><li><p>範例的 parse() 與 normalize() 有哪些 PEP 440 情況處理不了？</p><details><summary>看解答</summary><p>parse() 不支援 epoch（1!2.0）、post、dev、local 版本，以及少於三段的版本號（2.5）。normalize() 只處理前導 v、大小寫、分隔符號與預發行拼法，像 2.5.0-1 這種隱含的 post 版本、1.0.post 這種省略序號的寫法都會被判為無法辨識。正式專案應使用 packaging.version.Version，它完整實作了規格。</p></details></li><li><p>SHA256SUMS 的用途是什麼？誰會用到它？</p><details><summary>看解答</summary><p>讓下載者確認拿到的檔案與發行時相同，沒有在傳輸或存放過程中被替換。內部部署腳本可以在安裝前比對；搭配簽章使用時還能證明檔案來自發行者。</p></details></li><li><p>把 "2.5.0-1" 加進範例的檢查清單，會印出什麼？packaging.version 又怎麼判讀？</p><details><summary>看解答</summary><p>範例印出「2.5.0-1 無法辨識（完整規則請用 packaging.version）」；packaging 26.4 的 <code>Version("2.5.0-1")</code> 則是 2.5.0.post1（兩者都已實際執行驗證）。規格把「版本號後接連字號加數字」視為隱含的 post 版本，所以它其實合法，而且大於 2.5.0。</p><p>這正是發行檢查應該要求標準寫法的理由：有人把 Debian 套件習慣的 -1 修訂號寫進來，安裝工具不會報錯，卻多出一個 post 版本。檢查程式遇到自己判讀不了的字串應該拒絕並要求改寫，而不是放行。</p></details></li></ol></section><!-- extension:end -->
+d3d5861e9ea6cbf19696b47dd712a900fbb326192e16813e3e2114bb8117e6ec  bmsgateway-2.5.0.tar.gz</code></pre><h3>工程現場案例：Git 標籤 v2.5.0-beta 直接當版本號，成品卻叫 2.5.0b0</h3><p>某團隊在 Git 標籤用 v2.5.0-beta，並直接把它寫進套件版本。這不是 PEP 440 的標準寫法，但規格允許工具正規化：前導 v 被去掉、-beta 變成 b0，所以安裝工具仍把它排在 2.4.1 之後。問題出在其他地方：wheel 檔名、套件庫頁面寫的是 2.5.0b0，部署腳本卻拿標籤字串去找檔案，結果找不到；下一次若打 v2.5.0-beta2 又會變成 2.5.0b2，序號與團隊的認知對不起來。正確做法是一開始就寫標準寫法 2.5.0b1，標籤用 v2.5.0b1。</p><p>另一個常見錯誤是重新發行同一個版本號：修了一個錯誤又以 2.4.1 上傳。套件庫通常不允許覆蓋，就算內部套件庫允許，已安裝 2.4.1 的機器也不會更新。範例的檢查會拒絕不大於已發行版本的候選版本。</p><ol><li>版本號只在 pyproject.toml 維護，Git 標籤由它產生（例如 v + 版本號）。</li><li>發行前檢查版本號是標準寫法（不是只要能被正規化）並且遞增。</li><li>建置 sdist 與 wheel 後產生 SHA256SUMS，與成品一起保存。</li><li>使用 Trusted Publishing 等機制上傳，並保留建置紀錄。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>版本號規格現由 Python Packaging User Guide 的 Version specifiers 維護（源自 PEP 440）；wheel 的平台標籤 manylinux_x_y 依 PEP 600。本頁核對時 uv 最新版 0.13.10，可用 uv build 建置、uv publish 上傳。 <a href="https://packaging.python.org/en/latest/specifications/version-specifiers/">來源：Version specifiers 規格</a> <a href="https://peps.python.org/pep-0600/">來源：PEP 600</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>2.5.0rc1 為什麼小於 2.5.0？</p><details><summary>看解答</summary><p>依 PEP 440，預發行版本（a、b、rc）排在同一版本號的正式版之前。parse() 把正式版的預發行等級設為 3，大於 rc 的 2，所以比較時正式版較大。</p></details></li><li><p>cp313-cp313-manylinux_2_28_x86_64 代表什麼？</p><details><summary>看解答</summary><p>只適用 CPython 3.13、使用 CPython 3.13 的 ABI、需要 glibc 2.28 以上的 x86_64 Linux。在 Python 3.14 或 macOS 上，安裝工具不會選用這個 wheel。</p></details></li><li><p>範例的 parse() 與 normalize() 有哪些 PEP 440 情況處理不了？</p><details><summary>看解答</summary><p>parse() 會明確拒絕不在教學排序範圍的字串，包括 epoch（1!2.0）、post、dev、local 版本，以及少於三段的版本號（2.5）。normalize() 只處理前導 v、大小寫、分隔符號與預發行拼法，像 2.5.0-1 這種隱含的 post 版本、1.0.post 這種省略序號的寫法都會被判為無法辨識。正式專案應使用 packaging.version.Version，它完整實作了規格。</p></details></li><li><p>SHA256SUMS 的用途是什麼？誰會用到它？</p><details><summary>看解答</summary><p>讓下載者確認拿到的檔案與發行時相同，沒有在傳輸或存放過程中被替換。內部部署腳本可以在安裝前比對；搭配簽章使用時還能證明檔案來自發行者。</p></details></li><li><p>把 "2.5.0-1" 加進範例的檢查清單，會印出什麼？packaging.version 又怎麼判讀？</p><details><summary>看解答</summary><p>範例印出「2.5.0-1 無法辨識（完整規則請用 packaging.version）」；packaging 26.4 的 <code>Version("2.5.0-1")</code> 則是 2.5.0.post1（兩者都已實際執行驗證）。規格把「版本號後接連字號加數字」視為隱含的 post 版本，所以它其實合法，而且大於 2.5.0。</p><p>這正是發行檢查應該要求標準寫法的理由：有人把 Debian 套件習慣的 -1 修訂號寫進來，安裝工具不會報錯，卻多出一個 post 版本。檢查程式遇到自己判讀不了的字串應該拒絕並要求改寫，而不是放行。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
