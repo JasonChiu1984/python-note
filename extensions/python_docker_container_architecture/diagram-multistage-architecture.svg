@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 560" role="img" aria-labelledby="dg-dma-title dg-dma-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dma-title">多階段建置：哪些東西進入執行映像</title>
+  <desc id="dg-dma-desc">對應延伸範例的多階段 Dockerfile 範本。左邊是 build 階段：先只複製 pyproject.toml 與 uv.lock，用 uv export 產生 requirements.txt，這一層只在鎖檔改變時重建；再複製 src，用 pip wheel 把相依套件與專案編成 /wheels，日常程式修改只會重建這層之後。右邊是執行映像：從乾淨的 python:3.13-slim 開始，建立 uid 10001 的 app 使用者，COPY --from=build 只帶入 /wheels，RUN 安裝後刪除 /wheels，但 COPY 那一層仍保留 wheel 檔，映像不會因 rm 變小。最後以 USER app、HEALTHCHECK 與 exec 形式的 ENTRYPOINT 啟動。uv、建置快取、原始碼樹與 requirements.txt 都留在 build 階段。lint() 仍會指出兩個 FROM 都只用標籤、未以 digest 固定。</desc>
+  <defs>
+    <marker id="dg-dma-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g fill="currentColor" text-anchor="middle" font-weight="700">
+    <text x="190" y="26">build 階段（AS build）</text>
+    <text x="570" y="26">執行映像（最後交付）</text>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="30" y="40" width="320" height="46" rx="6"/>
+    <rect class="dg-box dg-blue" x="30" y="112" width="320" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="30" y="202" width="320" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="410" y="40" width="320" height="46" rx="6"/>
+    <rect class="dg-box" x="410" y="112" width="320" height="46" rx="6"/>
+    <rect class="dg-box" x="410" y="284" width="320" height="64" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="410" y="184" width="320" height="74" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="30" y="380" width="700" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="30" y="462" width="700" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dma-arrow)">
+    <line x1="190" y1="86" x2="190" y2="110"/>
+    <line x1="190" y1="176" x2="190" y2="200"/>
+    <line x1="570" y1="86" x2="570" y2="110"/>
+    <line x1="570" y1="158" x2="570" y2="182"/>
+    <line x1="570" y1="258" x2="570" y2="282"/>
+    <polyline points="350,234 380,234 380,135 408,135"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="190" y="68">FROM python:3.13-slim AS build</text>
+    <text x="190" y="137" font-weight="700">COPY pyproject.toml uv.lock</text>
+    <text x="190" y="157" font-size="12">uv export → requirements.txt；只在鎖檔變動時重建</text>
+    <text x="190" y="227" font-weight="700">COPY src → pip wheel → /wheels</text>
+    <text x="190" y="247" font-size="12">改程式只重建這一層之後</text>
+    <text x="570" y="68">FROM python:3.13-slim；useradd uid 10001</text>
+    <text x="570" y="140">COPY --from=build /wheels</text>
+    <text x="570" y="208" font-weight="700">RUN pip install /wheels/* &amp;&amp; rm -rf /wheels</text>
+    <text x="570" y="228" font-size="12">rm 在新的一層；COPY 那層仍留著 wheel 檔，</text>
+    <text x="570" y="246" font-size="12">映像不會變小（練習 2）</text>
+    <text x="570" y="309" font-weight="700">USER app · HEALTHCHECK</text>
+    <text x="570" y="329" font-size="12">ENTRYPOINT 用 exec 形式：["python", "-m", …]</text>
+    <text x="380" y="403" font-weight="700">留在 build 階段、不進執行映像</text>
+    <text x="380" y="423" font-size="12">uv、pip 建置快取、原始碼樹、requirements.txt</text>
+    <text x="380" y="485" font-weight="700">lint() 仍回報：基底映像未用 digest 固定</text>
+    <text x="380" y="505" font-size="12">兩個 FROM 都只寫標籤；3.13-slim 這類標籤會隨安全更新指向新映像</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="398" y="186" transform="rotate(-90 398 186)" text-anchor="middle">只帶 wheel</text>
+  </g>
+</svg>

@@ -1,6 +1,6 @@
 {
  "lang": "en",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   11
@@ -24,11 +24,15 @@
  },
  "updates": [
   {
-   "text": "Python 3.11 has received security fixes only since 2026 and is expected to reach end of life in October 2027. New projects should use 3.13 or later.",
+   "text": "Python 3.11's last bugfix release was 3.11.9 in April 2024; since then it has received security fixes only, and it is expected to reach end of life in October 2027. New projects should use 3.13 or later.",
    "sources": [
     {
      "title": "Python Developer's Guide: Status of Python versions",
      "url": "https://devguide.python.org/versions/"
+    },
+    {
+     "title": "PEP 664: Python 3.11 Release Schedule",
+     "url": "https://peps.python.org/pep-0664/"
     }
    ]
   }
@@ -49,6 +53,24 @@
   {
    "q": "Can tomllib write TOML?",
    "a": "<p>No, it only reads. Use a third-party package such as tomli-w to write.</p>"
+  },
+  {
+   "q": "Change M01's delay to -1 as well, so both M01 and M03 refuse the connection. What is printed? Why does the group hold two exceptions when the TaskGroup is already cancelling the other tasks?",
+   "a": "<p>It prints \"Connection errors: ['M01 refused the connection', 'M03 refused the connection']\" and \"Succeeded: {}\" (verified by running it on Python 3.11.18 and 3.13). Both tasks raise on their first step, before reaching any await. The TaskGroup reacts to M01's failure through the task's done callback, and that callback runs only when the event loop gets to it; by then M02 and M03 have already run their first step, and M03 has raised too.</p><p>So the ExceptionGroup collects every task that failed before the cancellation took effect, and except* ConnectionError receives both. When you write alerts or logs, handle every item in <code>eg.exceptions</code>, not only the first one.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "One refused connection cancels the whole TaskGroup poll",
+   "file": "diagram-taskgroup-cancel-sequence.svg",
+   "caption": "Matches the example output: M03 raises ConnectionRefusedError on its first step, and the TaskGroup cancels M01 and M02 while they are still waiting. M02 gets CancelledError, not TimeoutError, so except* TimeoutError is never entered and no device has a result."
+  },
+  {
+   "kind": "flow",
+   "title": "How except* splits the group and how results are collected",
+   "file": "diagram-except-star-flow.svg",
+   "caption": "Matches the try/except* in main() and the loop after it: both except* blocks can run in turn, and anything unmatched is re-raised in a new group. When collecting results, check done, cancelled and exception() together; calling result() on a cancelled task raises CancelledError."
   }
  ]
 }

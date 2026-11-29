@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="dg-dbq-title dg-dbq-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dbq-title">reading 表的兩棵 B-tree 與四種查詢的走法</title>
+  <desc id="dg-dbq-desc">對應延伸範例的資料表與 EXPLAIN QUERY PLAN 結果。reading 是 WITHOUT ROWID 表，資料直接存在主鍵 B-tree 中，鍵為 point_id 加 ts，同一點位的讀值依時間相鄰存放，欄位 value 與 quality 也在這裡，重複寫入檢查與 UPSERT 都靠這個鍵。之後建立的 idx_reading_ts 是第二棵 B-tree，鍵為 ts，並附帶主鍵欄 point_id，但沒有 value。查詢一：依點位加時間範圍，走 SEARCH USING PRIMARY KEY。查詢二：只依時間、還沒有時間索引時，只能 SCAN 掃過全部一萬筆。查詢三：建立時間索引後，avg(value) 走 SEARCH USING INDEX idx_reading_ts，再依主鍵回到主鍵 B-tree 取 value。查詢四：只算筆數時索引已含所需欄位，走 COVERING INDEX，不必回主鍵 B-tree。</desc>
+  <defs>
+    <marker id="dg-dbq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="16" y="30" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="16" y="130" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="16" y="262" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="16" y="350" width="250" height="56" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="500" y="24" width="244" height="168" rx="8" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="500" y="262" width="244" height="144" rx="8" stroke="#e07b1f"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-dbq-arrow)">
+    <line class="dg-line-green" x1="266" y1="58" x2="498" y2="58" stroke="#2f9e5b"/>
+    <line class="dg-line-red" x1="266" y1="158" x2="498" y2="158" stroke="#d64545" stroke-dasharray="6 4"/>
+    <line x1="266" y1="290" x2="498" y2="290" stroke="currentColor"/>
+    <line x1="560" y1="262" x2="560" y2="194" stroke="currentColor"/>
+    <line class="dg-line-green" x1="266" y1="378" x2="498" y2="378" stroke="#2f9e5b"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="141" y="53" font-weight="700">① 點位＋時間範圍</text>
+    <text x="141" y="73" font-size="12">point_id = ? AND ts BETWEEN ? AND ?</text>
+    <text x="141" y="153" font-weight="700">② 只依時間（尚無時間索引）</text>
+    <text x="141" y="173" font-size="12">ts BETWEEN ? AND ?</text>
+    <text x="141" y="285" font-weight="700">③ 只依時間（已建時間索引）</text>
+    <text x="141" y="305" font-size="12">SELECT avg(value) … ts BETWEEN</text>
+    <text x="141" y="373" font-weight="700">④ 只數筆數</text>
+    <text x="141" y="393" font-size="12">SELECT count(*) … ts BETWEEN</text>
+    <text x="622" y="50" font-weight="700">主鍵 B-tree（WITHOUT ROWID）</text>
+    <text x="622" y="76">鍵：(point_id, ts)</text>
+    <text x="622" y="98">欄位：value、quality</text>
+    <text x="622" y="124" font-size="12">同一點位的讀值依時間相鄰存放</text>
+    <text x="622" y="146" font-size="12">重複檢查與 UPSERT 都靠這個鍵</text>
+    <text x="622" y="172" font-size="12">資料本身就在這棵樹裡</text>
+    <text x="622" y="288" font-weight="700">idx_reading_ts</text>
+    <text x="622" y="314">鍵：ts</text>
+    <text x="622" y="336" font-size="12">附帶主鍵欄 point_id</text>
+    <text x="622" y="358" font-size="12">沒有 value</text>
+    <text x="622" y="384" font-size="12">每次寫入都要多更新一次</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="382" y="50">SEARCH USING PRIMARY KEY</text>
+    <text x="382" y="150">SCAN：掃過全部 10,000 筆</text>
+    <text x="382" y="282">SEARCH USING INDEX</text>
+    <text x="382" y="370">USING COVERING INDEX</text>
+    <text x="382" y="396">不必回主鍵取資料</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="568" y="222">依主鍵回表取 value</text>
+    <text x="568" y="238">（只有 ③ 需要）</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="444">每新增一種查詢就跑 EXPLAIN QUERY PLAN 確認走哪一棵樹；② 的 SCAN 在資料量小時看不出慢。</text>
+  </g>
+</svg>

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 540" role="img" aria-labelledby="dg-pkf-title dg-pkf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-pkf-title">以交易 ID 配對請求與回應的流程</title>
+  <desc id="dg-pkf-desc">對應延伸範例的主程式。第一階段逐列讀 tshark 匯出的時間、方向、交易 ID、功能碼。方向是 req 時，若交易 ID 已在 reqs 裡就記為重傳，例如交易 3；接著用 setdefault，已存在就不覆蓋，只保留第一次請求的時間。方向是 resp 時直接指定 resps[tid]，同一 ID 的後一筆回應會覆蓋前一筆。全部列讀完後，第二階段逐筆走過 reqs：找不到回應就印「沒有回應」，例如交易 4 的 FC16；有回應就以回應時間減第一次請求時間算出毫秒數；回應功能碼大於等於 128 時標示為例外回應，例如交易 5 的 131 等於 0x80 加 3。最後印出重傳清單與回應時間的中位數 22.2 毫秒、最大 231.0 毫秒。交易 ID 會在 0 到 65535 循環使用，長時間擷取要再加上 TCP 連線與時間窗才能正確配對。</desc>
+  <defs>
+    <marker id="dg-pkf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="40" y="12" width="330" height="50" rx="25" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="205,84 330,110 205,136 80,110"/>
+    <polygon class="dg-box" points="205,160 345,186 205,212 65,186"/>
+    <rect class="dg-box" x="40" y="320" width="330" height="48" rx="6"/>
+    <rect class="dg-box" x="40" y="404" width="330" height="48" rx="6"/>
+    <polygon class="dg-box" points="570,84 700,110 570,136 440,110"/>
+    <polygon class="dg-box" points="570,236 710,262 570,288 430,262"/>
+    <rect class="dg-box dg-blue" x="400" y="404" width="340" height="56" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="40" y="236" width="330" height="48" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="400" y="160" width="340" height="48" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="400" y="320" width="160" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="580" y="320" width="160" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-pkf-arrow)">
+    <line x1="205" y1="62" x2="205" y2="82"/>
+    <line x1="205" y1="136" x2="205" y2="158"/>
+    <polyline points="80,110 26,110 26,428 38,428"/>
+    <line x1="205" y1="212" x2="205" y2="234"/>
+    <line x1="205" y1="284" x2="205" y2="318"/>
+    <polyline points="345,186 385,186 385,344 372,344"/>
+    <line x1="570" y1="62" x2="570" y2="82"/>
+    <line x1="570" y1="136" x2="570" y2="158"/>
+    <line x1="700" y1="110" x2="750" y2="110" marker-end="none"/>
+    <polyline points="750,110 750,262 712,262"/>
+    <line x1="480" y1="272" x2="480" y2="318"/>
+    <line x1="660" y1="272" x2="660" y2="318"/>
+    <line x1="480" y1="376" x2="480" y2="402"/>
+    <line x1="660" y1="376" x2="660" y2="402"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="205" y="34" font-weight="700">① 逐列讀 tshark 欄位</text>
+    <text x="205" y="52" font-size="12">時間, 方向, 交易 ID, 功能碼</text>
+    <text x="205" y="115">方向 ＝ req？</text>
+    <text x="205" y="191">交易 ID 已在 reqs？</text>
+    <text x="205" y="257" font-weight="700">retrans.append(tid)</text>
+    <text x="205" y="275" font-size="12">交易 3：1.000 s 與 1.200 s 兩次請求</text>
+    <text x="205" y="341" font-weight="700">reqs.setdefault(tid, (t, fc))</text>
+    <text x="205" y="359" font-size="12">已存在就不覆蓋：只留第一次請求</text>
+    <text x="205" y="425" font-weight="700">resps[tid] = (t, fc)</text>
+    <text x="205" y="443" font-size="12">直接指定：後一筆回應覆蓋前一筆</text>
+    <text x="570" y="34" font-weight="700">② 逐筆走過 reqs</text>
+    <text x="570" y="54" font-size="12">（① 讀完全部列之後才開始）</text>
+    <text x="570" y="115">resps 裡有這個 ID？</text>
+    <text x="570" y="181" font-weight="700">沒有回應</text>
+    <text x="570" y="199" font-size="12">交易 4（FC16）：不算進回應時間</text>
+    <text x="570" y="267">回應功能碼 ≥ 128？</text>
+    <text x="480" y="343" font-weight="700">例外回應</text>
+    <text x="480" y="362" font-size="12">交易 5：131 ＝ 0x80＋3</text>
+    <text x="660" y="343" font-weight="700">正常回應</text>
+    <text x="660" y="362" font-size="12">交易 1、2、3</text>
+    <text x="570" y="428" font-weight="700">③ 印出重傳清單與統計</text>
+    <text x="570" y="447" font-size="12">中位數 22.2 ms，最大 231.0 ms（含交易 3 的重送等待）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="34" y="102">否（resp）</text>
+    <text x="213" y="152">是</text>
+    <text x="213" y="228">是</text>
+    <text x="352" y="178">否</text>
+    <text x="578" y="152">否</text>
+    <text x="704" y="102">是</text>
+    <text x="488" y="308">是</text>
+    <text x="668" y="308">否</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="494">例外與正常回應都計算回應時間（回應時間 − 第一次請求時間），所以交易 5 的 19.5 ms 也在統計裡。</text>
+    <text x="380" y="514">交易 ID 在 0～65535 循環使用：長時間擷取要加上 TCP 連線與時間窗再配對。</text>
+  </g>
+</svg>

@@ -388,7 +388,125 @@ python3 host.py sample</code></pre>
 <li><strong>S11｜額外查核：</strong><a href="https://docs.docker.com/engine/containers/runmetrics/">Docker 執行期指標</a>、<a href="https://docs.docker.com/reference/cli/docker/container/inspect/">Docker inspect</a>、<a href="https://docs.docker.com/reference/cli/docker/container/stop/">Docker stop</a>。本文 D 組為教學實驗設計，並非文件保證的測量結果。</li>
 </ul></section>
 
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明容器架構。本節提供一個多階段建置的 Dockerfile 範本，並寫一個簡單的靜態檢查器，對照常見寫法找出六個問題：未用 digest 固定、以 root 執行、沒有健康檢查、秘密寫進映像、快取層順序與 shell 形式的 CMD。</p><h3>可實跑範例：多階段 Dockerfile 與靜態檢查</h3><p>範本在 build 階段把相依套件與專案編成 wheel，執行階段只安裝 wheel，不帶編譯工具。檢查器只做文字層級的規則比對，正式專案可搭配 hadolint 等工具。</p><p><a class="button" download href="extensions/python_docker_container_architecture/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;產生多階段 Dockerfile 並做靜態檢查：非 root、辨識未以 digest 固定的基底、無秘密、層順序利於快取（標準函式庫）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明容器架構。本節提供一個多階段建置的 Dockerfile 範本，並寫一個簡單的靜態檢查器，對照常見寫法找出六個問題：未用 digest 固定、以 root 執行、沒有健康檢查、秘密寫進映像、快取層順序與 shell 形式的 CMD。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 560" role="img" aria-labelledby="dg-dma-title dg-dma-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dma-title">多階段建置：哪些東西進入執行映像</title>
+  <desc id="dg-dma-desc">對應延伸範例的多階段 Dockerfile 範本。左邊是 build 階段：先只複製 pyproject.toml 與 uv.lock，用 uv export 產生 requirements.txt，這一層只在鎖檔改變時重建；再複製 src，用 pip wheel 把相依套件與專案編成 /wheels，日常程式修改只會重建這層之後。右邊是執行映像：從乾淨的 python:3.13-slim 開始，建立 uid 10001 的 app 使用者，COPY --from=build 只帶入 /wheels，RUN 安裝後刪除 /wheels，但 COPY 那一層仍保留 wheel 檔，映像不會因 rm 變小。最後以 USER app、HEALTHCHECK 與 exec 形式的 ENTRYPOINT 啟動。uv、建置快取、原始碼樹與 requirements.txt 都留在 build 階段。lint() 仍會指出兩個 FROM 都只用標籤、未以 digest 固定。</desc>
+  <defs>
+    <marker id="dg-dma-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g fill="currentColor" text-anchor="middle" font-weight="700">
+    <text x="190" y="26">build 階段（AS build）</text>
+    <text x="570" y="26">執行映像（最後交付）</text>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="30" y="40" width="320" height="46" rx="6"/>
+    <rect class="dg-box dg-blue" x="30" y="112" width="320" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="30" y="202" width="320" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="410" y="40" width="320" height="46" rx="6"/>
+    <rect class="dg-box" x="410" y="112" width="320" height="46" rx="6"/>
+    <rect class="dg-box" x="410" y="284" width="320" height="64" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="410" y="184" width="320" height="74" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="30" y="380" width="700" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="30" y="462" width="700" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dma-arrow)">
+    <line x1="190" y1="86" x2="190" y2="110"/>
+    <line x1="190" y1="176" x2="190" y2="200"/>
+    <line x1="570" y1="86" x2="570" y2="110"/>
+    <line x1="570" y1="158" x2="570" y2="182"/>
+    <line x1="570" y1="258" x2="570" y2="282"/>
+    <polyline points="350,234 380,234 380,135 408,135"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="190" y="68">FROM python:3.13-slim AS build</text>
+    <text x="190" y="137" font-weight="700">COPY pyproject.toml uv.lock</text>
+    <text x="190" y="157" font-size="12">uv export → requirements.txt；只在鎖檔變動時重建</text>
+    <text x="190" y="227" font-weight="700">COPY src → pip wheel → /wheels</text>
+    <text x="190" y="247" font-size="12">改程式只重建這一層之後</text>
+    <text x="570" y="68">FROM python:3.13-slim；useradd uid 10001</text>
+    <text x="570" y="140">COPY --from=build /wheels</text>
+    <text x="570" y="208" font-weight="700">RUN pip install /wheels/* &amp;&amp; rm -rf /wheels</text>
+    <text x="570" y="228" font-size="12">rm 在新的一層；COPY 那層仍留著 wheel 檔，</text>
+    <text x="570" y="246" font-size="12">映像不會變小（練習 2）</text>
+    <text x="570" y="309" font-weight="700">USER app · HEALTHCHECK</text>
+    <text x="570" y="329" font-size="12">ENTRYPOINT 用 exec 形式：["python", "-m", …]</text>
+    <text x="380" y="403" font-weight="700">留在 build 階段、不進執行映像</text>
+    <text x="380" y="423" font-size="12">uv、pip 建置快取、原始碼樹、requirements.txt</text>
+    <text x="380" y="485" font-weight="700">lint() 仍回報：基底映像未用 digest 固定</text>
+    <text x="380" y="505" font-size="12">兩個 FROM 都只寫標籤；3.13-slim 這類標籤會隨安全更新指向新映像</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="398" y="186" transform="rotate(-90 398 186)" text-anchor="middle">只帶 wheel</text>
+  </g>
+</svg><figcaption><strong>架構圖｜多階段建置：哪些東西進入執行映像</strong>：對應範例的多階段範本：相依宣告檔先複製以保留快取，build 階段只把 /wheels 交給執行映像。RUN 裡的 rm -rf /wheels 不會讓映像變小（練習 2），兩個 FROM 也仍未用 digest 固定，所以 lint() 對範本只回報這一項。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="dg-dss-title dg-dss-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dss-title">docker stop 的 SIGTERM 送到哪裡</title>
+  <desc id="dg-dss-desc">比較三種啟動方式在 docker stop 時的訊號路徑，預設停止寬限為 10 秒。第一種是 shell 形式 CMD python main.py：PID 1 是 /bin/sh，Debian 系 slim 映像為 dash；dash 會 fork 出 Python 子程序而不是直接 exec，自己也沒有 SIGTERM handler，身為 PID 1 時沒有 handler 的訊號會被忽略，也不轉送，Python 收不到，10 秒後被 SIGKILL，退出碼 137。第二種是 exec 形式但程式沒有註冊 SIGTERM handler：Python 本身是 PID 1，Python 預設不處理 SIGTERM，同樣被忽略，10 秒後 SIGKILL。第三種是 exec 形式並以 signal.signal 註冊 handler，或使用 --init 讓小型 init 轉送：handler 只設停止旗標，主迴圈停止收新工作、送完在途資料後以 0 結束。三種情況都已在本機以 PID namespace 實測。</desc>
+  <defs>
+    <marker id="dg-dss-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="30" y="12" width="160" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="300" y="12" width="160" height="44" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="570" y="12" width="160" height="44" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" fill="none" stroke-dasharray="4 4" opacity=".6">
+    <line x1="110" y1="56" x2="110" y2="570"/>
+    <line x1="380" y1="56" x2="380" y2="570"/>
+    <line x1="650" y1="56" x2="650" y2="570"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="20" y="72" width="720" height="150" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="20" y="236" width="720" height="150" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="20" y="400" width="720" height="170" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dss-arrow)">
+    <line x1="110" y1="122" x2="378" y2="122"/>
+    <line x1="110" y1="286" x2="378" y2="286"/>
+    <line x1="110" y1="450" x2="378" y2="450"/>
+    <line x1="380" y1="490" x2="648" y2="490"/>
+  </g>
+  <g stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-dss-arrow)">
+    <line class="dg-line-red" x1="110" y1="196" x2="378" y2="196" stroke="#d64545"/>
+    <line class="dg-line-red" x1="110" y1="360" x2="378" y2="360" stroke="#d64545"/>
+    <line class="dg-line-green" x1="650" y1="544" x2="112" y2="544" stroke="#2f9e5b"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="31" font-weight="700">docker stop</text>
+    <text x="110" y="48" font-size="12">寬限預設 10 秒</text>
+    <text x="380" y="31" font-weight="700">容器內 PID 1</text>
+    <text x="380" y="48" font-size="12">沒有 handler 的訊號被忽略</text>
+    <text x="650" y="31" font-weight="700">Python 程式</text>
+    <text x="650" y="48" font-size="12">bmsgateway 輪詢</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="30" y="92" font-weight="700" font-size="13">① shell 形式：CMD python main.py</text>
+    <text x="244" y="115" text-anchor="middle">SIGTERM</text>
+    <text x="392" y="142">/bin/sh（dash）：fork 出 Python</text>
+    <text x="392" y="160">沒有 handler → 忽略，也不轉送</text>
+    <text x="660" y="142">收不到，</text>
+    <text x="660" y="160">繼續輪詢</text>
+    <text x="244" y="189" text-anchor="middle">10 秒後 SIGKILL</text>
+    <text x="124" y="214">退出碼 137，在途資料遺失</text>
+    <text x="30" y="256" font-weight="700" font-size="13">② exec 形式，但程式沒註冊 SIGTERM handler</text>
+    <text x="244" y="279" text-anchor="middle">SIGTERM</text>
+    <text x="392" y="306">PID 1 就是 Python；預設不處理 SIGTERM</text>
+    <text x="392" y="324">→ 身為 PID 1 照樣被忽略</text>
+    <text x="244" y="353" text-anchor="middle">10 秒後 SIGKILL</text>
+    <text x="124" y="378">退出碼 137：只改 exec 形式還不夠</text>
+    <text x="30" y="420" font-weight="700" font-size="13">③ exec 形式＋signal.signal(SIGTERM, …)，或 --init 轉送</text>
+    <text x="244" y="443" text-anchor="middle">SIGTERM</text>
+    <text x="514" y="483" text-anchor="middle">handler 只設停止旗標</text>
+    <text x="660" y="512">停止收新工作</text>
+    <text x="660" y="528">送完在途資料</text>
+    <text x="380" y="537" text-anchor="middle">在寬限內以 0 結束</text>
+  </g>
+</svg><figcaption><strong>序列圖｜docker stop 的 SIGTERM 送到哪裡</strong>：對應現場案例與第 5 題：shell 形式時 PID 1 是 dash，不轉送訊號；exec 形式但沒有 handler 時，Python 身為 PID 1 會忽略 SIGTERM；兩者都在 10 秒後被 SIGKILL。三種情況已在本機以 PID namespace 實測。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：多階段 Dockerfile 與靜態檢查</h3><p>範本在 build 階段把相依套件與專案編成 wheel，執行階段只安裝 wheel，不帶編譯工具。檢查器只做文字層級的規則比對，正式專案可搭配 hadolint 等工具。</p><p><a class="button" download href="extensions/python_docker_container_architecture/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;產生多階段 Dockerfile 並做靜態檢查：非 root、辨識未以 digest 固定的基底、無秘密、層順序利於快取（標準函式庫）。&quot;&quot;&quot;
 import re
 
 DOCKERFILE = &quot;&quot;&quot;\
@@ -451,7 +569,7 @@ if __name__ == &quot;__main__&quot;:
   - 沒有 HEALTHCHECK
   - ENV/ARG 不應放秘密；可能出現在設定、歷史或建置證明
   - 先 COPY 全部原始碼再安裝相依，任何程式改動都會讓安裝層快取失效
-  - CMD 使用 shell 形式；確認 shell 會轉送 SIGTERM 或改用 exec 形式</code></pre><h3>工程現場案例：閘道器容器停機要等 10 秒，而且每次部署都重新安裝全部套件</h3><p>某閘道器的 Dockerfile 以 CMD python main.py（shell 形式）啟動。容器停止時 SIGTERM 送給的是 /bin/sh，Python 程序收不到，Docker 等滿 10 秒後強制終止，輪詢中的資料因此遺失。改成 exec 形式 ENTRYPOINT ["python", …] 後，程序能收到訊號並優雅停機。</p><p>同一個 Dockerfile 先 COPY . 整個專案再 pip install，任何一行程式修改都讓安裝層的快取失效，每次建置都重新下載所有套件。範本把相依宣告檔先複製、安裝，再複製原始碼，日常修改只會重建最後幾層。</p><ol><li>以 digest 固定基底映像；有版本的標籤仍可變動，並定期更新以取得安全修正。</li><li>使用多階段建置，執行映像不含編譯器與建置快取。</li><li>建立非 root 使用者並以 USER 切換，ENTRYPOINT 使用 exec 形式。</li><li>秘密在執行時以環境變數或掛載提供，不寫進 ENV、ARG 或映像檔案。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 官方映像的 slim 標籤以 Debian 為基礎；本頁範本以 python:3.13-slim 為例，3.14、3.15 亦有對應標籤。BuildKit 的 RUN --mount=type=secret 可在建置時使用秘密而不留在映像層中。 <a href="https://docs.docker.com/build/building/secrets/">來源：Docker 文件：Build secrets</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 ENV DB_PASSWORD=… 即使在後面的指令 unset，秘密仍然留在映像中？</p><details><summary>看解答</summary><p>每個 Dockerfile 指令會產生一層，ENV 的值記錄在映像設定與歷史中，docker history 或 docker inspect 就能看到。後續指令無法從前面的層刪除資料。</p></details></li><li><p>範本為什麼在第二階段 rm -rf /wheels？這樣做有效嗎？</p><details><summary>看解答</summary><p>COPY 與 RUN 是不同層，COPY 帶進來的 /wheels 仍存在於前一層，rm 只是在新層標記刪除，映像大小不會變小。更好的做法是用 RUN --mount=type=bind,from=build 直接從建置階段掛載安裝，不複製進映像。</p></details></li><li><p>lint() 判斷「未固定版本」的規則有什麼漏洞？</p><details><summary>看解答</summary><p>任何標籤都可能指向不同映像。用經驗證的 @sha256 digest 固定內容，更新時重建及掃描。此靜態檢查只辨識格式，不能核對 registry 或映像內容。</p></details></li><li><p>HEALTHCHECK 最後加上 || exit 1 的用意是什麼？</p><details><summary>看解答</summary><p>Docker 的健康檢查以結束碼 0 為健康、1 為不健康。部分指令失敗時可能回傳其他值（例如 2），明確轉成 1 可以避免被解讀為保留值。</p></details></li></ol></section><!-- extension:end -->
+  - CMD 使用 shell 形式；確認 shell 會轉送 SIGTERM 或改用 exec 形式</code></pre><h3>工程現場案例：閘道器容器停機要等 10 秒，而且每次部署都重新安裝全部套件</h3><p>某閘道器的 Dockerfile 以 CMD python main.py（shell 形式）啟動。容器停止時 SIGTERM 送給的是 /bin/sh，Python 程序收不到，Docker 等滿 10 秒後強制終止，輪詢中的資料因此遺失。改成 exec 形式 ENTRYPOINT ["python", …] 後，Python 成為 PID 1、能直接收到訊號；但 Python 預設不處理 SIGTERM，身為 PID 1 時沒有 handler 的訊號會被忽略，所以程式還要以 signal.signal() 註冊 SIGTERM handler（或改用 --init 由小型 init 轉送），才能在寬限內優雅停機。</p><p>同一個 Dockerfile 先 COPY . 整個專案再 pip install，任何一行程式修改都讓安裝層的快取失效，每次建置都重新下載所有套件。範本把相依宣告檔先複製、安裝，再複製原始碼，日常修改只會重建最後幾層。</p><ol><li>以 digest 固定基底映像；有版本的標籤仍可變動，並定期更新以取得安全修正。</li><li>使用多階段建置，執行映像不含編譯器與建置快取。</li><li>建立非 root 使用者並以 USER 切換，ENTRYPOINT 使用 exec 形式。</li><li>秘密在執行時以環境變數或掛載提供，不寫進 ENV、ARG 或映像檔案。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 官方映像的 slim 標籤以 Debian 為基礎；本頁範本以 python:3.13-slim 為例，3.14、3.15 亦有對應標籤。BuildKit 的 RUN --mount=type=secret 可在建置時使用秘密而不留在映像層中。 <a href="https://docs.docker.com/build/building/secrets/">來源：Docker 文件：Build secrets</a></li><li>Python 預設只為少數訊號安裝處理：SIGPIPE 忽略、SIGINT 轉成 KeyboardInterrupt；SIGTERM 不處理，需要自行以 signal.signal() 註冊。docker stop 先送停止訊號（預設 SIGTERM），寬限期滿再送 SIGKILL。 <a href="https://docs.python.org/3/library/signal.html">來源：Python 文件：signal</a> <a href="https://docs.docker.com/reference/cli/docker/container/stop/">來源：Docker 文件：docker container stop</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 ENV DB_PASSWORD=… 即使在後面的指令 unset，秘密仍然留在映像中？</p><details><summary>看解答</summary><p>每個 Dockerfile 指令會產生一層，ENV 的值記錄在映像設定與歷史中，docker history 或 docker inspect 就能看到。後續指令無法從前面的層刪除資料。</p></details></li><li><p>範本為什麼在第二階段 rm -rf /wheels？這樣做有效嗎？</p><details><summary>看解答</summary><p>COPY 與 RUN 是不同層，COPY 帶進來的 /wheels 仍存在於前一層，rm 只是在新層標記刪除，映像大小不會變小。更好的做法是用 RUN --mount=type=bind,from=build 直接從建置階段掛載安裝，不複製進映像。</p></details></li><li><p>lint() 判斷「未固定版本」的規則有什麼漏洞？</p><details><summary>看解答</summary><p>任何標籤都可能指向不同映像。用經驗證的 @sha256 digest 固定內容，更新時重建及掃描。此靜態檢查只辨識格式，不能核對 registry 或映像內容。</p></details></li><li><p>HEALTHCHECK 最後加上 || exit 1 的用意是什麼？</p><details><summary>看解答</summary><p>Docker 的健康檢查以結束碼 0 為健康、1 為不健康。部分指令失敗時可能回傳其他值（例如 2），明確轉成 1 可以避免被解讀為保留值。</p></details></li><li><p>把案例的 CMD 改成 exec 形式 ENTRYPOINT ["python", "-m", "bmsgateway"]，但程式沒有註冊任何 SIGTERM handler。docker stop 還會等滿 10 秒嗎？不用 Docker，可以怎麼在 Linux 上驗證？</p><details><summary>看解答</summary><p>還是會等滿 10 秒，再被 SIGKILL（退出碼 137）。Python 預設只處理 SIGINT（轉成 KeyboardInterrupt），SIGTERM 維持系統預設動作；而 PID namespace 的 PID 1 收到「沒有註冊 handler」的訊號時會忽略。</p><p>可用 <code>unshare --pid --fork</code>（需 root）讓程式在新的 PID namespace 成為 PID 1，再從外面 <code>kill -TERM</code>。本機實測：沒有 handler 的 Python 4 秒後仍印出 still alive；註冊 handler 的版本立即印出 drained 並結束；用 <code>dash -c 'python3 …'</code> 啟動時，dash 0.5.12 會 fork 出 Python 子程序而不是 exec，dash 自己身為 PID 1 也忽略 SIGTERM，Python 照常執行。</p><p>結論：exec 形式解決「訊號送不到 Python」，handler 或 --init 解決「送到了卻被忽略」，兩者都要有，並以 docker stop 實測停機時間與最後一筆資料是否落盤。</p></details></li></ol></section><!-- extension:end -->
 </main><script>
 const button = document.querySelector('#trial-generate');
 button.addEventListener('click', () => {

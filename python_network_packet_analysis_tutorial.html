@@ -521,7 +521,141 @@ python python_packet_research_lab.py --cases &gt; study-cases.json</code></pre>
 </ul>
 <p>規格依據：<a href="https://www.rfc-editor.org/rfc/rfc791">RFC 791 IPv4</a>、<a href="https://www.rfc-editor.org/rfc/rfc768">RFC 768 UDP</a>、<a href="https://www.rfc-editor.org/rfc/rfc9293">RFC 9293 TCP</a>與 <a href="https://www.wireshark.org/docs/wsug_html_chunked/ChAdvChecksums.html">Wireshark 校驗和及 offload 說明</a>。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明封包分析方法。本節把 tshark 匯出的欄位交給 Python 處理：依交易 ID 配對請求與回應、計算回應時間、找出重傳、沒有回應的交易與 Modbus 例外回應。</p><h3>可實跑範例：從封包欄位計算 Modbus 回應時間</h3><p>輸入模擬 tshark -T fields -e frame.time_relative -e … 的逗號分隔輸出。功能碼大於等於 128 代表例外回應（0x80 加上原功能碼）。重傳以同一交易 ID 出現兩次請求判斷。</p><p><a class="button" download href="extensions/python_network_packet_analysis_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從封包時間戳計算 Modbus TCP 回應時間、找出重傳與未回應的交易（標準函式庫）。
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明封包分析方法。本節把 tshark 匯出的欄位交給 Python 處理：依交易 ID 配對請求與回應、計算回應時間、找出重傳、沒有回應的交易與 Modbus 例外回應。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-labelledby="dg-pkq-title dg-pkq-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-pkq-title">擷取到的 Modbus TCP 交易：正常、重送、未回應與例外</title>
+  <desc id="dg-pkq-desc">對應延伸範例 ROWS 中的交易 1、3、4、5，以及電表偶爾讀取失敗的現場案例。左邊是閘道器上的 Modbus 用戶端，右邊是電表，時間由上往下。交易 1：0.000 秒送出 FC3 讀取，0.0182 秒收到回應，18.2 毫秒。交易 3：1.000 秒送出後電表沒有回應，1.200 秒同一個交易 ID 再送一次，1.231 秒收到回應；範例以第一次請求計時為 231 毫秒，其實第二次請求後 31 毫秒就回應了。交易 4：1.500 秒送出 FC16 寫入，整段擷取都沒有回應，範例印出「沒有回應」。交易 5：2.000 秒送出 FC3，2.0195 秒收到功能碼 131，也就是 0x83 例外回應，回應時間 19.5 毫秒正常，但讀取失敗。報告時把回應時間分布、重送次數、未回應與例外碼分開列。</desc>
+  <defs>
+    <marker id="dg-pkq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="90" y="12" width="180" height="46" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="490" y="12" width="180" height="46" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 4" fill="none">
+    <line x1="180" y1="58" x2="180" y2="452"/>
+    <line x1="580" y1="58" x2="580" y2="452"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-pkq-arrow)">
+    <line x1="180" y1="92" x2="578" y2="92"/>
+    <line x1="580" y1="122" x2="182" y2="122"/>
+    <line x1="180" y1="176" x2="578" y2="176"/>
+    <line x1="180" y1="226" x2="578" y2="226"/>
+    <line x1="580" y1="256" x2="182" y2="256"/>
+    <line x1="180" y1="310" x2="578" y2="310"/>
+    <line x1="180" y1="384" x2="578" y2="384"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-pkq-arrow)">
+    <line class="dg-line-red" x1="580" y1="414" x2="182" y2="414" stroke="#d64545"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="596" y="160" width="150" height="34" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="596" y="294" width="150" height="34" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="16" y="176" width="150" height="80" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="180" y="33" font-weight="700">閘道器（用戶端）</text>
+    <text x="180" y="50" font-size="12">擷取點在這一側</text>
+    <text x="580" y="33" font-weight="700">電表（伺服器）</text>
+    <text x="580" y="50" font-size="12">Modbus TCP</text>
+    <text x="380" y="86">TID 1　FC3 讀取　0.000 s</text>
+    <text x="380" y="116">TID 1　FC3 回應　18.2 ms</text>
+    <text x="380" y="170">TID 3　FC3 讀取　1.000 s</text>
+    <text x="380" y="220">TID 3　同 ID 再送　1.200 s</text>
+    <text x="380" y="250">TID 3　FC3 回應　1.231 s</text>
+    <text x="380" y="304">TID 4　FC16 寫入　1.500 s</text>
+    <text x="380" y="378">TID 5　FC3 讀取　2.000 s</text>
+    <text x="380" y="408">TID 5　FC131（0x83）例外　19.5 ms</text>
+    <text x="671" y="182" font-size="12">忙碌，未回應</text>
+    <text x="671" y="316" font-size="12">整段擷取都沒回應</text>
+    <text x="91" y="200" font-size="12">範例計 231 ms</text>
+    <text x="91" y="220" font-size="12">（從第一次請求）</text>
+    <text x="91" y="240" font-size="12">第二次後只有 31 ms</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="478">中位數 22.2 ms 看起來正常；問題在尾端：重送 1 次、未回應 1 筆、例外 1 筆。</text>
+    <text x="380" y="498">回應時間正常不代表讀取成功，FC ≥ 128 要另外統計例外碼。</text>
+  </g>
+</svg><figcaption><strong>序列圖｜擷取到的 Modbus TCP 交易：正常、重送、未回應與例外</strong>：對應範例 ROWS 的交易 1、3、4、5 與現場案例：中位數正常，問題出在重送、未回應與例外三種尾端現象，要分開計數。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 540" role="img" aria-labelledby="dg-pkf-title dg-pkf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-pkf-title">以交易 ID 配對請求與回應的流程</title>
+  <desc id="dg-pkf-desc">對應延伸範例的主程式。第一階段逐列讀 tshark 匯出的時間、方向、交易 ID、功能碼。方向是 req 時，若交易 ID 已在 reqs 裡就記為重傳，例如交易 3；接著用 setdefault，已存在就不覆蓋，只保留第一次請求的時間。方向是 resp 時直接指定 resps[tid]，同一 ID 的後一筆回應會覆蓋前一筆。全部列讀完後，第二階段逐筆走過 reqs：找不到回應就印「沒有回應」，例如交易 4 的 FC16；有回應就以回應時間減第一次請求時間算出毫秒數；回應功能碼大於等於 128 時標示為例外回應，例如交易 5 的 131 等於 0x80 加 3。最後印出重傳清單與回應時間的中位數 22.2 毫秒、最大 231.0 毫秒。交易 ID 會在 0 到 65535 循環使用，長時間擷取要再加上 TCP 連線與時間窗才能正確配對。</desc>
+  <defs>
+    <marker id="dg-pkf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="40" y="12" width="330" height="50" rx="25" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="205,84 330,110 205,136 80,110"/>
+    <polygon class="dg-box" points="205,160 345,186 205,212 65,186"/>
+    <rect class="dg-box" x="40" y="320" width="330" height="48" rx="6"/>
+    <rect class="dg-box" x="40" y="404" width="330" height="48" rx="6"/>
+    <polygon class="dg-box" points="570,84 700,110 570,136 440,110"/>
+    <polygon class="dg-box" points="570,236 710,262 570,288 430,262"/>
+    <rect class="dg-box dg-blue" x="400" y="404" width="340" height="56" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="40" y="236" width="330" height="48" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="400" y="160" width="340" height="48" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="400" y="320" width="160" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="580" y="320" width="160" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-pkf-arrow)">
+    <line x1="205" y1="62" x2="205" y2="82"/>
+    <line x1="205" y1="136" x2="205" y2="158"/>
+    <polyline points="80,110 26,110 26,428 38,428"/>
+    <line x1="205" y1="212" x2="205" y2="234"/>
+    <line x1="205" y1="284" x2="205" y2="318"/>
+    <polyline points="345,186 385,186 385,344 372,344"/>
+    <line x1="570" y1="62" x2="570" y2="82"/>
+    <line x1="570" y1="136" x2="570" y2="158"/>
+    <line x1="700" y1="110" x2="750" y2="110" marker-end="none"/>
+    <polyline points="750,110 750,262 712,262"/>
+    <line x1="480" y1="272" x2="480" y2="318"/>
+    <line x1="660" y1="272" x2="660" y2="318"/>
+    <line x1="480" y1="376" x2="480" y2="402"/>
+    <line x1="660" y1="376" x2="660" y2="402"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="205" y="34" font-weight="700">① 逐列讀 tshark 欄位</text>
+    <text x="205" y="52" font-size="12">時間, 方向, 交易 ID, 功能碼</text>
+    <text x="205" y="115">方向 ＝ req？</text>
+    <text x="205" y="191">交易 ID 已在 reqs？</text>
+    <text x="205" y="257" font-weight="700">retrans.append(tid)</text>
+    <text x="205" y="275" font-size="12">交易 3：1.000 s 與 1.200 s 兩次請求</text>
+    <text x="205" y="341" font-weight="700">reqs.setdefault(tid, (t, fc))</text>
+    <text x="205" y="359" font-size="12">已存在就不覆蓋：只留第一次請求</text>
+    <text x="205" y="425" font-weight="700">resps[tid] = (t, fc)</text>
+    <text x="205" y="443" font-size="12">直接指定：後一筆回應覆蓋前一筆</text>
+    <text x="570" y="34" font-weight="700">② 逐筆走過 reqs</text>
+    <text x="570" y="54" font-size="12">（① 讀完全部列之後才開始）</text>
+    <text x="570" y="115">resps 裡有這個 ID？</text>
+    <text x="570" y="181" font-weight="700">沒有回應</text>
+    <text x="570" y="199" font-size="12">交易 4（FC16）：不算進回應時間</text>
+    <text x="570" y="267">回應功能碼 ≥ 128？</text>
+    <text x="480" y="343" font-weight="700">例外回應</text>
+    <text x="480" y="362" font-size="12">交易 5：131 ＝ 0x80＋3</text>
+    <text x="660" y="343" font-weight="700">正常回應</text>
+    <text x="660" y="362" font-size="12">交易 1、2、3</text>
+    <text x="570" y="428" font-weight="700">③ 印出重傳清單與統計</text>
+    <text x="570" y="447" font-size="12">中位數 22.2 ms，最大 231.0 ms（含交易 3 的重送等待）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="34" y="102">否（resp）</text>
+    <text x="213" y="152">是</text>
+    <text x="213" y="228">是</text>
+    <text x="352" y="178">否</text>
+    <text x="578" y="152">否</text>
+    <text x="704" y="102">是</text>
+    <text x="488" y="308">是</text>
+    <text x="668" y="308">否</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="494">例外與正常回應都計算回應時間（回應時間 − 第一次請求時間），所以交易 5 的 19.5 ms 也在統計裡。</text>
+    <text x="380" y="514">交易 ID 在 0～65535 循環使用：長時間擷取要加上 TCP 連線與時間窗再配對。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜以交易 ID 配對請求與回應的流程</strong>：對應範例主程式的兩個迴圈：請求用 setdefault 保留第一次，回應用直接指定保留最後一次。這兩個選擇決定了交易 3 的 231 ms 怎麼算，也是最後一題的出發點。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：從封包欄位計算 Modbus 回應時間</h3><p>輸入模擬 tshark -T fields -e frame.time_relative -e … 的逗號分隔輸出。功能碼大於等於 128 代表例外回應（0x80 加上原功能碼）。重傳以同一交易 ID 出現兩次請求判斷。</p><p><a class="button" download href="extensions/python_network_packet_analysis_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從封包時間戳計算 Modbus TCP 回應時間、找出重傳與未回應的交易（標準函式庫）。
 
 輸入模擬 tshark -T fields 的輸出：時間, 方向, 交易 ID, 功能碼。
 &quot;&quot;&quot;
@@ -570,5 +704,5 @@ if __name__ == &quot;__main__&quot;:
 交易 4（FC16）沒有回應
 交易 5 FC3：19.5 ms  ← 例外回應（FC131 = 0x80 + 3）
 重傳的交易：[3]（回應時間以第一次請求計，包含了重傳等待）
-回應時間中位數 22.2 ms，最大 231.0 ms</code></pre><h3>工程現場案例：電表偶爾讀取失敗，擷取封包後找到原因</h3><p>某電表的讀取成功率約 95%，程式日誌只看到逾時。在閘道器擷取 10 分鐘封包後，用範例的方法分析：多數交易在 20 ms 內回應，少數交易在第一次請求後沒有回應，200 ms 後重傳才成功；寫入交易（FC16）則完全沒有回應，而讀取的 FC3 偶爾回 0x83 例外。</p><p>這些證據指向兩件事：電表在忙碌時會丟棄請求，用戶端的重傳間隔與逾時設定需要調整；寫入功能可能在電表端被停用。封包分析讓問題從「偶爾讀不到」變成可以和廠商討論的具體現象。</p><ol><li>在最靠近設備的位置擷取，並記錄擷取點與時間同步方式。</li><li>用 tshark 以顯示篩選匯出需要的欄位，存成 CSV 方便重複分析。</li><li>依交易 ID 配對請求與回應，計算回應時間分布、重傳與例外碼。</li><li>把結果整理成時間、交易、現象的表格，作為與設備廠商溝通的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 scapy 最新版為 2.8.0、pyshark 0.6。大量封包分析時，tshark 匯出欄位再用 Python 處理，通常比在 Python 中逐封包解碼快很多。 <a href="https://www.wireshark.org/docs/man-pages/tshark.html">來源：Wireshark 文件：tshark</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>交易 5 的回應功能碼 131 代表什麼？</p><details><summary>看解答</summary><p>131 = 0x83 = 0x80 + 3，是 FC3 的例外回應，後面會帶一個例外碼（例如 02 非法資料位址）。回應時間正常，但讀取失敗。</p></details></li><li><p>交易 3 的回應時間 231 ms 包含了什麼？</p><details><summary>看解答</summary><p>從第一次請求（1.000 s）到回應（1.231 s）。其中 200 ms 是第一次請求沒有回應、等待後重傳的時間，第二次請求後 31 ms 就得到回應。只看平均回應時間會誤以為設備很慢。</p></details></li><li><p>Modbus TCP 的交易 ID 會循環使用（0–65535），長時間擷取時配對會出什麼問題？怎麼改？</p><details><summary>看解答</summary><p>同一個 ID 可能在不同時間代表不同交易，舊的請求會被新的回應配對。可同時用 TCP 連線（來源埠）與時間窗限制配對，例如只配對 1 秒內的請求與回應。</p></details></li><li><p>中位數 22.2 ms 與最大值 231 ms，報告時應該怎麼呈現？</p><details><summary>看解答</summary><p>同時提供中位數、P95、最大值與重傳次數。中位數代表一般情況，尾端數字代表使用者偶爾遇到的問題，兩者都要看。</p></details></li></ol></section><!-- extension:end -->
+回應時間中位數 22.2 ms，最大 231.0 ms</code></pre><h3>工程現場案例：電表偶爾讀取失敗，擷取封包後找到原因</h3><p>某電表的讀取成功率約 95%，程式日誌只看到逾時。在閘道器擷取 10 分鐘封包後，用範例的方法分析：多數交易在 20 ms 內回應，少數交易在第一次請求後沒有回應，200 ms 後重傳才成功；寫入交易（FC16）則完全沒有回應，而讀取的 FC3 偶爾回 0x83 例外。</p><p>這些證據指向兩件事：電表在忙碌時會丟棄請求，用戶端的重傳間隔與逾時設定需要調整；寫入功能可能在電表端被停用。封包分析讓問題從「偶爾讀不到」變成可以和廠商討論的具體現象。</p><ol><li>在最靠近設備的位置擷取，並記錄擷取點與時間同步方式。</li><li>用 tshark 以顯示篩選匯出需要的欄位，存成 CSV 方便重複分析。</li><li>依交易 ID 配對請求與回應，計算回應時間分布、重傳與例外碼。</li><li>把結果整理成時間、交易、現象的表格，作為與設備廠商溝通的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 scapy 最新版為 2.8.0、pyshark 0.6。大量封包分析時，tshark 匯出欄位再用 Python 處理，通常比在 Python 中逐封包解碼快很多。 <a href="https://www.wireshark.org/docs/man-pages/tshark.html">來源：Wireshark 文件：tshark</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>交易 5 的回應功能碼 131 代表什麼？</p><details><summary>看解答</summary><p>131 = 0x83 = 0x80 + 3，是 FC3 的例外回應，後面會帶一個例外碼（例如 02 非法資料位址）。回應時間正常，但讀取失敗。</p></details></li><li><p>交易 3 的回應時間 231 ms 包含了什麼？</p><details><summary>看解答</summary><p>從第一次請求（1.000 s）到回應（1.231 s）。其中 200 ms 是第一次請求沒有回應、等待後重傳的時間，第二次請求後 31 ms 就得到回應。只看平均回應時間會誤以為設備很慢。</p></details></li><li><p>Modbus TCP 的交易 ID 會循環使用（0–65535），長時間擷取時配對會出什麼問題？怎麼改？</p><details><summary>看解答</summary><p>同一個 ID 可能在不同時間代表不同交易，舊的請求會被新的回應配對。可同時用 TCP 連線（來源埠）與時間窗限制配對，例如只配對 1 秒內的請求與回應。</p></details></li><li><p>中位數 22.2 ms 與最大值 231 ms，報告時應該怎麼呈現？</p><details><summary>看解答</summary><p>同時提供中位數、P95、最大值與重傳次數。中位數代表一般情況，尾端數字代表使用者偶爾遇到的問題，兩者都要看。</p></details></li><li><p>交易 3 的同一個交易 ID 出現兩次請求。若電表對兩次請求各回一次（1.231 s 與 1.240 s），範例會算出多少？這兩筆回應各屬於哪一次請求？回應時間統計應該怎麼處理有重送的交易？</p><details><summary>看解答</summary><p>範例的 resps 是直接指定，後一筆覆蓋前一筆，所以交易 3 變成 1.240 − 1.000 = 240.0 ms，最大值也跟著變成 240.0 ms（已把資料加一列實際執行驗證）。但只憑交易 ID 無法分辨 1.231 s 的回應是對第一次請求遲到 231 ms，還是對第二次請求 31 ms；這是 TCP 估算來回時間時也會遇到的歧義，Karn 演算法的作法是不拿重送過的樣本估算（RFC 6298 沿用此規則）。</p><p>報表上把有重送的交易從回應時間分布中排除，另外計數：交易 1、2、5 的中位數是 19.5 ms、最大 24.9 ms，再加上「重送 1 筆、未回應 1 筆、例外 1 筆」。另外，同 ID 的第二次請求可能是 TCP 層重傳（tshark 的 tcp.analysis.retransmission 會標出，電表的 TCP 會丟棄重複資料，只回應一次），也可能是應用層重試；後者是否沿用同一個交易 ID 取決於用戶端實作，要對照擷取內容確認。</p></details></li></ol></section><!-- extension:end -->
 </main></body></html>

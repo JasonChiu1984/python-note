@@ -803,7 +803,136 @@ python python_roadmap_ot_research_lab.py gateway --test</code></pre>
 <details><summary>本章核心運算（簡化節錄）</summary><pre><code>INSERT INTO samples VALUES (?, ?) ON CONFLICT(id) DO NOTHING</code></pre></details>
 <p>一手資料：<a href="https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html">OASIS MQTT 5.0</a> · <a href="https://www.sqlite.org/lang_upsert.html">SQLite UPSERT</a> · <a href="https://csrc.nist.gov/pubs/sp/800/82/r3/final">NIST SP 800-82 Rev.3</a></p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明工業資料閘道器的架構。本節聚焦閘道器最該做、也最常被省略的一件事：每個數值都附上單位、原始值、來源時間與品質標記，讓下游知道哪些資料可以拿來計算。</p><h3>可實跑範例：讀值品質標記</h3><p>tag() 依序判斷：通訊失敗為 bad、換算後超出儀表量程或資料年齡為負時為 uncertain、資料年齡超過上限為 stale，其他為 good。輸出為每行一筆 JSON，可直接送進 MQTT 或寫入資料庫。 本例假設來源與閘道器的 Unix 時間戳都以秒表示，且可直接比較。</p><p><a class="button" download href="extensions/python_industrial_data_gateway_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;閘道器的資料品質標記：把原始讀值、倍率、單位與品質一起傳出，而不是只傳一個數字（標準函式庫）。
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明工業資料閘道器的架構。本節聚焦閘道器最該做、也最常被省略的一件事：每個數值都附上單位、原始值、來源時間與品質標記，讓下游知道哪些資料可以拿來計算。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="dg-gwa-title dg-gwa-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-gwa-title">閘道器資料流：原始值、單位、時間與品質一起往北送</title>
+  <desc id="dg-gwa-desc">左側是南向設備：DDC 以 Modbus 提供 AHU1_SAT 暫存器原始值 225，冰機電表提供 CH1_KW 168，斷線時沒有值；OPC UA 與 BACnet 本身帶 StatusCode 或 Status_Flags，可直接對應品質。中間的閘道器先查點位表 POINTS 取得倍率、單位、量程與資料年齡上限，再由 tag() 依 bad、uncertain、stale、good 的順序判斷，輸出一行 JSON 的 Sample，包含 raw、value、unit、quality、source_ts、age_s。右側經 MQTT 或資料庫送到下游：能源計算只用 good，範例中為 5 筆中的 2 筆；bad、stale、uncertain 分開統計，作為告警與資料健康度。</desc>
+  <defs>
+    <marker id="dg-gwa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.2" stroke-dasharray="6 4" fill="none">
+    <rect x="250" y="20" width="260" height="310" rx="10"/>
+    <rect class="dg-box" x="20" y="240" width="200" height="64" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="60" width="200" height="64" rx="6"/>
+    <rect class="dg-box" x="20" y="150" width="200" height="64" rx="6"/>
+    <rect class="dg-box" x="270" y="50" width="220" height="72" rx="6"/>
+    <rect class="dg-box dg-blue" x="270" y="145" width="220" height="60" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="270" y="230" width="220" height="80" rx="6"/>
+    <rect class="dg-box" x="540" y="230" width="200" height="80" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="250" y="390" width="240" height="64" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="510" y="390" width="230" height="64" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <polyline points="220,92 240,92 240,182"/>
+    <line x1="220" y1="182" x2="240" y2="182"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-gwa-arrow)">
+    <line x1="240" y1="175" x2="268" y2="175"/>
+    <line x1="380" y1="122" x2="380" y2="143"/>
+    <line x1="380" y1="205" x2="380" y2="228"/>
+    <line x1="490" y1="270" x2="538" y2="270"/>
+    <polyline points="600,310 600,350 370,350 370,388"/>
+    <line x1="680" y1="310" x2="680" y2="388"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.2" stroke-dasharray="5 4" fill="none" marker-end="url(#dg-gwa-arrow)">
+    <line x1="220" y1="290" x2="268" y2="290"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="120" y="40" font-weight="700">南向設備</text>
+    <text x="380" y="40" font-weight="700">Gateway</text>
+    <text x="640" y="210" font-weight="700">北向與下游</text>
+    <text x="120" y="86" font-weight="700">DDC（Modbus）</text>
+    <text x="120" y="106" font-size="12">AHU1_SAT 暫存器 ＝ 225</text>
+    <text x="120" y="176" font-weight="700">冰機電表（Modbus）</text>
+    <text x="120" y="196" font-size="12">CH1_KW ＝ 168；斷線時無值</text>
+    <text x="120" y="266" font-weight="700">OPC UA／BACnet</text>
+    <text x="120" y="286" font-size="12">自帶 StatusCode／Status_Flags</text>
+    <text x="380" y="72" font-weight="700">點位表 POINTS</text>
+    <text x="380" y="92" font-size="12">scale、unit、range、max_age_s</text>
+    <text x="380" y="110" font-size="12">AHU1_SAT：×0.1 °C，−20～60，30 s</text>
+    <text x="380" y="170" font-weight="700">tag()</text>
+    <text x="380" y="190" font-size="12">bad → uncertain → stale → good</text>
+    <text x="380" y="254" font-weight="700">Sample（一行 JSON）</text>
+    <text x="380" y="276" font-size="12">raw、value、unit、quality</text>
+    <text x="380" y="296" font-size="12">source_ts、age_s</text>
+    <text x="640" y="262" font-weight="700">MQTT／資料庫</text>
+    <text x="640" y="284" font-size="12">原始值與品質一起送出</text>
+    <text x="370" y="416" font-weight="700">能源計算</text>
+    <text x="370" y="438" font-size="12">只用 good：範例 2／5 筆</text>
+    <text x="625" y="416" font-weight="700">告警與資料健康度</text>
+    <text x="625" y="438" font-size="12">bad、stale、uncertain 分開計</text>
+  </g>
+  <g fill="currentColor" font-size="11" text-anchor="middle">
+    <text x="120" y="324">虛線：品質直接對應到 quality</text>
+  </g>
+</svg><figcaption><strong>架構圖｜閘道器資料流：原始值、單位、時間與品質一起往北送</strong>：對應正文「南向採集、北向分發」與本節範例：點位表定義倍率、量程與資料年齡上限，tag() 把每筆讀值包成含 quality 的 Sample。下游只拿 good 做能源計算，其他品質另外統計，不直接丟棄。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 640" role="img" aria-labelledby="dg-gwf-title dg-gwf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-gwf-title">tag() 的品質判斷順序</title>
+  <desc id="dg-gwf-desc">對應延伸範例的 tag()。先算資料年齡 age 等於 now 減 source_ts。通訊失敗或 raw 為 None 時，立即回傳 bad，value 為 null，例如 CH1_KW 斷線。否則以 round(raw 乘 scale, 3) 換算數值，再檢查是否落在點位表的量程內：不在範圍，或 age 為負（來源時間晚於閘道器時間），就是 uncertain，例如 32767 乘 0.1 等於 3,276.7 °C。量程正常後才檢查 age 是否大於 max_age_s：超過就是 stale，例如 95 秒大於 30 秒。其餘為 good，範例五筆中有兩筆。因為量程與負年齡先判斷，同時超出範圍又過期的讀值會被標成 uncertain。</desc>
+  <defs>
+    <marker id="dg-gwf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="40" y="12" width="380" height="50" rx="25" stroke="#3b82f6"/>
+    <rect class="dg-box" x="40" y="86" width="380" height="44" rx="6"/>
+    <polygon class="dg-box" points="230,154 410,186 230,218 50,186"/>
+    <rect class="dg-box" x="40" y="242" width="380" height="44" rx="6"/>
+    <polygon class="dg-box" points="230,310 390,342 230,374 70,342"/>
+    <polygon class="dg-box" points="230,398 390,430 230,462 70,430"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="470" y="158" width="270" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="470" y="314" width="270" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="470" y="402" width="270" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="40" y="490" width="380" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-gwf-arrow)">
+    <line x1="230" y1="62" x2="230" y2="84"/>
+    <line x1="230" y1="130" x2="230" y2="152"/>
+    <line x1="410" y1="186" x2="468" y2="186"/>
+    <line x1="230" y1="218" x2="230" y2="240"/>
+    <line x1="230" y1="286" x2="230" y2="308"/>
+    <line x1="390" y1="342" x2="468" y2="342"/>
+    <line x1="230" y1="374" x2="230" y2="396"/>
+    <line x1="390" y1="430" x2="468" y2="430"/>
+    <line x1="230" y1="462" x2="230" y2="488"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="33" font-weight="700">tag(point, raw, source_ts, now, comm_ok)</text>
+    <text x="230" y="52" font-size="12">cfg ＝ POINTS[point]</text>
+    <text x="230" y="113" font-weight="700">age ＝ now − source_ts</text>
+    <text x="230" y="191">comm_ok 且 raw 不是 None？</text>
+    <text x="605" y="181" font-weight="700">bad：value ＝ null</text>
+    <text x="605" y="201" font-size="12">CH1_KW 斷線（comm_ok＝False）</text>
+    <text x="230" y="269" font-weight="700">value ＝ round(raw × scale, 3)</text>
+    <text x="230" y="347">lo ≤ value ≤ hi 且 age ≥ 0？</text>
+    <text x="605" y="337" font-weight="700">uncertain</text>
+    <text x="605" y="357" font-size="12">3,276.7 °C 超出量程；或 age ＜ 0</text>
+    <text x="230" y="435">age ＞ max_age_s？</text>
+    <text x="605" y="425" font-weight="700">stale</text>
+    <text x="605" y="445" font-size="12">95 s ＞ 30 s，值仍是 22.5 °C</text>
+    <text x="230" y="513" font-weight="700">good</text>
+    <text x="230" y="533" font-size="12">範例 5 筆中 2 筆可直接計算</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="420" y="178">否</text>
+    <text x="238" y="234">是</text>
+    <text x="400" y="334">否</text>
+    <text x="238" y="390">是</text>
+    <text x="400" y="422">是</text>
+    <text x="238" y="480">否</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="586">判斷順序就是優先順序：量程與負年齡在年齡上限之前，</text>
+    <text x="380" y="606">同時超出範圍又過期的讀值標成 uncertain。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜tag() 的品質判斷順序</strong>：對應 tag() 的判斷順序。圖中例外路徑都對應範例實際輸出：斷線為 bad、32767 換算成 3,276.7 °C 為 uncertain、95 秒前的值為 stale；量程與負年齡（來源時間晚於閘道器時間）同一關判為 uncertain，且先於年齡上限，所以同時超出範圍又過期的值標成 uncertain。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：讀值品質標記</h3><p>tag() 依序判斷：通訊失敗為 bad、換算後超出儀表量程或資料年齡為負時為 uncertain、資料年齡超過上限為 stale，其他為 good。輸出為每行一筆 JSON，可直接送進 MQTT 或寫入資料庫。 本例假設來源與閘道器的 Unix 時間戳都以秒表示，且可直接比較。</p><p><a class="button" download href="extensions/python_industrial_data_gateway_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;閘道器的資料品質標記：把原始讀值、倍率、單位與品質一起傳出，而不是只傳一個數字（標準函式庫）。
 
 規則：通訊失敗 → bad；值超出儀表量程或資料年齡為負 → uncertain；超過資料年齡上限 → stale；其他 → good。
 &quot;&quot;&quot;
@@ -861,7 +990,7 @@ if __name__ == &quot;__main__&quot;:
 {&quot;point&quot;: &quot;AHU1_SAT&quot;, &quot;raw&quot;: 32767, &quot;value&quot;: 3276.7, &quot;unit&quot;: &quot;degC&quot;, &quot;quality&quot;: &quot;uncertain&quot;, &quot;source_ts&quot;: 1795800097, &quot;age_s&quot;: 3}
 {&quot;point&quot;: &quot;CH1_KW&quot;, &quot;raw&quot;: null, &quot;value&quot;: null, &quot;unit&quot;: &quot;kW&quot;, &quot;quality&quot;: &quot;bad&quot;, &quot;source_ts&quot;: 1795800098, &quot;age_s&quot;: 2}
 {&quot;point&quot;: &quot;CH1_KW&quot;, &quot;raw&quot;: 168, &quot;value&quot;: 168, &quot;unit&quot;: &quot;kW&quot;, &quot;quality&quot;: &quot;good&quot;, &quot;source_ts&quot;: 1795800099, &quot;age_s&quot;: 1}
-可直接用於計算的筆數：2 / 5</code></pre><h3>工程現場案例：送風溫度顯示 3,276.7 °C，能源報表照樣計算</h3><p>某閘道器只把換算後的數值送到雲端。溫度感測器斷線時，DDC 的暫存器回傳 32767（INT16 最大值，常用來表示感測器故障），乘以倍率後變成 3,276.7 °C；另一次閘道器卡住，同一個值重複送了 95 秒。下游的能源計算完全不知道這些值有問題。</p><p>加上品質標記後，3,276.7 °C 被標成 uncertain、95 秒前的值被標成 stale、通訊失敗的值為 null 並標成 bad。下游只用 good 的資料計算，其他的另外統計並告警。</p><ol><li>點位表為每個點位定義倍率、單位、合理範圍與資料年齡上限。</li><li>閘道器輸出同時包含原始值、換算值、單位、來源時間與品質。</li><li>確認設備的故障代碼（例如 32767、-32768、0xFFFF）並對應到品質標記。</li><li>來源時間若比閘道器判定時間還晚，保留原時間與負的 age_s 供排查，標為 uncertain，不要歸零當成新鮮資料。</li><li>下游計算只使用 good，並統計各品質的比例作為資料健康度指標。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>OPC UA 的 StatusCode 與 BACnet 的 Status_Flags 都有標準化的品質表示；閘道器把 Modbus 等沒有品質概念的協定轉出時，應自行補上同等資訊。本頁的 OPC UA 深度研究有 StatusCode 分級範例。 <a href="https://reference.opcfoundation.org/Core/Part4/">來源：OPC Foundation：OPC UA Part 4（Services）</a></li><li>OPC UA SourceTimestamp 表示資料源給該值的 UTC 時間，常對應值或狀態最後變更，不等於閘道器最近一次收到或成功輪詢的時間。ServerTimestamp 可代表伺服器收到值或最近一次確認值有效的時間，兩者不可混用。正式系統分開記錄來源時間、接收時間與通訊活性；下列負值判斷是教材採用的零容忍品質規則，不是 OPC UA 強制規範。 <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.3">來源：OPC Foundation：Part 4 §7.11.3 SourceTimestamp</a> <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.4">來源：OPC Foundation：Part 4 §7.11.4 ServerTimestamp</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 32767 被標成 uncertain 而不是 bad？</p><details><summary>看解答</summary><p>範例只用量程判斷，3,276.7 超出 −20 到 60 的範圍就標 uncertain。若已確認設備以 32767 表示感測器故障，應該直接對應為 bad，這要依設備手冊在點位表中設定。</p></details></li><li><p>一筆資料同時超出範圍又過期，範例會標成什麼？</p><details><summary>看解答</summary><p>uncertain。判斷順序是先檢查範圍，再檢查年齡。若下游需要知道所有問題，可以改成輸出問題清單而不是單一品質值。</p></details></li><li><p>bad 的資料為什麼還要送出，而不是直接丟棄？</p><details><summary>看解答</summary><p>送出 bad 讓下游知道「這個時間點有嘗試讀取但失敗」，與「完全沒有資料」可以區分；趨勢圖也能顯示斷線區間，而不是用前後值連成一條線。</p></details></li><li><p>age_s 用閘道器的現在時間減去來源時間。若兩者時鐘不同步會怎樣？</p><details><summary>看解答</summary><p>例如來源時間比閘道器時間快 5 秒，會得到 age_s = −5。讀值即使在量程內也標 uncertain，不進入正式計算。先檢查 UTC 轉換、時間單位與時鐘同步（例如 NTP）。設備不提供來源時間時，可另記閘道器接收時間，標清時間的來源，不能把接收時間說成設備實際取樣時間。</p></details></li></ol></section><!-- extension:end -->
+可直接用於計算的筆數：2 / 5</code></pre><h3>工程現場案例：送風溫度顯示 3,276.7 °C，能源報表照樣計算</h3><p>某閘道器只把換算後的數值送到雲端。溫度感測器斷線時，DDC 的暫存器回傳 32767（INT16 最大值，常用來表示感測器故障），乘以倍率後變成 3,276.7 °C；另一次閘道器卡住，同一個值重複送了 95 秒。下游的能源計算完全不知道這些值有問題。</p><p>加上品質標記後，3,276.7 °C 被標成 uncertain、95 秒前的值被標成 stale、通訊失敗的值為 null 並標成 bad。下游只用 good 的資料計算，其他的另外統計並告警。</p><ol><li>點位表為每個點位定義倍率、單位、合理範圍與資料年齡上限。</li><li>閘道器輸出同時包含原始值、換算值、單位、來源時間與品質。</li><li>確認設備的故障代碼（例如 32767、-32768、0xFFFF）並對應到品質標記。</li><li>來源時間若比閘道器判定時間還晚，保留原時間與負的 age_s 供排查，標為 uncertain，不要歸零當成新鮮資料。</li><li>下游計算只使用 good，並統計各品質的比例作為資料健康度指標。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>OPC UA 的 StatusCode 與 BACnet 的 Status_Flags 都有標準化的品質表示；閘道器把 Modbus 等沒有品質概念的協定轉出時，應自行補上同等資訊。本頁的 OPC UA 深度研究有 StatusCode 分級範例。 <a href="https://reference.opcfoundation.org/Core/Part4/">來源：OPC Foundation：OPC UA Part 4（Services）</a></li><li>OPC UA SourceTimestamp 表示資料源給該值的 UTC 時間，常對應值或狀態最後變更，不等於閘道器最近一次收到或成功輪詢的時間。ServerTimestamp 可代表伺服器收到值或最近一次確認值有效的時間，兩者不可混用。正式系統分開記錄來源時間、接收時間與通訊活性；下列負值判斷是教材採用的零容忍品質規則，不是 OPC UA 強制規範。 <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.3">來源：OPC Foundation：Part 4 §7.11.3 SourceTimestamp</a> <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/7.11.4">來源：OPC Foundation：Part 4 §7.11.4 ServerTimestamp</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 32767 被標成 uncertain 而不是 bad？</p><details><summary>看解答</summary><p>範例只用量程判斷，3,276.7 超出 −20 到 60 的範圍就標 uncertain。若已確認設備以 32767 表示感測器故障，應該直接對應為 bad，這要依設備手冊在點位表中設定。</p></details></li><li><p>一筆資料同時超出範圍又過期，範例會標成什麼？</p><details><summary>看解答</summary><p>uncertain。判斷順序是先檢查範圍，再檢查年齡。若下游需要知道所有問題，可以改成輸出問題清單而不是單一品質值。</p></details></li><li><p>bad 的資料為什麼還要送出，而不是直接丟棄？</p><details><summary>看解答</summary><p>送出 bad 讓下游知道「這個時間點有嘗試讀取但失敗」，與「完全沒有資料」可以區分；趨勢圖也能顯示斷線區間，而不是用前後值連成一條線。</p></details></li><li><p>age_s 用閘道器的現在時間減去來源時間。若兩者時鐘不同步會怎樣？</p><details><summary>看解答</summary><p>例如來源時間比閘道器時間快 5 秒，會得到 age_s = −5。讀值即使在量程內也標 uncertain，不進入正式計算。先檢查 UTC 轉換、時間單位與時鐘同步（例如 NTP）。設備不提供來源時間時，可另記閘道器接收時間，標清時間的來源，不能把接收時間說成設備實際取樣時間。</p></details></li><li><p>把 AHU1_SAT 的 max_age_s 從 30 放寬到 120 秒，範例五筆的品質會變成什麼？這樣調整有什麼風險？</p><details><summary>看解答</summary><p>依序為 good、good、uncertain、bad、good，可直接計算的筆數從 2 / 5 變成 3 / 5（已實際執行驗證）。95 秒前的 22.5 °C 不再被標成 stale。</p><p>數字變好看，不代表資料變好。資料年齡上限應依輪詢週期與控制需求訂定（例如輪詢週期的 2～3 倍），不能為了提高 good 比例而放寬；若閘道器卡住，下游會把舊值當成現值計算。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

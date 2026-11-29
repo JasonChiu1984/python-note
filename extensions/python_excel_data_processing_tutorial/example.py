@@ -29,16 +29,20 @@ def read_cells(data):
     for c in root.iterfind(".//m:c", NS):
         ref, typ = c.get("r"), c.get("t")
         f, v = c.find("m:f", NS), c.find("m:v", NS)
+        cache = v.text if v is not None and v.text else None   # 沒有 <v>、<v/>、<v></v> 都視為無結果
         if typ == "inlineStr":
             yield ref, "字串", c.find(".//m:t", NS).text
         elif f is not None:
-            cache = v.text if v is not None else None
-            if cache is None or cache == "":
+            if cache is None:
                 yield ref, "公式", f"={f.text}，無已儲存的公式結果"
             else:
                 yield ref, "公式", f"={f.text}，快取值 {cache}"
+        elif typ == "s":
+            yield ref, "共用字串索引", int(cache)             # 要再查 xl/sharedStrings.xml，不能當數值
+        elif typ in (None, "n"):
+            yield ref, "數值", float(cache)
         else:
-            yield ref, "數值", float(v.text)
+            yield ref, f"其他型別 t={typ}", cache            # b 布林、e 錯誤、str 公式字串
 
 
 if __name__ == "__main__":

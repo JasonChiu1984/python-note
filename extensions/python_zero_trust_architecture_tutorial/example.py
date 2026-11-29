@@ -16,7 +16,15 @@ def match(pattern, resource):
     return len(p) == len(r) and all(a in ("*", b) for a, b in zip(p, r)) or (p[-1] == "*" and r[:len(p) - 1] == p[:-1])
 
 
+def canonical(resource):
+    """只接受伺服器可解析的標準路徑；空段、「.」、「..」一律不合法，不嘗試幫呼叫者正規化。"""
+    parts = resource.split("/")
+    return all(seg not in ("", ".", "..") for seg in parts)
+
+
 def decide(req):
+    if not canonical(req["resource"]):
+        return "拒絕：資源路徑不合法"
     for pol in POLICIES:
         if pol["role"] != req["role"] or pol["action"] != req["action"] or not match(pol["resource"], req["resource"]):
             continue
@@ -42,6 +50,7 @@ if __name__ == "__main__":
         ("值班寫入無 MFA", dict(role="operator", action="write", resource="ahu/01/setpoint", device_ok=True, time=night)),
         ("值班寫入有 MFA", dict(role="operator", action="write", resource="ahu/01/setpoint", device_ok=True, mfa=True, time=night)),
         ("值班筆電未更新", dict(role="operator", action="read", resource="chiller/02/kw", device_ok=False, time=day)),
+        ("廠商路徑跳脫", dict(role="vendor", action="read", resource="ahu/../chiller/02/kw", device_ok=True, ticket=True, time=day)),
     ]
     for name, r in reqs:
         print(f"{name:<10} {r['action']:<5} {r['resource']:<16} → {decide(r)}")

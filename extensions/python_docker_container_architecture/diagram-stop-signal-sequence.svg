@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="dg-dss-title dg-dss-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dss-title">docker stop 的 SIGTERM 送到哪裡</title>
+  <desc id="dg-dss-desc">比較三種啟動方式在 docker stop 時的訊號路徑，預設停止寬限為 10 秒。第一種是 shell 形式 CMD python main.py：PID 1 是 /bin/sh，Debian 系 slim 映像為 dash；dash 會 fork 出 Python 子程序而不是直接 exec，自己也沒有 SIGTERM handler，身為 PID 1 時沒有 handler 的訊號會被忽略，也不轉送，Python 收不到，10 秒後被 SIGKILL，退出碼 137。第二種是 exec 形式但程式沒有註冊 SIGTERM handler：Python 本身是 PID 1，Python 預設不處理 SIGTERM，同樣被忽略，10 秒後 SIGKILL。第三種是 exec 形式並以 signal.signal 註冊 handler，或使用 --init 讓小型 init 轉送：handler 只設停止旗標，主迴圈停止收新工作、送完在途資料後以 0 結束。三種情況都已在本機以 PID namespace 實測。</desc>
+  <defs>
+    <marker id="dg-dss-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="30" y="12" width="160" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="300" y="12" width="160" height="44" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="570" y="12" width="160" height="44" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" fill="none" stroke-dasharray="4 4" opacity=".6">
+    <line x1="110" y1="56" x2="110" y2="570"/>
+    <line x1="380" y1="56" x2="380" y2="570"/>
+    <line x1="650" y1="56" x2="650" y2="570"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="20" y="72" width="720" height="150" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="20" y="236" width="720" height="150" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="20" y="400" width="720" height="170" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dss-arrow)">
+    <line x1="110" y1="122" x2="378" y2="122"/>
+    <line x1="110" y1="286" x2="378" y2="286"/>
+    <line x1="110" y1="450" x2="378" y2="450"/>
+    <line x1="380" y1="490" x2="648" y2="490"/>
+  </g>
+  <g stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-dss-arrow)">
+    <line class="dg-line-red" x1="110" y1="196" x2="378" y2="196" stroke="#d64545"/>
+    <line class="dg-line-red" x1="110" y1="360" x2="378" y2="360" stroke="#d64545"/>
+    <line class="dg-line-green" x1="650" y1="544" x2="112" y2="544" stroke="#2f9e5b"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="31" font-weight="700">docker stop</text>
+    <text x="110" y="48" font-size="12">寬限預設 10 秒</text>
+    <text x="380" y="31" font-weight="700">容器內 PID 1</text>
+    <text x="380" y="48" font-size="12">沒有 handler 的訊號被忽略</text>
+    <text x="650" y="31" font-weight="700">Python 程式</text>
+    <text x="650" y="48" font-size="12">bmsgateway 輪詢</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="30" y="92" font-weight="700" font-size="13">① shell 形式：CMD python main.py</text>
+    <text x="244" y="115" text-anchor="middle">SIGTERM</text>
+    <text x="392" y="142">/bin/sh（dash）：fork 出 Python</text>
+    <text x="392" y="160">沒有 handler → 忽略，也不轉送</text>
+    <text x="660" y="142">收不到，</text>
+    <text x="660" y="160">繼續輪詢</text>
+    <text x="244" y="189" text-anchor="middle">10 秒後 SIGKILL</text>
+    <text x="124" y="214">退出碼 137，在途資料遺失</text>
+    <text x="30" y="256" font-weight="700" font-size="13">② exec 形式，但程式沒註冊 SIGTERM handler</text>
+    <text x="244" y="279" text-anchor="middle">SIGTERM</text>
+    <text x="392" y="306">PID 1 就是 Python；預設不處理 SIGTERM</text>
+    <text x="392" y="324">→ 身為 PID 1 照樣被忽略</text>
+    <text x="244" y="353" text-anchor="middle">10 秒後 SIGKILL</text>
+    <text x="124" y="378">退出碼 137：只改 exec 形式還不夠</text>
+    <text x="30" y="420" font-weight="700" font-size="13">③ exec 形式＋signal.signal(SIGTERM, …)，或 --init 轉送</text>
+    <text x="244" y="443" text-anchor="middle">SIGTERM</text>
+    <text x="514" y="483" text-anchor="middle">handler 只設停止旗標</text>
+    <text x="660" y="512">停止收新工作</text>
+    <text x="660" y="528">送完在途資料</text>
+    <text x="380" y="537" text-anchor="middle">在寬限內以 0 結束</text>
+  </g>
+</svg>

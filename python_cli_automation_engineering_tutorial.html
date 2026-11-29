@@ -634,7 +634,149 @@ os.replace(staging, target)</code></pre>
           <p>官方參考：<a href="https://docs.python.org/3/library/argparse.html">argparse</a>、<a href="https://docs.python.org/3/library/tempfile.html">tempfile</a>、<a href="https://docs.python.org/3/library/os.html#os.replace">os.replace</a>、<a href="https://docs.python.org/3/library/subprocess.html">subprocess</a>。</p>
         </article>
       </section>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 CLI 的契約。本節示範一個批次設定工具的完整介面：子命令、預設為模擬（dry-run）、明確區分的結束碼，以及給其他程式讀取的 JSON 摘要。</p><h3>可實跑範例：dry-run 預設、結束碼與 JSON 摘要</h3><p>結束碼語意：0 全部成功、1 部分成功、2 用法錯誤、3 全部失敗。--apply 才會實際寫入；缺少必要參數時 argparse 會印出用法並以 2 結束。範例把多個指令的執行結果集中印出。</p><p><a class="button" download href="extensions/python_cli_automation_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;CLI 契約：argparse 子命令、--dry-run 預設、結束碼語意、機器可讀的 JSON 摘要（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 CLI 的契約。本節示範一個批次設定工具的完整介面：子命令、預設為模擬（dry-run）、明確區分的結束碼，以及給其他程式讀取的 JSON 摘要。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="dg-clf-title dg-clf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-clf-title">bmsctl set 決定結束碼的流程</title>
+  <desc id="dg-clf-desc">對應延伸範例的 run 函式。第一步 argparse 解析參數，若拋出 SystemExit，例如缺少 --value，就回傳結束碼 2；只有 --help 時 e.code 為 0，回傳 0。第二步檢查 value 是否在 5.0 到 15.0 之間，不在範圍內就回傳結束碼 2，此時還沒有處理任何設備；NaN 與無限大因為比較結果都是 False，也會被擋下。第三步逐台處理設備，離線的 CH-03 放進 failed，其餘放進 ok，有 --apply 時模式為 apply，否則為 dry-run。最後依清單決定結束碼：failed 為空回傳 0 全部成功；failed 不為空且 ok 為空回傳 3 全部失敗；兩者都不為空回傳 1 部分成功。每種結果都附帶 JSON 摘要。</desc>
+  <defs>
+    <marker id="dg-clf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="70" y="12" width="320" height="50" rx="25" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="230,84 390,112 230,140 70,112"/>
+    <polygon class="dg-box" points="230,166 390,194 230,222 70,194"/>
+    <rect class="dg-box" x="70" y="248" width="320" height="66" rx="6"/>
+    <polygon class="dg-box" points="230,340 390,368 230,396 70,368"/>
+    <polygon class="dg-box" points="230,422 390,450 230,478 70,450"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="440" y="88" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="170" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="440" y="344" width="300" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="440" y="426" width="300" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="70" y="506" width="320" height="50" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-clf-arrow)">
+    <line x1="230" y1="62" x2="230" y2="82"/>
+    <line x1="390" y1="112" x2="438" y2="112"/>
+    <line x1="230" y1="140" x2="230" y2="164"/>
+    <line x1="390" y1="194" x2="438" y2="194"/>
+    <line x1="230" y1="222" x2="230" y2="246"/>
+    <line x1="230" y1="314" x2="230" y2="338"/>
+    <line x1="390" y1="368" x2="438" y2="368"/>
+    <line x1="230" y1="396" x2="230" y2="420"/>
+    <line x1="390" y1="450" x2="438" y2="450"/>
+    <line x1="230" y1="478" x2="230" y2="504"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="33" font-weight="700">run(argv)</text>
+    <text x="230" y="51" font-size="12">先驗證全部參數，再碰任何設備</text>
+    <text x="230" y="117">parse_args 拋出 SystemExit？</text>
+    <text x="230" y="199">5.0 ≤ value ≤ 15.0？</text>
+    <text x="230" y="270" font-weight="700">逐台處理 devices</text>
+    <text x="230" y="288" font-size="12">離線（CH-03）→ failed，其餘 → ok</text>
+    <text x="230" y="305" font-size="12">mode：有 --apply 才是 apply，否則 dry-run</text>
+    <text x="230" y="373">failed 是空的？</text>
+    <text x="230" y="455">ok 是空的？</text>
+    <text x="590" y="109" font-weight="700">結束碼 2：用法錯誤</text>
+    <text x="590" y="127" font-size="12">例：缺 --value；只有 --help 時回傳 0</text>
+    <text x="590" y="191" font-weight="700">結束碼 2：參數超出範圍</text>
+    <text x="590" y="209" font-size="12">例：--value 20；nan、inf 的比較皆為 False</text>
+    <text x="590" y="365" font-weight="700">結束碼 0：全部成功</text>
+    <text x="590" y="383" font-size="12">例：set CH-01 CH-02 --value 7.5</text>
+    <text x="590" y="447" font-weight="700">結束碼 3：全部失敗</text>
+    <text x="590" y="465" font-size="12">例：set CH-03 --value 7.5 --apply</text>
+    <text x="230" y="527" font-weight="700">結束碼 1：部分成功</text>
+    <text x="230" y="545" font-size="12">例：CH-01 成功、CH-03 失敗（--apply --json）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="396" y="104">是</text>
+    <text x="238" y="156">否</text>
+    <text x="396" y="186">否</text>
+    <text x="238" y="238">是</text>
+    <text x="396" y="360">是</text>
+    <text x="238" y="412">否</text>
+    <text x="396" y="442">是</text>
+    <text x="238" y="496">否</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="440" y="516">四種結束碼都附 JSON 摘要（mode、ok、failed），</text>
+    <text x="440" y="534">兩個「結束碼 2」都發生在寫入任何設備之前。</text>
+    <text x="440" y="552">dry-run 也會把離線設備列進 failed。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜bmsctl set 決定結束碼的流程</strong>：對應範例的 run()：兩個「結束碼 2」都在處理設備之前回傳，所以參數錯誤不會寫入任何設備；之後只看 ok 與 failed 兩個清單是否為空，就能決定 0、1、3。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 580" role="img" aria-labelledby="dg-crs-title dg-crs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-crs-title">夜間排程依結束碼與 JSON 摘要只重試失敗的冰機</title>
+  <desc id="dg-crs-desc">對應延伸範例的第二與第三個指令和現場案例。夜間排程啟動包裝腳本；包裝腳本執行 bmsctl set CH-01 CH-03 --value 7.5 --apply --json。bmsctl 寫入 CH-01 成功，寫入 CH-03 逾時，於是回傳結束碼 1 與 JSON 摘要，ok 為 CH-01、failed 為 CH-03。包裝腳本只拿 failed 清單重試，執行 bmsctl set CH-03 --value 7.5 --apply --json；CH-03 仍然逾時，bmsctl 回傳結束碼 3 全部失敗。包裝腳本把結束碼 3 回報給排程，排程記錄為失敗並通知值班人員 CH-03 未寫入。若工具只要沒有例外就回傳 0，第一次執行就會被當成成功，設定不一致要到早上才被發現。</desc>
+  <defs>
+    <marker id="dg-crs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="12" y="14" width="96" height="36" rx="6"/>
+    <rect class="dg-box" x="122" y="14" width="96" height="36" rx="6"/>
+    <rect class="dg-box" x="232" y="14" width="96" height="36" rx="6"/>
+    <rect class="dg-box dg-blue" x="472" y="14" width="96" height="36" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="590" y="14" width="80" height="36" rx="6"/>
+    <rect class="dg-box" x="680" y="14" width="74" height="36" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="60" y1="50" x2="60" y2="520"/>
+    <line x1="170" y1="50" x2="170" y2="520"/>
+    <line x1="280" y1="50" x2="280" y2="520"/>
+    <line x1="520" y1="50" x2="520" y2="520"/>
+    <line x1="630" y1="50" x2="630" y2="520"/>
+    <line x1="717" y1="50" x2="717" y2="520"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="60" y="37" font-weight="700">值班人員</text>
+    <text x="170" y="37" font-weight="700">夜間排程</text>
+    <text x="280" y="37" font-weight="700">包裝腳本</text>
+    <text x="520" y="37" font-weight="700">bmsctl</text>
+    <text x="630" y="37" font-weight="700">CH-01</text>
+    <text x="717" y="37" font-weight="700">CH-03</text>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-crs-arrow)">
+    <line x1="170" y1="84" x2="278" y2="84"/>
+    <line x1="280" y1="130" x2="518" y2="130"/>
+    <line x1="520" y1="164" x2="628" y2="164"/>
+    <line x1="630" y1="188" x2="522" y2="188" stroke-dasharray="6 4"/>
+    <line x1="520" y1="220" x2="715" y2="220"/>
+    <line x1="520" y1="290" x2="282" y2="290" stroke-dasharray="6 4"/>
+    <line x1="280" y1="346" x2="518" y2="346"/>
+    <line x1="520" y1="378" x2="715" y2="378"/>
+    <line x1="520" y1="436" x2="282" y2="436" stroke-dasharray="6 4"/>
+    <line x1="280" y1="470" x2="172" y2="470" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-crs-arrow)">
+    <line class="dg-line-red" x1="717" y1="244" x2="522" y2="244" stroke="#d64545" stroke-dasharray="6 4"/>
+    <line class="dg-line-red" x1="717" y1="402" x2="522" y2="402" stroke="#d64545" stroke-dasharray="6 4"/>
+    <line class="dg-line-red" x1="170" y1="504" x2="62" y2="504" stroke="#d64545"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle" font-size="12">
+    <text x="224" y="77">02:00 啟動</text>
+    <text x="399" y="108">set CH-01 CH-03 --value 7.5</text>
+    <text x="399" y="123">--apply --json</text>
+    <text x="575" y="157">寫入 7.5</text>
+    <text x="575" y="182">成功</text>
+    <text x="575" y="213">寫入 7.5</text>
+    <text x="575" y="238">逾時（離線）</text>
+    <text x="399" y="268" font-weight="700">結束碼 1（部分成功）</text>
+    <text x="399" y="283">{"ok": ["CH-01"], "failed": ["CH-03"]}</text>
+    <text x="399" y="324">只重試 failed 清單</text>
+    <text x="399" y="339">set CH-03 --value 7.5 --apply --json</text>
+    <text x="575" y="371">寫入 7.5</text>
+    <text x="575" y="396">仍逾時</text>
+    <text x="399" y="429" font-weight="700">結束碼 3（全部失敗）</text>
+    <text x="224" y="463">結束碼 3</text>
+    <text x="115" y="496" font-size="11">告警 CH-03 未寫入</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="548">若工具只在拋出例外時才回傳非 0，第一次執行就被記為成功，</text>
+    <text x="380" y="566">CH-01 與 CH-03 設定點不一致要到早上才被發現。</text>
+  </g>
+</svg><figcaption><strong>序列圖｜夜間排程依結束碼與 JSON 摘要只重試失敗的冰機</strong>：對應範例的第二、三個指令與現場案例：結束碼 1 告訴排程「有部分失敗」，JSON 的 failed 清單告訴它「重試哪一台」；重試仍失敗得到結束碼 3，才通知值班人員。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：dry-run 預設、結束碼與 JSON 摘要</h3><p>結束碼語意：0 全部成功、1 部分成功、2 用法錯誤、3 全部失敗。--apply 才會實際寫入；缺少必要參數時 argparse 會印出用法並以 2 結束。範例把多個指令的執行結果集中印出。</p><p><a class="button" download href="extensions/python_cli_automation_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;CLI 契約：argparse 子命令、--dry-run 預設、結束碼語意、機器可讀的 JSON 摘要（標準函式庫）。&quot;&quot;&quot;
 import argparse
 import json
 import sys
@@ -688,7 +830,7 @@ $ bmsctl set CH-01 --value 20
 usage: bmsctl set [-h] --value VALUE [--apply] [--json] devices [devices ...]
 bmsctl set: error: the following arguments are required: --value
 $ bmsctl set CH-01
-  結束碼 2；</code></pre><h3>工程現場案例：排程腳本誤把部分失敗當成成功</h3><p>某夜間排程呼叫批次工具調整三台冰機設定點。工具只要沒有丟出例外就回傳 0，即使其中一台離線、寫入失敗，排程系統仍顯示成功。早上值班人員才發現冰機設定不一致。</p><p>範例把「部分成功」定義成獨立的結束碼 1，排程可以據此重試失敗的設備或發出告警；--json 摘要列出成功與失敗的設備清單，供下一步自動處理。預設 dry-run 則讓新手先看到會做什麼，再加 --apply 實際執行。</p><ol><li>寫入類工具預設為模擬，必須明確加上 --apply 才寫入。</li><li>定義並記錄結束碼語意，至少區分成功、部分成功、用法錯誤與失敗。</li><li>提供 --json 輸出供程式讀取，人看的訊息寫到 stderr 或一般輸出。</li><li>參數驗證放在執行任何動作之前，錯誤時不做任何寫入。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>argparse 在 Python 3.14 起支援彩色說明輸出（可用 color 參數或 NO_COLOR 環境變數關閉）。需要更完整 CLI 功能時常用 Typer 或 Click。 <a href="https://docs.python.org/3/library/argparse.html">來源：Python 文件：argparse</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>第二個指令有 --json，但輸出和第一個沒有差別。在真實工具中 --json 應該改變什麼？</p><details><summary>看解答</summary><p>範例為了比較，所有情況都印出摘要。真實工具中，沒有 --json 時應印出給人看的表格或訊息；有 --json 時只輸出一個 JSON 物件到 stdout，其他訊息寫到 stderr，方便管線處理。</p></details></li><li><p>為什麼值超出範圍的檢查要在處理任何設備之前？</p><details><summary>看解答</summary><p>若邊處理邊檢查，可能已經寫入部分設備才發現參數錯誤，造成不一致。先完整驗證，再執行，是批次工具的基本原則。</p></details></li><li><p>argparse 遇到錯誤時會呼叫 sys.exit(2)。範例為什麼要攔截 SystemExit？</p><details><summary>看解答</summary><p>為了在同一支程式中連續示範多個指令。真實的 CLI 不需要攔截，讓 argparse 直接以 2 結束即可；在測試中攔截 SystemExit 則是驗證用法錯誤的常見方式。</p></details></li><li><p>若排程系統只認得 0 與非 0，結束碼 1 與 3 的區分還有意義嗎？</p><details><summary>看解答</summary><p>有。即使排程只判斷成敗，包裝腳本或告警規則可以依結束碼決定動作：1 重試失敗的設備，3 可能代表網路整體中斷要通知人員。</p></details></li></ol></section><!-- extension:end -->
+  結束碼 2；</code></pre><h3>工程現場案例：排程腳本誤把部分失敗當成成功</h3><p>某夜間排程呼叫批次工具調整三台冰機設定點。工具只要沒有丟出例外就回傳 0，即使其中一台離線、寫入失敗，排程系統仍顯示成功。早上值班人員才發現冰機設定不一致。</p><p>範例把「部分成功」定義成獨立的結束碼 1，排程可以據此重試失敗的設備或發出告警；--json 摘要列出成功與失敗的設備清單，供下一步自動處理。預設 dry-run 則讓新手先看到會做什麼，再加 --apply 實際執行。</p><ol><li>寫入類工具預設為模擬，必須明確加上 --apply 才寫入。</li><li>定義並記錄結束碼語意，至少區分成功、部分成功、用法錯誤與失敗。</li><li>提供 --json 輸出供程式讀取，人看的訊息寫到 stderr 或一般輸出。</li><li>參數驗證放在執行任何動作之前，錯誤時不做任何寫入。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>argparse 在 Python 3.14 起支援彩色說明輸出（可用 color 參數或 NO_COLOR 環境變數關閉）。需要更完整 CLI 功能時常用 Typer 或 Click。 <a href="https://docs.python.org/3/library/argparse.html">來源：Python 文件：argparse</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>第二個指令有 --json，但輸出和第一個沒有差別。在真實工具中 --json 應該改變什麼？</p><details><summary>看解答</summary><p>範例為了比較，所有情況都印出摘要。真實工具中，沒有 --json 時應印出給人看的表格或訊息；有 --json 時只輸出一個 JSON 物件到 stdout，其他訊息寫到 stderr，方便管線處理。</p></details></li><li><p>為什麼值超出範圍的檢查要在處理任何設備之前？</p><details><summary>看解答</summary><p>若邊處理邊檢查，可能已經寫入部分設備才發現參數錯誤，造成不一致。先完整驗證，再執行，是批次工具的基本原則。</p></details></li><li><p>argparse 遇到錯誤時會呼叫 sys.exit(2)。範例為什麼要攔截 SystemExit？</p><details><summary>看解答</summary><p>為了在同一支程式中連續示範多個指令。真實的 CLI 不需要攔截，讓 argparse 直接以 2 結束即可；在測試中攔截 SystemExit 則是驗證用法錯誤的常見方式。</p></details></li><li><p>若排程系統只認得 0 與非 0，結束碼 1 與 3 的區分還有意義嗎？</p><details><summary>看解答</summary><p>有。即使排程只判斷成敗，包裝腳本或告警規則可以依結束碼決定動作：1 重試失敗的設備，3 可能代表網路整體中斷要通知人員。</p></details></li><li><p>有人把範圍檢查改寫成 <code>if args.value &lt; 5.0 or args.value &gt; 15.0: return EXIT_USAGE, …</code>，看起來和範例等價。執行 <code>bmsctl set CH-01 --value nan</code> 時兩種寫法各得到什麼？</p><details><summary>看解答</summary><p>argparse 的 <code>type=float</code> 會把字串 <code>nan</code>、<code>inf</code> 轉成浮點數，不會報用法錯誤。範例的 <code>not 5.0 &lt;= value &lt;= 15.0</code> 對 NaN 為 True，回傳結束碼 2 與 <code>{"error": "value nan 超出 5–15"}</code>（已實際執行驗證，inf 也一樣被擋下）。改寫後的 <code>nan &lt; 5.0 or nan &gt; 15.0</code> 兩個比較都是 False，NaN 會通過檢查，被當成設定點寫進冰機。</p><p>範圍檢查要寫成「在範圍內才放行」，不要寫成「超出範圍才拒絕」；或先用 <code>math.isfinite()</code> 排除非有限值。寫測試時把 nan、inf、-inf 列為固定的邊界案例。</p></details></li><li><p>執行 <code>bmsctl set CH-01 CH-01 --value 7.5 --apply</code> 會得到什麼結果？對真實設備有什麼影響，應該怎麼處理？</p><details><summary>看解答</summary><p>範例回傳結束碼 0，摘要為 <code>"ok": ["CH-01", "CH-01"]</code>（已實際執行驗證），也就是同一台冰機被寫入兩次。寫入固定值是冪等的，結果通常相同，但會多一次通訊，摘要的成功台數也會比實際設備數多，排程據此統計會失真；若指令是「加 0.5 °C」這類相對調整，就會真的加兩次。</p><p>可在驗證階段用 <code>dict.fromkeys(args.devices)</code> 保留順序去除重複並在輸出中提示，或直接以結束碼 2 拒絕重複的設備名稱。同樣屬於「執行前完整驗證」的一部分。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

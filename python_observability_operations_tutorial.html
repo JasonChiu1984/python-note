@@ -639,7 +639,131 @@ if __name__ == "__main__":
 </div>
 </section>
       <nav class="pager"><a class="button" href="index.html">回入口</a><a class="button primary" href="#top">回到最上層</a></nav>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明可觀測性維運。本節從結構化日誌直接算出服務層級指標（SLI）：成功率、P95 延遲與錯誤預算消耗速率，並找出拖累整體的那一台設備。</p><h3>可實跑範例：從 NDJSON 日誌計算 SLI 與錯誤預算</h3><p>每行一個 JSON 事件，非輪詢事件（config_reload）先過濾。P95 用 statistics.quantiles 計算，只看成功的請求；錯誤預算消耗速率 = 實際錯誤率 ÷ 允許錯誤率。 沒有輪詢時，成功率與消耗速率顯示無資料。有輪詢但全部失敗時，仍顯示 0% 成功率及錯誤明細，不計算成功延遲的 P95。</p><p><a class="button" download href="extensions/python_observability_operations_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從結構化日誌計算 SLI：成功率、P95 延遲、錯誤預算消耗（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明可觀測性維運。本節從結構化日誌直接算出服務層級指標（SLI）：成功率、P95 延遲與錯誤預算消耗速率，並找出拖累整體的那一台設備。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="dg-obp-title dg-obp-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-obp-title">從 NDJSON 日誌到 SLI 的資料流</title>
+  <desc id="dg-obp-desc">對應延伸範例的主程式。10 行 NDJSON 日誌逐行以 json.loads 解析，再依 event 欄位過濾：9 筆 poll 事件進入 SLI 計算，config_reload 變更事件不算入 SLI，但留在同一個日誌流中供對照時間。9 筆輪詢分成四條路：成功 7 筆除以 9 筆得到成功率 77.8%，再除以允許錯誤率 1%，得到錯誤預算消耗速率 22.2 倍；只取成功請求的 7 個延遲值，用 statistics.quantiles 的 inclusive 方法算出 P95 為 144 毫秒；依 device 分組，M01 與 M02 為 100%，M03 為 33%；失敗事件列出 10:00:02 與 10:00:07 兩次 M03 逾時。逾時的 1000 毫秒是逾時設定值，不放進延遲統計。</desc>
+  <defs>
+    <marker id="dg-obp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="16" y="190" width="150" height="70" rx="6"/>
+    <rect class="dg-box dg-blue" x="200" y="190" width="150" height="70" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="440" y="22" width="300" height="56" rx="6"/>
+    <rect class="dg-box" x="440" y="112" width="300" height="56" rx="6"/>
+    <rect class="dg-box" x="440" y="202" width="300" height="56" rx="6"/>
+    <rect class="dg-box" x="440" y="292" width="300" height="56" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="200" y="330" width="150" height="70" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="440" y="382" width="300" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-obp-arrow)">
+    <line x1="166" y1="225" x2="198" y2="225"/>
+    <line x1="275" y1="260" x2="275" y2="328" stroke-dasharray="6 4"/>
+    <polyline points="350,225 395,225 395,50 438,50"/>
+    <line x1="590" y1="78" x2="590" y2="110"/>
+    <line x1="395" y1="230" x2="438" y2="230"/>
+    <polyline points="395,225 395,320 438,320"/>
+    <polyline points="395,320 395,410 438,410"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="91" y="214" font-weight="700">NDJSON 日誌</text>
+    <text x="91" y="233" font-size="12">10 行，每行一個事件</text>
+    <text x="91" y="250" font-size="12">json.loads 逐行解析</text>
+    <text x="275" y="214" font-weight="700">event ＝ poll</text>
+    <text x="275" y="233" font-size="12">9 筆輪詢</text>
+    <text x="275" y="250" font-size="12">各帶 device、ok、ms</text>
+    <text x="275" y="355" font-weight="700">config_reload</text>
+    <text x="275" y="373" font-size="12">不算 SLI，留在同一流</text>
+    <text x="275" y="390" font-size="12">事後對照變更時間</text>
+    <text x="590" y="45" font-weight="700">成功率 7 ÷ 9 ＝ 77.8%</text>
+    <text x="590" y="65" font-size="12">SLO 99% → 允許錯誤率 1%</text>
+    <text x="590" y="135" font-weight="700">消耗速率 22.2% ÷ 1% ＝ 22.2×</text>
+    <text x="590" y="155" font-size="12">&gt; 1：照此速度會在期限前用完預算</text>
+    <text x="590" y="225" font-weight="700">P95 ＝ 144 ms（只看成功的 7 筆）</text>
+    <text x="590" y="245" font-size="12">quantiles(n=20, method="inclusive")</text>
+    <text x="590" y="315" font-weight="700">依 device 分組</text>
+    <text x="590" y="335" font-size="12">M01 100%、M02 100%、M03 33%</text>
+    <text x="590" y="405" font-weight="700">失敗事件：M03 逾時 2 次</text>
+    <text x="590" y="425" font-size="12">10:00:02、10:00:07（ms＝1000 是逾時設定值）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="598" y="99">由成功率換算</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="190" y="440">整體 77.8% 看起來全面異常；</text>
+    <text x="190" y="458">拆到設備維度才看出只有 M03 有問題。</text>
+  </g>
+</svg><figcaption><strong>架構圖｜從 NDJSON 日誌到 SLI 的資料流</strong>：對應範例主程式：先依 event 過濾，config_reload 不算入 SLI 但保留在同一日誌流。9 筆輪詢分成成功率→燃燒速率、成功延遲→P95、依設備分組、失敗事件四條路；逾時的 1000 ms 是設定值，不放進延遲統計。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-labelledby="dg-oba-title dg-oba-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-oba-title">錯誤預算消耗速率的告警判斷流程</title>
+  <desc id="dg-oba-desc">對應本頁正文的告警門檻表與延伸範例。先算每個窗口的燃燒速率，等於窗口內錯誤率除以允許錯誤率。第一個判斷：樣本數是否足夠；分母太小、零流量或沒有新樣本時，不可除以零或填 0，改用足量門檻或獨立合成探測，範例只有約 11 秒內的 9 筆輪詢，屬於這種情況。樣本足夠時，若 1 小時與 5 分鐘窗口同時超過 14.4 倍，快速呼叫值班；否則若 6 小時與 30 分鐘窗口同時超過 6 倍，依業務時限分流值班或開工單；兩者都不成立就不發告警，持續觀察。發出告警後依設備、地點、版本等維度拆解，範例中 M03 只有 33%，其他設備 100%。14.4 倍與 6 倍是教學範例，不是通用政策。</desc>
+  <defs>
+    <marker id="dg-oba-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="60" y="12" width="340" height="52" rx="26" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="230,92 390,122 230,152 70,122"/>
+    <polygon class="dg-box" points="230,184 390,214 230,244 70,214"/>
+    <polygon class="dg-box" points="230,280 390,310 230,340 70,310"/>
+    <rect class="dg-box" x="60" y="376" width="340" height="50" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="440" y="96" width="304" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="440" y="188" width="304" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="440" y="284" width="304" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="440" y="420" width="304" height="52" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-oba-arrow)">
+    <line x1="230" y1="64" x2="230" y2="90"/>
+    <line x1="390" y1="122" x2="438" y2="122"/>
+    <line x1="230" y1="152" x2="230" y2="182"/>
+    <line x1="390" y1="214" x2="438" y2="214"/>
+    <line x1="230" y1="244" x2="230" y2="278"/>
+    <line x1="390" y1="310" x2="438" y2="310"/>
+    <line x1="230" y1="340" x2="230" y2="374"/>
+    <polyline points="744,214 754,214 754,446 746,446"/>
+    <line x1="744" y1="310" x2="754" y2="310" marker-end="none"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="35" font-weight="700">各窗口燃燒速率</text>
+    <text x="230" y="54" font-size="12">窗口錯誤率 ÷ 允許錯誤率（1 − SLO）</text>
+    <text x="230" y="127">樣本數足夠？</text>
+    <text x="230" y="210">1 h 且 5 min</text>
+    <text x="230" y="227">都 &gt; 14.4×？</text>
+    <text x="230" y="306">6 h 且 30 min</text>
+    <text x="230" y="323">都 &gt; 6×？</text>
+    <text x="230" y="397" font-weight="700">不發告警，持續觀察</text>
+    <text x="230" y="415" font-size="12">短暫尖峰不叫人；長窗仍持續累計</text>
+    <text x="592" y="117" font-weight="700">未知／低流量</text>
+    <text x="592" y="136" font-size="12">不可除以零或填 0；改用合成探測</text>
+    <text x="592" y="209" font-weight="700">快速呼叫值班</text>
+    <text x="592" y="228" font-size="12">附影響範圍、圖表、變更紀錄、runbook</text>
+    <text x="592" y="305" font-weight="700">依業務時限分流值班或工單</text>
+    <text x="592" y="324" font-size="12">避免所有預警都叫人</text>
+    <text x="592" y="441" font-weight="700">依維度拆解來源</text>
+    <text x="592" y="460" font-size="12">設備、地點、版本；範例：M03 只有 33%</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="396" y="114">否</text>
+    <text x="238" y="170">是</text>
+    <text x="396" y="206">是</text>
+    <text x="238" y="264">否</text>
+    <text x="396" y="302">是</text>
+    <text x="238" y="362">否</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="440" y="374">範例的 9 筆輪詢只涵蓋約 11 秒，</text>
+    <text x="440" y="392">22.2× 落在「未知／低流量」，不能直接呼叫值班。</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="230" y="460">14.4× 與 6× 取自本頁正文的教學範例門檻，</text>
+    <text x="230" y="478">不是通用政策；同一組雙窗口用 AND。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜錯誤預算消耗速率的告警判斷流程</strong>：把範例算出的燃燒速率接到本頁正文「告警門檻」表：先確認樣本足夠，再依雙窗口條件決定呼叫值班或開工單，告警後依維度拆解。14.4× 與 6× 是正文的教學範例門檻，不是通用政策。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：從 NDJSON 日誌計算 SLI 與錯誤預算</h3><p>每行一個 JSON 事件，非輪詢事件（config_reload）先過濾。P95 用 statistics.quantiles 計算，只看成功的請求；錯誤預算消耗速率 = 實際錯誤率 ÷ 允許錯誤率。 沒有輪詢時，成功率與消耗速率顯示無資料。有輪詢但全部失敗時，仍顯示 0% 成功率及錯誤明細，不計算成功延遲的 P95。</p><p><a class="button" download href="extensions/python_observability_operations_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;從結構化日誌計算 SLI：成功率、P95 延遲、錯誤預算消耗（標準函式庫）。&quot;&quot;&quot;
 import json
 from statistics import quantiles
 
@@ -696,7 +820,7 @@ if __name__ == &quot;__main__&quot;:
 成功請求延遲 P95 = 144 ms，最大 180 ms
 錯誤預算消耗速率 22.2 倍（&gt; 1 代表照此速度會在期限前耗盡）
 各設備成功率： {&#x27;M01&#x27;: &#x27;100%&#x27;, &#x27;M02&#x27;: &#x27;100%&#x27;, &#x27;M03&#x27;: &#x27;33%&#x27;}
-錯誤事件： [(&#x27;10:00:02&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;), (&#x27;10:00:07&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;)]</code></pre><h3>工程現場案例：整體成功率 78%，其實只有一台電表有問題</h3><p>值班儀表板顯示輪詢成功率只有 77.8%，錯誤預算以 22 倍的速度消耗，看起來整個系統都有問題。依設備拆開後發現 M01、M02 都是 100%，只有 M03 一直逾時，是那台電表的通訊線鬆脫。</p><p>結構化日誌的價值在於能事後以不同維度重新切分。若日誌只寫「poll failed」的自由文字，就很難這樣快速定位。延遲也一樣：M02 有一次 180 ms，P95 被拉到 144 ms，若 SLO 是 P95 &lt; 100 ms 就要查原因。</p><ol><li>日誌每筆事件包含固定欄位：時間、事件名稱、設備、結果、耗時、錯誤類型。</li><li>先定義 SLO（例如 99% 輪詢成功、P95 &lt; 100 ms），再從日誌計算 SLI。</li><li>正式告警採定義好的長、短窗口與最低樣本條件。本範例的 9 筆資料只用來示範計算，不能單獨決定是否呼叫值班。</li><li>整體指標異常時，依設備、地點、版本等維度拆解，找出集中的來源。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 OpenTelemetry Python SDK 最新版為 1.45.2、structlog 26.1.0。結構化日誌欄位若採 OpenTelemetry 語意慣例命名，之後接入追蹤與指標系統會比較容易。 <a href="https://pypi.org/project/opentelemetry-sdk/">來源：PyPI：opentelemetry-sdk</a></li><li>Python 3.13 起 statistics.quantiles 接受單筆資料，較早版本至少兩筆。本範例統一要求兩筆成功延遲才算示範 P95；這不是正式告警或統計穩健性的門檻。 <a href="https://docs.python.org/3/library/statistics.html#statistics.quantiles">來源：Python statistics.quantiles</a> <a href="https://sre.google/workbook/alerting-on-slos/">來源：Google SRE：Alerting on SLOs</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 P95 只用成功請求的延遲計算？</p><details><summary>看解答</summary><p>逾時請求的 1,000 ms 是逾時設定值，不是真實延遲，混在一起會讓 P95 反映逾時設定而不是系統表現。成功率與延遲分開看，各自代表可用性與效能。</p></details></li><li><p>若 SLO 是 99%，30 天內允許失敗的比例是多少？以每 5 秒輪詢 3 台設備計，大約是多少次？</p><details><summary>看解答</summary><p>1%。30 天 × 86,400 秒 ÷ 5 × 3 台 = 1,555,200 次，允許約 15,552 次失敗。</p></details></li><li><p>錯誤預算消耗速率 22.2 倍代表什麼？</p><details><summary>看解答</summary><p>22.2 倍表示這段資料的錯誤比例約是 SLO 所允許比例的 22.2 倍。若新 30 天週期的請求量均勻、錯誤率維持且預算尚未用過，約 30 ÷ 22.2 = 1.35 天耗盡。11 秒的示範資料不是上述假設成立的證據。</p></details></li><li><p>日誌最後一行 config_reload 為什麼要保留，而不是只記錄輪詢？</p><details><summary>看解答</summary><p>變更事件是排查的重要線索：若錯誤在設定重新載入後開始增加，就能快速找到原因。計算 SLI 時過濾掉，但保留在同一個日誌流中以便對照時間。</p></details></li><li><p>沒有輪詢、全部輪詢失敗，以及只有一筆成功，報表有何不同？</p><details><summary>看解答</summary><p>沒有輪詢表示無有效分母，成功率和消耗速率無資料；99% SLO 下，全失敗是 0% 成功率、100 倍消耗速率，仍列出每台設備和錯誤。兩種情況都沒有成功延遲。只有一筆成功時列出觀測值與樣本數，不把單一值當成 P95。生產告警還要按窗口與資料量另設門檻。</p></details></li></ol></section><!-- extension:end -->
+錯誤事件： [(&#x27;10:00:02&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;), (&#x27;10:00:07&#x27;, &#x27;M03&#x27;, &#x27;timeout&#x27;)]</code></pre><h3>工程現場案例：整體成功率 78%，其實只有一台電表有問題</h3><p>值班儀表板顯示輪詢成功率只有 77.8%，錯誤預算以 22 倍的速度消耗，看起來整個系統都有問題。依設備拆開後發現 M01、M02 都是 100%，只有 M03 一直逾時，是那台電表的通訊線鬆脫。</p><p>結構化日誌的價值在於能事後以不同維度重新切分。若日誌只寫「poll failed」的自由文字，就很難這樣快速定位。延遲也一樣：M02 有一次 180 ms，P95 被拉到 144 ms，若 SLO 是 P95 &lt; 100 ms 就要查原因。</p><ol><li>日誌每筆事件包含固定欄位：時間、事件名稱、設備、結果、耗時、錯誤類型。</li><li>先定義 SLO（例如 99% 輪詢成功、P95 &lt; 100 ms），再從日誌計算 SLI。</li><li>正式告警採定義好的長、短窗口與最低樣本條件。本範例的 9 筆資料只用來示範計算，不能單獨決定是否呼叫值班。</li><li>整體指標異常時，依設備、地點、版本等維度拆解，找出集中的來源。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 OpenTelemetry Python SDK 最新版為 1.45.2、structlog 26.1.0。結構化日誌欄位若採 OpenTelemetry 語意慣例命名，之後接入追蹤與指標系統會比較容易。 <a href="https://pypi.org/project/opentelemetry-sdk/">來源：PyPI：opentelemetry-sdk</a></li><li>Python 3.13 起 statistics.quantiles 接受單筆資料，較早版本至少兩筆。本範例統一要求兩筆成功延遲才算示範 P95；這不是正式告警或統計穩健性的門檻。 <a href="https://docs.python.org/3/library/statistics.html#statistics.quantiles">來源：Python statistics.quantiles</a> <a href="https://sre.google/workbook/alerting-on-slos/">來源：Google SRE：Alerting on SLOs</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 P95 只用成功請求的延遲計算？</p><details><summary>看解答</summary><p>逾時請求的 1,000 ms 是逾時設定值，不是真實延遲，混在一起會讓 P95 反映逾時設定而不是系統表現。成功率與延遲分開看，各自代表可用性與效能。</p></details></li><li><p>若 SLO 是 99%，30 天內允許失敗的比例是多少？以每 5 秒輪詢 3 台設備計，大約是多少次？</p><details><summary>看解答</summary><p>1%。30 天 × 86,400 秒 ÷ 5 × 3 台 = 1,555,200 次，允許約 15,552 次失敗。</p></details></li><li><p>錯誤預算消耗速率 22.2 倍代表什麼？</p><details><summary>看解答</summary><p>22.2 倍表示這段資料的錯誤比例約是 SLO 所允許比例的 22.2 倍。若新 30 天週期的請求量均勻、錯誤率維持且預算尚未用過，約 30 ÷ 22.2 = 1.35 天耗盡。11 秒的示範資料不是上述假設成立的證據。</p></details></li><li><p>日誌最後一行 config_reload 為什麼要保留，而不是只記錄輪詢？</p><details><summary>看解答</summary><p>變更事件是排查的重要線索：若錯誤在設定重新載入後開始增加，就能快速找到原因。計算 SLI 時過濾掉，但保留在同一個日誌流中以便對照時間。</p></details></li><li><p>沒有輪詢、全部輪詢失敗，以及只有一筆成功，報表有何不同？</p><details><summary>看解答</summary><p>沒有輪詢表示無有效分母，成功率和消耗速率無資料；99% SLO 下，全失敗是 0% 成功率、100 倍消耗速率，仍列出每台設備和錯誤。兩種情況都沒有成功延遲。只有一筆成功時列出觀測值與樣本數，不把單一值當成 P95。生產告警還要按窗口與資料量另設門檻。</p></details></li><li><p>範例呼叫 <code>quantiles(lat, n=20, method="inclusive")</code>。若省略 method，用預設值計算同一組 7 個成功延遲，P95 會是多少？哪一個適合寫進報表？</p><details><summary>看解答</summary><p>statistics.quantiles 的預設 method 是 "exclusive"，同一組資料算出 251.4 ms（已實際執行驗證），比最大值 180 ms 還大；inclusive 則是 144.3 ms，印成 144 ms。exclusive 把資料視為母體的抽樣，會往資料範圍外推估尾端，樣本少時特別明顯；inclusive 把資料當成完整母體，結果一定落在最小值與最大值之間。</p><p>從日誌計算 SLI 時，資料就是這段期間的全部請求，用 inclusive 才不會報出一個沒有任何請求真的發生過的延遲。另外，7 筆樣本的 P95 本身就不穩定，報表上應同時列出樣本數，樣本太少時改看最大值或拉長窗口。</p></details></li><li><p>範例的 9 筆輪詢涵蓋 10:00:01 到 10:00:12，約 11 秒，燃燒速率 22.2 倍。依本頁正文的告警門檻表，這個數字能直接呼叫值班嗎？若同樣的錯誤率持續 1 小時，會用掉 30 天錯誤預算的多少？</p><details><summary>看解答</summary><p>不能。正文的快速呼叫條件是 1 小時與 5 分鐘窗口同時超過 14.4 倍；11 秒、9 筆樣本屬於「分母太小」，只要 M03 再成功一次，成功率就從 77.8% 跳到 80%，燃燒速率從 22.2 倍降到 20.0 倍，波動太大不能當作告警依據。</p><p>若錯誤率 2/9 在流量均勻的簡化下持續 1 小時，用掉 22.2 × 1 ÷ 720 ≈ 3.09% 的 30 天預算（30 天 = 720 小時，已用程式計算）；1 小時窗口的燃燒速率也會超過 14.4 倍，只要 5 分鐘窗口同樣超過，就符合正文的快速呼叫條件。實際上該做的是依設備拆解，M03 的 33% 指向單一設備的通訊問題，而不是整個系統。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

@@ -8,7 +8,7 @@
   "case": {
     "title": "閘道器容器停機要等 10 秒，而且每次部署都重新安裝全部套件",
     "paragraphs": [
-      "某閘道器的 Dockerfile 以 CMD python main.py（shell 形式）啟動。容器停止時 SIGTERM 送給的是 /bin/sh，Python 程序收不到，Docker 等滿 10 秒後強制終止，輪詢中的資料因此遺失。改成 exec 形式 ENTRYPOINT [\"python\", …] 後，程序能收到訊號並優雅停機。",
+      "某閘道器的 Dockerfile 以 CMD python main.py（shell 形式）啟動。容器停止時 SIGTERM 送給的是 /bin/sh，Python 程序收不到，Docker 等滿 10 秒後強制終止，輪詢中的資料因此遺失。改成 exec 形式 ENTRYPOINT [\"python\", …] 後，Python 成為 PID 1、能直接收到訊號；但 Python 預設不處理 SIGTERM，身為 PID 1 時沒有 handler 的訊號會被忽略，所以程式還要以 signal.signal() 註冊 SIGTERM handler（或改用 --init 由小型 init 轉送），才能在寬限內優雅停機。",
       "同一個 Dockerfile 先 COPY . 整個專案再 pip install，任何一行程式修改都讓安裝層的快取失效，每次建置都重新下載所有套件。範本把相依宣告檔先複製、安裝，再複製原始碼，日常修改只會重建最後幾層。"
     ],
     "steps": [
@@ -25,6 +25,19 @@
         {
           "title": "Docker 文件：Build secrets",
           "url": "https://docs.docker.com/build/building/secrets/"
+        }
+      ]
+    },
+    {
+      "text": "Python 預設只為少數訊號安裝處理：SIGPIPE 忽略、SIGINT 轉成 KeyboardInterrupt；SIGTERM 不處理，需要自行以 signal.signal() 註冊。docker stop 先送停止訊號（預設 SIGTERM），寬限期滿再送 SIGKILL。",
+      "sources": [
+        {
+          "title": "Python 文件：signal",
+          "url": "https://docs.python.org/3/library/signal.html"
+        },
+        {
+          "title": "Docker 文件：docker container stop",
+          "url": "https://docs.docker.com/reference/cli/docker/container/stop/"
         }
       ]
     }
@@ -45,6 +58,24 @@
     {
       "q": "HEALTHCHECK 最後加上 || exit 1 的用意是什麼？",
       "a": "<p>Docker 的健康檢查以結束碼 0 為健康、1 為不健康。部分指令失敗時可能回傳其他值（例如 2），明確轉成 1 可以避免被解讀為保留值。</p>"
+    },
+    {
+      "q": "把案例的 CMD 改成 exec 形式 ENTRYPOINT [\"python\", \"-m\", \"bmsgateway\"]，但程式沒有註冊任何 SIGTERM handler。docker stop 還會等滿 10 秒嗎？不用 Docker，可以怎麼在 Linux 上驗證？",
+      "a": "<p>還是會等滿 10 秒，再被 SIGKILL（退出碼 137）。Python 預設只處理 SIGINT（轉成 KeyboardInterrupt），SIGTERM 維持系統預設動作；而 PID namespace 的 PID 1 收到「沒有註冊 handler」的訊號時會忽略。</p><p>可用 <code>unshare --pid --fork</code>（需 root）讓程式在新的 PID namespace 成為 PID 1，再從外面 <code>kill -TERM</code>。本機實測：沒有 handler 的 Python 4 秒後仍印出 still alive；註冊 handler 的版本立即印出 drained 並結束；用 <code>dash -c 'python3 …'</code> 啟動時，dash 0.5.12 會 fork 出 Python 子程序而不是 exec，dash 自己身為 PID 1 也忽略 SIGTERM，Python 照常執行。</p><p>結論：exec 形式解決「訊號送不到 Python」，handler 或 --init 解決「送到了卻被忽略」，兩者都要有，並以 docker stop 實測停機時間與最後一筆資料是否落盤。</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "kind": "architecture",
+      "title": "多階段建置：哪些東西進入執行映像",
+      "file": "diagram-multistage-architecture.svg",
+      "caption": "對應範例的多階段範本：相依宣告檔先複製以保留快取，build 階段只把 /wheels 交給執行映像。RUN 裡的 rm -rf /wheels 不會讓映像變小（練習 2），兩個 FROM 也仍未用 digest 固定，所以 lint() 對範本只回報這一項。"
+    },
+    {
+      "kind": "sequence",
+      "title": "docker stop 的 SIGTERM 送到哪裡",
+      "file": "diagram-stop-signal-sequence.svg",
+      "caption": "對應現場案例與第 5 題：shell 形式時 PID 1 是 dash，不轉送訊號；exec 形式但沒有 handler 時，Python 身為 PID 1 會忽略 SIGTERM；兩者都在 10 秒後被 SIGKILL。三種情況已在本機以 PID namespace 實測。"
     }
   ]
 }

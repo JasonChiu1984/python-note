@@ -49,7 +49,123 @@
 <article class="tile" data-group="compose" data-risk="變更"><h3>docker compose down</h3><div class="meta"><span>管理專案</span><span class="flag flag-change">變更</span></div><pre tabindex="0"><code>docker --context default compose -p python-interop-lab down</code></pre><dl><dt>預期證據</dt><dd>停止並移除這個實驗專案的容器和非外部網路。</dd><dt>注意事項</dt><dd>不加 -v 預設不移除 volumes，但容器可寫層會消失；匿名卷不保證下次 up 自動掛回。</dd></dl><div class="tile-footer"><a href="https://docs.docker.com/reference/cli/docker/compose/down/">官方參數</a><button class="mini" type="button" aria-label="複製第 29 條指令" hidden>複製指令</button></div></article></div>
 <p id="cli-empty" hidden>查無相符資料。試著清掉關鍵字或放寬分類。</p>
 <p class="caption">參考：<a href="https://docs.docker.com/reference/cli/docker/">Docker CLI</a> · <a href="https://docs.docker.com/reference/cli/docker/compose/">Compose</a> · <a href="https://docs.docker.com/reference/cli/docker/buildx/build/">Buildx</a>。範例預期輸出是判讀提示，不是實測紀錄。</p>
-</section><!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁整理了 Docker 指令與預期輸出。本節把 docker ps 與 docker inspect 的 JSON 輸出交給 Python 檢查，一次找出現場最常見的容器問題：重啟迴圈、沒有健康檢查、以 root 執行、沒有記憶體上限與使用 :latest。</p><h3>可實跑範例：容器健康度批次檢查</h3><p>範例內嵌兩段模擬輸出；實際使用時把 docker ps -a --format '{{json .}}' 與 docker inspect 的結果存成檔案再讀入。檢查規則可依專案增減。 檢查的是探針是否啟用，不等同於目前健康。若承襲的探針由 HEALTHCHECK NONE 明確停用，inspect 可回傳 Test: ["NONE"]；不能只看 Healthcheck 物件是否存在。</p><p><a class="button" download href="extensions/python_docker_cli_reference/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 docker ps／inspect 的 JSON 輸出，找出重啟中、沒有健康檢查或以 root 執行的容器（標準函式庫）。
+</section><!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁整理了 Docker 指令與預期輸出。本節把 docker ps 與 docker inspect 的 JSON 輸出交給 Python 檢查，一次找出現場最常見的容器問題：重啟迴圈、沒有健康檢查、以 root 執行、沒有記憶體上限與使用 :latest。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 560" role="img" aria-labelledby="dg-dkf-title dg-dkf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dkf-title">findings() 檢查流程：兩份 JSON 合併後跑六項規則</title>
+  <desc id="dg-dkf-desc">對應延伸範例的 findings()。docker ps -a 的 JSON Lines 提供 State 與 Image，docker inspect 的 JSON 提供 User、Healthcheck、RestartCount 與 HostConfig，兩者以容器名稱對應（inspect 的 Name 要去掉開頭的斜線）。每個容器都跑完六項檢查，不在第一項就停：一，State 為 restarting 或 RestartCount 大於 5；二，沒有啟用 HEALTHCHECK：Healthcheck 為 None，或 Test 首項不是 CMD／CMD-SHELL（明確停用時為 NONE）；三，User 為空字串、root 或 0；四，HostConfig.Memory 為 0；五，映像以 :latest 結尾；六，RestartPolicy 為 no。沒有任何問題印 OK，例如 bms-gateway；否則逐條列出，例如 modbus-poller 五項、influxdb 四項。RestartCount 是累計值，修好之後仍大於 5，要改看一段時間內的差值或 docker events。</desc>
+  <defs>
+    <marker id="dg-dkf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="20" y="20" width="340" height="56" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-blue" x="400" y="20" width="340" height="56" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="180" y="108" width="400" height="44" rx="6" stroke="currentColor"/>
+    <rect class="dg-dash" x="10" y="186" width="740" height="222" rx="10" stroke="currentColor" stroke-dasharray="6 4"/>
+    <rect class="dg-box" x="24" y="214" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="386" y="214" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="24" y="280" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="386" y="280" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="24" y="346" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="386" y="346" width="350" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="20" y="440" width="340" height="62" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="400" y="440" width="340" height="62" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dkf-arrow)">
+    <line x1="190" y1="76" x2="300" y2="106"/>
+    <line x1="570" y1="76" x2="460" y2="106"/>
+    <line x1="380" y1="152" x2="380" y2="184"/>
+    <line x1="300" y1="408" x2="200" y2="438"/>
+    <line x1="460" y1="408" x2="560" y2="438"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="190" y="43" font-weight="700">docker ps -a（JSON Lines）</text>
+    <text x="190" y="63" font-size="12">提供 State、Image</text>
+    <text x="570" y="43" font-weight="700">docker inspect（JSON 陣列）</text>
+    <text x="570" y="63" font-size="12">提供 User、Healthcheck、RestartCount、HostConfig</text>
+    <text x="380" y="135">以容器名稱對應（inspect 的 Name 去掉開頭的 /）</text>
+    <text x="380" y="204" font-size="12">每個容器都跑完 6 項，不在第一項就停</text>
+    <text x="199" y="237" font-weight="700">① 重啟中</text>
+    <text x="199" y="257" font-size="12">State = restarting 或 RestartCount &gt; 5</text>
+    <text x="561" y="237" font-weight="700">② 沒有 HEALTHCHECK</text>
+    <text x="561" y="257" font-size="12">Test 首項不是 CMD／CMD-SHELL（含 NONE）</text>
+    <text x="199" y="303" font-weight="700">③ 以 root 執行</text>
+    <text x="199" y="323" font-size="12">Config.User 為 ""、"root" 或 "0"</text>
+    <text x="561" y="303" font-weight="700">④ 未設記憶體上限</text>
+    <text x="561" y="323" font-size="12">HostConfig.Memory = 0</text>
+    <text x="199" y="369" font-weight="700">⑤ 使用 :latest</text>
+    <text x="199" y="389" font-size="12">另記錄實際映像 ID 或 digest</text>
+    <text x="561" y="369" font-weight="700">⑥ RestartPolicy = no</text>
+    <text x="561" y="389" font-size="12">主機重開機後不會自動啟動</text>
+    <text x="190" y="466" font-weight="700">沒有問題 → 印 OK</text>
+    <text x="190" y="487" font-size="12">例：bms-gateway</text>
+    <text x="570" y="466" font-weight="700">逐條列出問題與下一步</text>
+    <text x="570" y="487" font-size="12">例：modbus-poller 5 項、influxdb 4 項</text>
+    <text x="380" y="532" font-size="12">RestartCount 是累計值：修好後仍 &gt; 5，要改看一段時間內的差值或 docker events</text>
+  </g>
+</svg><figcaption><strong>流程圖｜findings() 檢查流程：兩份 JSON 合併後跑六項規則</strong>：對應範例的 findings()：ps 提供 State 與 Image，inspect 提供其餘欄位；六項規則各自獨立，一個容器可同時命中多項。RestartCount 是累計值，見最後一題。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 450" role="img" aria-labelledby="dg-dka-title dg-dka-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dka-title">邊緣主機架構：為什麼「容器存在」不等於資料有進來</title>
+  <desc id="dg-dka-desc">對應現場案例。現場電表與 DDC 以 Modbus TCP 被 modbus-poller 容器輪詢，再寫入 influxdb 趨勢資料庫。modbus-poller 因設定檔錯誤崩潰，重啟政策 always 讓 Docker Engine 立刻重啟它，累計 147 次；它沒有 HEALTHCHECK，寫入因此反覆中斷。既有監控只看容器存在，docker ps 偶爾看到 Up 就判定正常，趨勢斷了三天才被發現。influxdb 的重啟政策為 no，主機重開機後不會自動啟動。改善方式有二：HEALTHCHECK 檢查最近一次成功輪詢的時間；每日排程執行延伸範例的 findings()，從 Engine 讀 docker ps 與 docker inspect 的 JSON，把問題送到既有的告警管道。</desc>
+  <defs>
+    <marker id="dg-dka-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="64" width="150" height="76" rx="6" stroke="currentColor"/>
+    <rect class="dg-dash" x="196" y="20" width="368" height="410" rx="10" stroke="currentColor" stroke-dasharray="6 4"/>
+    <rect class="dg-red" x="214" y="64" width="160" height="88" rx="6" stroke="#d64545"/>
+    <rect class="dg-box" x="390" y="64" width="160" height="88" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="20" y="210" width="150" height="76" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-blue" x="390" y="210" width="160" height="76" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="214" y="340" width="336" height="70" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="590" y="64" width="150" height="88" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="590" y="210" width="150" height="76" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dka-arrow)">
+    <line x1="170" y1="102" x2="212" y2="102"/>
+    <line x1="294" y1="338" x2="294" y2="154"/>
+    <line x1="470" y1="338" x2="470" y2="288"/>
+    <line x1="550" y1="248" x2="588" y2="248"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#dg-dka-arrow)">
+    <line x1="374" y1="108" x2="388" y2="108"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.2" fill="none" stroke-dasharray="4 4">
+    <line x1="170" y1="230" x2="240" y2="154"/>
+    <polyline points="665,64 665,54 340,54 340,62"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="95" y="92" font-weight="700">現場設備</text>
+    <text x="95" y="112" font-size="12">電表、DDC</text>
+    <text x="95" y="130" font-size="12">Modbus TCP 502</text>
+    <text x="250" y="42" font-weight="700">邊緣主機</text>
+    <text x="294" y="88" font-weight="700">modbus-poller</text>
+    <text x="294" y="108" font-size="12">always，已重啟 147 次</text>
+    <text x="294" y="126" font-size="12">無 HEALTHCHECK</text>
+    <text x="294" y="143" font-size="12">:latest、root</text>
+    <text x="470" y="88" font-weight="700">influxdb</text>
+    <text x="470" y="108" font-size="12">寫入在崩潰時中斷</text>
+    <text x="470" y="126" font-size="12">RestartPolicy = no</text>
+    <text x="470" y="143" font-size="12">重開機後不會起來</text>
+    <text x="95" y="234" font-weight="700">HEALTHCHECK</text>
+    <text x="95" y="254" font-size="12">改善：檢查最近一次</text>
+    <text x="95" y="272" font-size="12">成功輪詢的時間</text>
+    <text x="470" y="234" font-weight="700">每日 findings()</text>
+    <text x="470" y="254" font-size="12">讀 docker ps 與</text>
+    <text x="470" y="272" font-size="12">docker inspect 的 JSON</text>
+    <text x="382" y="368" font-weight="700">Docker Engine</text>
+    <text x="382" y="390" font-size="12">崩潰 → 依 RestartPolicy 立刻重啟；RestartCount 累加</text>
+    <text x="665" y="92" font-weight="700">既有監控</text>
+    <text x="665" y="112" font-size="12">只看容器是否存在</text>
+    <text x="665" y="130" font-size="12">偶爾看到 Up</text>
+    <text x="665" y="146" font-size="12">→ 誤判正常三天</text>
+    <text x="665" y="240" font-weight="700">告警管道</text>
+    <text x="665" y="262" font-size="12">列出問題與下一步</text>
+    <text x="320" y="320" font-size="12" text-anchor="start">重啟迴圈</text>
+    <text x="490" y="320" font-size="12" text-anchor="start">JSON</text>
+  </g>
+</svg><figcaption><strong>架構圖｜邊緣主機架構：為什麼「容器存在」不等於資料有進來</strong>：對應現場案例：重啟政策 always 讓輪詢容器反覆重啟，docker ps 偶爾看到 Up；只有功能性的 HEALTHCHECK 或定期檢查才看得出寫入中斷。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：容器健康度批次檢查</h3><p>範例內嵌兩段模擬輸出；實際使用時把 docker ps -a --format '{{json .}}' 與 docker inspect 的結果存成檔案再讀入。檢查規則可依專案增減。 檢查的是探針是否啟用，不等同於目前健康。若承襲的探針由 HEALTHCHECK NONE 明確停用，inspect 可回傳 Test: ["NONE"]；不能只看 Healthcheck 物件是否存在。</p><p><a class="button" download href="extensions/python_docker_cli_reference/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 docker ps／inspect 的 JSON 輸出，找出重啟中、沒有健康檢查或以 root 執行的容器（標準函式庫）。
 
 實際使用：docker ps -a --format &#x27;{{json .}}&#x27; &gt; ps.jsonl；docker inspect $(docker ps -aq) &gt; inspect.json
 &quot;&quot;&quot;
@@ -111,7 +227,7 @@ influxdb:
   - 沒有 HEALTHCHECK
   - 以 root 執行
   - 未設定記憶體上限
-  - 重開機後不會自動啟動</code></pre><h3>工程現場案例：Modbus 輪詢容器重啟 147 次，資料庫卻沒告警</h3><p>某邊緣主機以 Docker 執行閘道器、輪詢程式與 InfluxDB。輪詢容器因設定檔錯誤持續崩潰，重啟政策是 always，所以 docker ps 偶爾看到它是 Up 狀態；但因為沒有健康檢查，監控只看到「容器存在」就判定正常，趨勢資料斷了三天才被發現。</p><p>範例把這類問題變成可定期執行的檢查：重啟次數過多、缺少 HEALTHCHECK、以 root 執行、沒有記憶體上限，以及使用無法追溯版本的 :latest 標籤。InfluxDB 的重啟政策為 no，主機重開機後不會自動啟動，也被一併列出。</p><ol><li>先確認探針已啟用，再個別核對目前的 State.Health.Status 和功能性證據，例如最近一次成功輪詢或寫入的時間。只看到 Up，或只看到探針組態，都不代表資料持續進來。</li><li>記錄部署時實際的映像 ID 或 digest；即使是具版本號的標籤也可能變動。</li><li>Dockerfile 指定非 root 使用者；記憶體上限在容器執行或 Compose 設定，並以 inspect 驗證。</li><li>把範例的檢查排入每日排程，結果送到既有的告警管道。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Docker SDK for Python（docker 套件）本頁核對時最新版為 7.2.0。用 SDK 取得的 attrs 結構與 docker inspect 的 JSON 相同，範例的檢查邏輯可直接沿用。 <a href="https://pypi.org/project/docker/">來源：PyPI：docker</a></li><li>Docker Engine 的 HealthConfig 用 Test 的首項區分 NONE、CMD 和 CMD-SHELL；容器的目前健康狀態另由 State.Health 提供。 <a href="https://docs.docker.com/reference/api/engine/version/v1.57/schemas/HealthConfig/">來源：Docker Engine API：HealthConfig</a> <a href="https://docs.docker.com/reference/dockerfile/#healthcheck">來源：Dockerfile：HEALTHCHECK</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>Config.User 為空字串代表什麼？</p><details><summary>看解答</summary><p>代表映像沒有指定使用者，容器內程序預設以 root（UID 0）執行。即使在容器內，root 權限仍會擴大逃逸或掛載卷宗被誤寫的影響範圍。</p></details></li><li><p>HostConfig.Memory 為 0 代表什麼？為什麼要設定上限？</p><details><summary>看解答</summary><p>0 表示沒有限制，容器可以用到主機全部記憶體。程式記憶體洩漏時會拖垮同一主機上的其他服務；設定上限後只會影響該容器，並由重啟政策處理。</p></details></li><li><p>若要把「重啟次數大於 5」改成「最近一小時內重啟超過 3 次」，需要哪些資料？</p><details><summary>看解答</summary><p>同一個容器 ID 的兩次快照相差 1 小時，計數由 147 增到 151，這一小時是 4 次；147 到 147 則是 0 次，不能因累計值高就叫做仍在重啟。容器重建（ID 改變）或計數倒退時要重設基準，不能以名稱直接相減。State 為 restarting 或新鮮資料停止更新要另行處理；用事件流時也要處理斷線與資料缺口。</p></details></li><li><p>為什麼 :latest 被列為問題？</p><details><summary>看解答</summary><p>:latest 只是一個會移動的標籤。重新拉取映像時可能取得不同版本，事故時無法確定現場跑的是哪一版。具版本的標籤也可能變動；要固定內容，使用 image digest（@sha256:…）。</p></details></li><li><p>docker inspect 回傳 Healthcheck: {"Test": ["NONE"]}，是否代表探針已啟用？</p><details><summary>看解答</summary><p>沒有。NONE 是明確停用，雖然 Healthcheck 物件存在仍應報「沒有 HEALTHCHECK」。CMD 或 CMD-SHELL 且有指令只表示配置了探針，是否通過要看目前 State.Health.Status。</p></details></li></ol></section><!-- extension:end -->
+  - 重開機後不會自動啟動</code></pre><h3>工程現場案例：Modbus 輪詢容器重啟 147 次，資料庫卻沒告警</h3><p>某邊緣主機以 Docker 執行閘道器、輪詢程式與 InfluxDB。輪詢容器因設定檔錯誤持續崩潰，重啟政策是 always，所以 docker ps 偶爾看到它是 Up 狀態；但因為沒有健康檢查，監控只看到「容器存在」就判定正常，趨勢資料斷了三天才被發現。</p><p>範例把這類問題變成可定期執行的檢查：重啟次數過多、缺少 HEALTHCHECK、以 root 執行、沒有記憶體上限，以及使用無法追溯版本的 :latest 標籤。InfluxDB 的重啟政策為 no，主機重開機後不會自動啟動，也被一併列出。</p><ol><li>先確認探針已啟用，再個別核對目前的 State.Health.Status 和功能性證據，例如最近一次成功輪詢或寫入的時間。只看到 Up，或只看到探針組態，都不代表資料持續進來。</li><li>記錄部署時實際的映像 ID 或 digest；即使是具版本號的標籤也可能變動。</li><li>Dockerfile 指定非 root 使用者；記憶體上限在容器執行或 Compose 設定，並以 inspect 驗證。</li><li>把範例的檢查排入每日排程，結果送到既有的告警管道。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Docker SDK for Python（docker 套件）本頁核對時最新版為 7.2.0。用 SDK 取得的 attrs 結構與 docker inspect 的 JSON 相同，範例的檢查邏輯可直接沿用。 <a href="https://pypi.org/project/docker/">來源：PyPI：docker</a></li><li>Docker Engine 的 HealthConfig 用 Test 的首項區分 NONE、CMD 和 CMD-SHELL；容器的目前健康狀態另由 State.Health 提供。 <a href="https://docs.docker.com/reference/api/engine/version/v1.57/schemas/HealthConfig/">來源：Docker Engine API：HealthConfig</a> <a href="https://docs.docker.com/reference/dockerfile/#healthcheck">來源：Dockerfile：HEALTHCHECK</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>Config.User 為空字串代表什麼？</p><details><summary>看解答</summary><p>代表映像沒有指定使用者，容器內程序預設以 root（UID 0）執行。即使在容器內，root 權限仍會擴大逃逸或掛載卷宗被誤寫的影響範圍。</p></details></li><li><p>HostConfig.Memory 為 0 代表什麼？為什麼要設定上限？</p><details><summary>看解答</summary><p>0 表示沒有限制，容器可以用到主機全部記憶體。程式記憶體洩漏時會拖垮同一主機上的其他服務；設定上限後只會影響該容器，並由重啟政策處理。</p></details></li><li><p>若要把「重啟次數大於 5」改成「最近一小時內重啟超過 3 次」，需要哪些資料？</p><details><summary>看解答</summary><p>同一個容器 ID 的兩次快照相差 1 小時，計數由 147 增到 151，這一小時是 4 次；147 到 147 則是 0 次，不能因累計值高就叫做仍在重啟。容器重建（ID 改變）或計數倒退時要重設基準，不能以名稱直接相減。State 為 restarting 或新鮮資料停止更新要另行處理；用事件流時也要處理斷線與資料缺口。</p></details></li><li><p>為什麼 :latest 被列為問題？</p><details><summary>看解答</summary><p>:latest 只是一個會移動的標籤。重新拉取映像時可能取得不同版本，事故時無法確定現場跑的是哪一版。具版本的標籤也可能變動；要固定內容，使用 image digest（@sha256:…）。</p></details></li><li><p>把 modbus-poller 修好：加上 HEALTHCHECK、User 改成 app、記憶體上限 256 MiB（268435456）、映像改成 bms/poller:2.4.1，State 為 running。RestartCount 仍是 147，再跑 findings() 會列出什麼？</p><details><summary>看解答</summary><p>modbus-poller 仍列出一項：「重啟 147 次，先看 docker logs --tail 50 modbus-poller」，因為條件是 State 為 restarting <strong>或</strong> RestartCount &gt; 5，而 RestartCount 是累計值，修好後不會自己變小。influxdb 的四項不變，bms-gateway 仍是 OK。已改範例資料實際執行驗證。</p><p>要讓檢查反映「現在是否還在重啟」，需記錄上次檢查時的 RestartCount，只對差值告警，或改讀 docker events 的 die／start 事件（見第 3 題）。</p></details></li><li><p>docker inspect 回傳 Healthcheck: {"Test": ["NONE"]}，是否代表探針已啟用？</p><details><summary>看解答</summary><p>沒有。NONE 是明確停用，雖然 Healthcheck 物件存在仍應報「沒有 HEALTHCHECK」。CMD 或 CMD-SHELL 且有指令只表示配置了探針，是否通過要看目前 State.Health.Status。</p></details></li></ol></section><!-- extension:end -->
 </main>
 <script>
 'use strict';

@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁用 openpyxl 處理點位表。本節打開 xlsx 的外殼看看裡面：它其實是 zip 包著 XML。理解結構後，就能明白為什麼前導零會不見、為什麼公式儲存格用 data_only=True 會讀到 None。",
  "example_title": "拆解 xlsx：字串、數值與公式",
- "example_desc": "範例產生只含工作表 XML 的 ZIP，不是可交付給 Excel 的完整 XLSX。D2 以 t=\"b\" 標記布林結果，快取值 0 代表 FALSE；D3 故意不放 &lt;v&gt;，只表示檔案裡沒有已儲存的結果。read_cells() 僅支援此處示範的結構，不是通用活頁簿讀取器。",
+ "example_desc": "範例產生只含工作表 XML 的 ZIP，不是可交付給 Excel 的完整 XLSX。D2 以 t=\"b\" 標記布林結果，快取值 0 代表 FALSE；D3 故意不放 &lt;v&gt;，只表示檔案裡沒有已儲存的結果。read_cells() 僅支援此處示範的結構，不是通用活頁簿讀取器。 判斷順序為 inlineStr、公式、共用字串索引（t=\"s\"）、數值，其他型別原樣回報；沒有 &lt;v&gt; 與空的 &lt;v/&gt; 都視為沒有已儲存的結果。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "程式產生的報表，公式欄位讀回來全是空的",
@@ -66,6 +66,24 @@
   {
    "q": "用 openpyxl 讀取時，要同時取得公式與快取值該怎麼做？",
    "a": "<p>對完整 XLSX 分別以 data_only=False 與 data_only=True 開啟。對照同一個儲存格，只能判斷是否有已儲存的結果，不能由此得知公式是否曾執行、或快取是否反映最新輸入。若結果確實需要重算，就驗證重算過程及讀回結果。</p>"
+  },
+  {
+   "q": "把 read_cells() 用在 openpyxl 3.1.5 存出的點表，以及一份 Excel 存的檔案（A1 是 t=\"s\" 的 <v>0</v>、B1 是 t=\"b\" 的 <v>1</v>）。若只用「inlineStr → 公式 → 其餘都是 float」三段判斷，會讀錯哪些格？",
+   "a": "<p>兩處會錯（已用 openpyxl 3.1.5 產生檔案、以兩版程式實際執行比對）：</p><ul><li>openpyxl 存檔時公式格寫成 <code>&lt;f&gt;C2&amp;gt;24&lt;/f&gt;&lt;v /&gt;</code>，&lt;v&gt; 存在但內容是空的。只檢查 <code>v is not None</code> 會印出「快取值 None」，而不是「無已儲存的公式結果」。</li><li>Excel 檔的 A1 會被讀成數值 0.0、B1 讀成 1.0。前者其實是共用字串表第 0 筆，後者是布林 TRUE。</li></ul><p>本頁範例因此先把空的 &lt;v /&gt; 當成沒有快取值，再分出 t=\"s\" 與「沒有 t 或 t=\"n\"」才轉 float，其他型別原樣回報。另外，openpyxl 3.1.5 存出的檔案沒有 xl/sharedStrings.xml，字串都以 inlineStr 寫在格內；不能假設所有 xlsx 都長這樣。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": ".xlsx 是 zip 包著 XML：點表各部分存在哪裡",
+   "file": "diagram-xlsx-package-architecture.svg",
+   "caption": "零件清單取自 openpyxl 3.1.5 存出、含一個 Table 的實際檔案。值、格式（styles.xml）與表格範圍（table1.xml）分在不同零件，所以「設成文字格式」補不回已經以數值寫入而遺失的前導零。"
+  },
+  {
+   "kind": "flow",
+   "title": "read_cells() 的儲存格分類順序",
+   "file": "diagram-read-cells-flow.svg",
+   "caption": "對應範例的 read_cells()：先排除字串與公式，再分出共用字串索引，最後才轉成數值。只有正確分類，才能判斷「公式沒有快取值」與「前導零是否還在」。"
   }
  ]
 }

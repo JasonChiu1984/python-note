@@ -536,7 +536,113 @@ if __name__ == "__main__":
         </div>
       </section>
       <nav class="pager"><a class="button" href="index.html">回入口</a><a class="button primary" href="#top">回到最上層</a></nav>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁整理了安全工程原則。本節用三個最常見、也最容易用程式碼避免的漏洞示範安全預設：SQL 注入、路徑穿越，以及把密碼寫進日誌。</p><h3>可實跑範例：參數化 SQL、路徑穿越防護與日誌遮蔽</h3><p>同一個惡意輸入分別用字串拼接與參數化查詢執行，比較結果；safe_path() 先 resolve 再用 is_relative_to 檢查是否在允許目錄內；日誌過濾器在輸出前遮蔽 password、token、api_key。</p><p><a class="button" download href="extensions/python_security_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;安全預設：參數化 SQL 防注入、路徑穿越防護、秘密不進日誌（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁整理了安全工程原則。本節用三個最常見、也最容易用程式碼避免的漏洞示範安全預設：SQL 注入、路徑穿越，以及把密碼寫進日誌。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-labelledby="dg-spf-title dg-spf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-spf-title">safe_path() 流程：先算出最終路徑，再逐段比較</title>
+  <desc id="dg-spf-desc">對應延伸範例的 safe_path()。使用者從報表下載網址傳入檔名。程式先組出 BASE / user_input，若輸入是 /etc/passwd 這種絕對路徑，斜線運算會直接取代 BASE。接著 resolve() 消去兩點與展開符號連結，得到真正要開啟的絕對路徑 p。最後判斷 p.is_relative_to(BASE)，這是逐段比較路徑而不是比字串前綴。是則允許並回傳 p，例如 2026-11.csv，以及 sub/../2026-10.csv 解析成 /srv/bms/reports/2026-10.csv。否則拋出 PermissionError、不開檔，例如 ../../../etc/passwd 解析成 /etc/passwd、絕對路徑 /etc/passwd，以及 ../reports-old/2026-11.csv。常見錯誤做法有兩種：只擋含兩點的字串，擋不住絕對路徑；用 str.startswith 比前綴，會把 /srv/bms/reports-old 當成報表目錄底下而放行。</desc>
+  <defs>
+    <marker id="dg-spf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="40" y="20" width="380" height="50" rx="25" stroke="#3b82f6"/>
+    <rect class="dg-box" x="40" y="100" width="380" height="56" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="40" y="186" width="380" height="56" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="40,320 230,274 420,320 230,366" stroke="currentColor"/>
+    <rect class="dg-green" x="40" y="404" width="380" height="96" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="460" y="262" width="280" height="116" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="460" y="100" width="280" height="142" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-spf-arrow)">
+    <line x1="230" y1="70" x2="230" y2="98"/>
+    <line x1="230" y1="156" x2="230" y2="184"/>
+    <line x1="230" y1="242" x2="230" y2="272"/>
+    <line x1="230" y1="366" x2="230" y2="402"/>
+    <line x1="420" y1="320" x2="458" y2="320"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="41" font-weight="700">使用者輸入 user_input</text>
+    <text x="230" y="59" font-size="12">報表下載網址的檔名參數</text>
+    <text x="230" y="123" font-weight="700">BASE / user_input</text>
+    <text x="230" y="143" font-size="12">輸入是絕對路徑（/etc/passwd）時會直接取代 BASE</text>
+    <text x="230" y="209" font-weight="700">resolve()：消去「..」、展開符號連結</text>
+    <text x="230" y="229" font-size="12">得到真正要開啟的絕對路徑 p</text>
+    <text x="230" y="316" font-weight="700">p.is_relative_to(BASE)？</text>
+    <text x="230" y="335" font-size="12">逐段比較，不比字串前綴</text>
+    <text x="230" y="428" font-weight="700">是 → 允許，回傳 p</text>
+    <text x="230" y="450" font-size="12">2026-11.csv → /srv/bms/reports/2026-11.csv</text>
+    <text x="230" y="470" font-size="12">sub/../2026-10.csv → /srv/bms/reports/2026-10.csv</text>
+    <text x="230" y="490" font-size="12">BASE = /srv/bms/reports</text>
+    <text x="600" y="286" font-weight="700">否 → PermissionError，不開檔</text>
+    <text x="600" y="310" font-size="12">../../../etc/passwd → /etc/passwd</text>
+    <text x="600" y="330" font-size="12">/etc/passwd（絕對路徑）</text>
+    <text x="600" y="350" font-size="12">../reports-old/2026-11.csv</text>
+    <text x="600" y="368" font-size="12">→ /srv/bms/reports-old/2026-11.csv</text>
+    <text x="600" y="124" font-weight="700">常見錯誤做法</text>
+    <text x="600" y="148" font-size="12">只擋含「..」的字串：</text>
+    <text x="600" y="166" font-size="12">擋不住絕對路徑 /etc/passwd</text>
+    <text x="600" y="194" font-size="12">用 str.startswith 比前綴：</text>
+    <text x="600" y="212" font-size="12">/srv/bms/reports-old 也以</text>
+    <text x="600" y="230" font-size="12">/srv/bms/reports 開頭而被放行</text>
+    <text x="440" y="312" font-size="12">否</text>
+    <text x="244" y="390" font-size="12" text-anchor="start">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜safe_path() 流程：先算出最終路徑，再逐段比較</strong>：對應範例的 safe_path() 與三個測試輸入，另加絕對路徑與相鄰目錄 reports-old 兩個例子；路徑以 BASE = /srv/bms/reports 解析，不需要目錄實際存在。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 450" role="img" aria-labelledby="dg-sia-title dg-sia-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-sia-title">架構圖：不可信輸入到三個輸出點，各有一道控制</title>
+  <desc id="dg-sia-desc">對應延伸範例與現場案例。呼叫端是不可信的，送來點位查詢 name、報表檔名與連線參數。後端是信任邊界，把輸入分別送往三個輸出點，每一條路徑都有一道控制。第一，SQLite point 表前用參數化查詢 WHERE name = ?，惡意字串只被當成一個值，字串拼接時回傳 3 筆，參數化後 0 筆。第二，報表目錄前用 safe_path()，resolve() 後檢查 is_relative_to(BASE)。第三，日誌輸出前用 Redact 過濾器，把 password、token、api_key 的值改成三個星號。仍要注意兩點：表名、欄位與 ORDER BY 方向不能參數化，要用白名單；log.info('pw=%s', pw) 的秘密在 record.args，Redact 只改 record.msg，遮不到。</desc>
+  <defs>
+    <marker id="dg-sia-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="20" y="150" width="160" height="110" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-blue" x="212" y="150" width="120" height="110" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="370" y="30" width="200" height="80" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="370" y="165" width="200" height="80" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="370" y="300" width="200" height="80" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="600" y="30" width="140" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="600" y="165" width="140" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="600" y="300" width="140" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-red" x="20" y="300" width="312" height="130" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-sia-arrow)">
+    <line x1="180" y1="205" x2="210" y2="205"/>
+    <polyline points="332,185 350,185 350,70 368,70"/>
+    <line x1="332" y1="205" x2="368" y2="205"/>
+    <polyline points="332,225 350,225 350,340 368,340"/>
+    <line x1="570" y1="70" x2="598" y2="70"/>
+    <line x1="570" y1="205" x2="598" y2="205"/>
+    <line x1="570" y1="340" x2="598" y2="340"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="100" y="176" font-weight="700">呼叫端（不可信）</text>
+    <text x="100" y="200" font-size="12">點位查詢 name</text>
+    <text x="100" y="220" font-size="12">報表檔名</text>
+    <text x="100" y="240" font-size="12">連線參數、密碼</text>
+    <text x="272" y="198" font-weight="700">後端</text>
+    <text x="272" y="218" font-size="12">信任邊界</text>
+    <text x="470" y="56" font-weight="700">參數化查詢</text>
+    <text x="470" y="76" font-size="12">WHERE name = ?</text>
+    <text x="470" y="96" font-size="12">惡意字串只是一個值</text>
+    <text x="470" y="191" font-weight="700">safe_path()</text>
+    <text x="470" y="211" font-size="12">resolve() 後檢查</text>
+    <text x="470" y="231" font-size="12">is_relative_to(BASE)</text>
+    <text x="470" y="326" font-weight="700">Redact 日誌過濾器</text>
+    <text x="470" y="346" font-size="12">password／token／api_key</text>
+    <text x="470" y="366" font-size="12">寫出前改成 ***</text>
+    <text x="670" y="62" font-weight="700">SQLite point 表</text>
+    <text x="670" y="84" font-size="12">拼接 3 筆 → 0 筆</text>
+    <text x="670" y="197" font-weight="700">報表目錄</text>
+    <text x="670" y="219" font-size="12">/srv/bms/reports</text>
+    <text x="670" y="332" font-weight="700">日誌輸出</text>
+    <text x="670" y="354" font-size="12">password=***</text>
+    <text x="176" y="326" font-weight="700">仍要注意</text>
+    <text x="176" y="352" font-size="12">表名、欄位、ORDER BY 不能參數化 → 白名單</text>
+    <text x="176" y="378" font-size="12">log.info('pw=%s', pw) 的秘密在 record.args</text>
+    <text x="176" y="398" font-size="12">Redact 只改 record.msg，遮不到</text>
+  </g>
+</svg><figcaption><strong>架構圖｜不可信輸入到三個輸出點，各有一道控制</strong>：對應範例的三段程式與現場案例：同一份不可信輸入分別流向資料庫、檔案系統與日誌，每條路徑各自需要控制；紅框是範例沒有涵蓋、仍要另外處理的情況。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：參數化 SQL、路徑穿越防護與日誌遮蔽</h3><p>同一個惡意輸入分別用字串拼接與參數化查詢執行，比較結果；safe_path() 先 resolve 再用 is_relative_to 檢查是否在允許目錄內；日誌過濾器在輸出前遮蔽 password、token、api_key。</p><p><a class="button" download href="extensions/python_security_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;安全預設：參數化 SQL 防注入、路徑穿越防護、秘密不進日誌（標準函式庫）。&quot;&quot;&quot;
 import logging
 import re
 import sqlite3
@@ -588,7 +694,7 @@ log.info(&quot;connect host=10.0.0.5 user=bms password=Bms#2026! token=abc123&qu
 允許： /srv/bms/reports/2026-11.csv
 拒絕存取報表目錄以外的路徑：../../../etc/passwd
 允許： /srv/bms/reports/2026-10.csv
-INFO connect host=10.0.0.5 user=bms password=*** token=***</code></pre><h3>工程現場案例：報表下載功能可以讀到 /etc/passwd</h3><p>某 BAS 網頁提供報表下載，網址參數是檔名，後端直接 open(REPORT_DIR + name)。測試人員把 name 改成 ../../../etc/passwd 就下載到系統檔案。同一個系統的點位查詢還用字串拼接 SQL，輸入 ' OR '1'='1 就能列出所有點位，包括不該公開的項目。</p><p>範例顯示：參數化查詢讓惡意字串只被當成一個值，回傳 0 筆；路徑先正規化再檢查，穿越嘗試被拒絕，正常的子目錄路徑仍可使用；日誌中的密碼在寫出前就被遮蔽。</p><ol><li>所有 SQL 一律使用參數化查詢或 ORM，不用 f-string 組 SQL。</li><li>處理使用者提供的路徑時先 resolve()，再檢查是否位於允許目錄內。</li><li>日誌加上遮蔽過濾器，並避免記錄完整的請求標頭或連線字串。</li><li>以 bandit 等工具在 CI 掃描常見的危險寫法。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Path.is_relative_to() 自 Python 3.9 起提供；Python 3.12 起 os.path 與 pathlib 在 Windows 上對保留名稱等邊界情況有更多處理，路徑檢查仍應在部署平台實測。 <a href="https://docs.python.org/3/library/pathlib.html">來源：Python 文件：pathlib</a> <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-placeholders">來源：Python 文件：sqlite3 參數化查詢</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼字串拼接的查詢回傳 3 筆？</p><details><summary>看解答</summary><p>組出的 SQL 是 WHERE name = 'AHU1_SAT' OR '1'='1'，'1'='1' 永遠為真，所以所有列都符合，包括 ADMIN_PW。</p></details></li><li><p>safe_path() 若只檢查 user_input 是否包含 '..'，有什麼漏洞？</p><details><summary>看解答</summary><p>攻擊者可以用絕對路徑（/etc/passwd，Path 會直接替換基底）、符號連結或編碼後的字元繞過。先 resolve 再檢查最終路徑才可靠。</p></details></li><li><p>Redact 過濾器只處理 record.msg，若用 log.info('pw=%s', password) 這種寫法會怎樣？</p><details><summary>看解答</summary><p>密碼在 record.args 裡，格式化時才組進訊息，過濾器看到的 msg 只有 'pw=%s'，遮蔽失敗。應改成對 record.getMessage() 的結果遮蔽，或避免把秘密當成參數傳給日誌。</p></details></li><li><p>參數化查詢可以防止所有 SQL 相關的問題嗎？</p><details><summary>看解答</summary><p>不行。表名、欄位名與 ORDER BY 方向不能參數化，若要依使用者輸入決定，必須用白名單對應。權限控制（例如查詢帳號只能讀特定表）也是必要的另一層防護。</p></details></li></ol></section><!-- extension:end -->
+INFO connect host=10.0.0.5 user=bms password=*** token=***</code></pre><h3>工程現場案例：報表下載功能可以讀到 /etc/passwd</h3><p>某 BAS 網頁提供報表下載，網址參數是檔名，後端直接 open(REPORT_DIR + name)。測試人員把 name 改成 ../../../etc/passwd 就下載到系統檔案。同一個系統的點位查詢還用字串拼接 SQL，輸入 ' OR '1'='1 就能列出所有點位，包括不該公開的項目。</p><p>範例顯示：參數化查詢讓惡意字串只被當成一個值，回傳 0 筆；路徑先正規化再檢查，穿越嘗試被拒絕，正常的子目錄路徑仍可使用；日誌中的密碼在寫出前就被遮蔽。</p><ol><li>所有 SQL 一律使用參數化查詢或 ORM，不用 f-string 組 SQL。</li><li>處理使用者提供的路徑時先 resolve()，再檢查是否位於允許目錄內。</li><li>日誌加上遮蔽過濾器，並避免記錄完整的請求標頭或連線字串。</li><li>以 bandit 等工具在 CI 掃描常見的危險寫法。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Path.is_relative_to() 自 Python 3.9 起提供；Python 3.12 起 os.path 與 pathlib 在 Windows 上對保留名稱等邊界情況有更多處理，路徑檢查仍應在部署平台實測。 <a href="https://docs.python.org/3/library/pathlib.html">來源：Python 文件：pathlib</a> <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-placeholders">來源：Python 文件：sqlite3 參數化查詢</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼字串拼接的查詢回傳 3 筆？</p><details><summary>看解答</summary><p>組出的 SQL 是 WHERE name = 'AHU1_SAT' OR '1'='1'，'1'='1' 永遠為真，所以所有列都符合，包括 ADMIN_PW。</p></details></li><li><p>safe_path() 若只檢查 user_input 是否包含 '..'，有什麼漏洞？</p><details><summary>看解答</summary><p>攻擊者可以用絕對路徑（/etc/passwd，Path 會直接替換基底）、符號連結或編碼後的字元繞過。先 resolve 再檢查最終路徑才可靠。</p></details></li><li><p>Redact 過濾器只處理 record.msg，若用 log.info('pw=%s', password) 這種寫法會怎樣？</p><details><summary>看解答</summary><p>密碼在 record.args 裡，格式化時才組進訊息，過濾器看到的 msg 只有 'pw=%s'，遮蔽失敗。應改成對 record.getMessage() 的結果遮蔽，或避免把秘密當成參數傳給日誌。</p></details></li><li><p>參數化查詢可以防止所有 SQL 相關的問題嗎？</p><details><summary>看解答</summary><p>不行。表名、欄位名與 ORDER BY 方向不能參數化，若要依使用者輸入決定，必須用白名單對應。權限控制（例如查詢帳號只能讀特定表）也是必要的另一層防護。</p></details></li><li><p>若把 safe_path() 的 is_relative_to 換成 str(p).startswith(str(BASE))，輸入 ../reports-old/2026-11.csv 與 sub/../../reports/2026-09.csv 各會怎樣？</p><details><summary>看解答</summary><p>第一個解析成 /srv/bms/reports-old/2026-11.csv。字串前綴比對會誤放行，因為 "/srv/bms/reports-old" 確實以 "/srv/bms/reports" 開頭；is_relative_to 逐段比較，reports-old 不等於 reports，所以拒絕。</p><p>第二個解析成 /srv/bms/reports/2026-09.csv，兩種寫法都允許，而且這是正確結果：路徑繞出去又繞回報表目錄，最終位置仍在允許範圍內。這也說明為什麼要檢查 resolve() 之後的最終路徑，而不是檢查輸入字串裡有沒有「..」。兩個輸入都已實際執行驗證。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
