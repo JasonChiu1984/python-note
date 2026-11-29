@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   11
@@ -24,11 +24,15 @@
  },
  "updates": [
   {
-   "text": "Python 3.11 已於 2026 年起只接受安全性修補，預計 2027 年 10 月終止支援。新專案建議至少使用 3.13。",
+   "text": "Python 3.11 的最後一個 bugfix 版本是 2024 年 4 月的 3.11.9，之後只發布安全性修補，預計 2027 年 10 月終止支援。新專案建議至少使用 3.13。",
    "sources": [
     {
      "title": "Python 文件：Status of Python versions",
      "url": "https://devguide.python.org/versions/"
+    },
+    {
+     "title": "PEP 664：Python 3.11 Release Schedule",
+     "url": "https://peps.python.org/pep-0664/"
     }
    ]
   }
@@ -49,6 +53,24 @@
   {
    "q": "tomllib 可以寫入 TOML 嗎？",
    "a": "<p>不行，tomllib 只能讀取。需要寫入時使用第三方套件，例如 tomli-w。</p>"
+  },
+  {
+   "q": "把 M01 的 delay 也改成 -1（M01、M03 都拒絕連線），輸出會變成什麼？為什麼 TaskGroup 已經要取消其他任務，群組裡卻有兩個例外？",
+   "a": "<p>輸出「連線錯誤： ['M01 拒絕連線', 'M03 拒絕連線']」與「成功： {}」（已用 Python 3.11.18 與 3.13 實際執行驗證）。兩台都在任務的第一步、還沒遇到任何 await 就丟出例外。M01 失敗後，TaskGroup 的處理是透過任務的完成回呼進行，回呼要等事件迴圈排到才執行；在那之前 M02、M03 的第一步已經跑完，M03 也丟出了例外。</p><p>所以 ExceptionGroup 會收集「取消生效前已經失敗」的所有任務，except* ConnectionError 一次拿到兩個。寫告警或日誌時要逐一處理 <code>eg.exceptions</code>，不要只記第一個。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "一台拒絕連線，TaskGroup 取消整批輪詢",
+   "file": "diagram-taskgroup-cancel-sequence.svg",
+   "caption": "對應範例輸出：M03 第一步就丟出 ConnectionRefusedError，TaskGroup 隨即取消還在等待的 M01、M02。M02 收到的是 CancelledError，不是 TimeoutError，所以 except* TimeoutError 不會進入，三台都沒有結果。"
+  },
+  {
+   "kind": "flow",
+   "title": "except* 分流與結果收集",
+   "file": "diagram-except-star-flow.svg",
+   "caption": "對應 main() 的 try／except* 與後面的迴圈：兩個 except* 可以先後都執行，沒被匹配的例外會包成新群組往外拋。收集結果時要同時檢查 done、cancelled 與 exception()，直接呼叫 result() 會在被取消的任務上丟出 CancelledError。"
   }
  ]
 }

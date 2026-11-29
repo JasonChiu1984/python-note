@@ -1,8 +1,21 @@
-"""發行前檢查：版本號符合 PEP 440、版本遞增、wheel 檔名解析與 SHA256SUMS 產生（標準函式庫）。"""
+"""發行前檢查：版本號是否為 PEP 440 標準寫法、版本遞增、wheel 檔名解析與 SHA256SUMS 產生（標準函式庫）。"""
 import hashlib
 import re
 
-PEP440 = re.compile(r"^(\d+!)?\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?(\+[a-z0-9.]+)?$", re.I)
+# 規格附錄的標準（canonical）寫法，另加 local 版本；不符合不代表無效，可能只是工具會再正規化
+CANONICAL = re.compile(r"^([1-9][0-9]*!)?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*((a|b|rc)(0|[1-9][0-9]*))?"
+                       r"(\.post(0|[1-9][0-9]*))?(\.dev(0|[1-9][0-9]*))?(\+[a-z0-9]+(\.[a-z0-9]+)*)?$")
+LOOSE = re.compile(r"^v?(?P<rel>\d+(?:\.\d+)*)(?:[-_.]?(?P<tag>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<n>\d*))?$")
+TAGS = {"alpha": "a", "a": "a", "beta": "b", "b": "b", "preview": "rc", "pre": "rc", "c": "rc", "rc": "rc"}
+
+
+def normalize(v):
+    """只處理常見寫法：前導 v、大寫、分隔符號、alpha／beta 拼法、省略的預發行序號。"""
+    m = LOOSE.match(v.strip().lower())
+    if not m:
+        return None
+    rel = ".".join(str(int(x)) for x in m["rel"].split("."))
+    return rel + (f"{TAGS[m['tag']]}{int(m['n'] or 0)}" if m["tag"] else "")
 
 
 def parse(v):
@@ -20,8 +33,13 @@ def wheel_info(name):
 
 
 if __name__ == "__main__":
-    for v in ("2.4.1", "2.5.0rc1", "2.5", "v2.5.0", "2.5.0-beta", "2.5.0.post1", "1!2.0"):
-        print(f"{v:<12} PEP 440：{'合法' if PEP440.match(v) else '不合法'}")
+    for v in ("2.4.1", "2.5.0rc1", "2.5", "v2.5.0", "2.5.0-beta", "2.5.0.post1", "1!2.0", "release-2.5"):
+        if CANONICAL.match(v):
+            print(f"{v:<12} 標準寫法")
+        elif (n := normalize(v)) is not None:
+            print(f"{v:<12} 非標準寫法：工具會正規化為 {n}，發行前請直接改寫")
+        else:
+            print(f"{v:<12} 無法辨識（完整規則請用 packaging.version）")
     released = ["2.4.0", "2.4.1"]
     for cand in ("2.4.1", "2.4.0", "2.5.0rc1", "2.5.0"):
         ok = parse(cand) > parse(released[-1])
