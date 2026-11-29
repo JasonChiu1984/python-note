@@ -1,6 +1,6 @@
 {
  "lang": "en",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   14
@@ -37,6 +37,10 @@
     {
      "title": "PEP 784",
      "url": "https://peps.python.org/pep-0784/"
+    },
+    {
+     "title": "Discussions on Python.org: Reverting the incremental GC in Python 3.14 and 3.15",
+     "url": "https://discuss.python.org/t/reverting-the-incremental-gc-in-python-3-14-and-3-15/107014"
     }
    ]
   }
@@ -57,6 +61,28 @@
   {
    "q": "Why does the example compress so well?",
    "a": "<p>The data is one line repeated 2,000 times and carries almost no information. Real time-series data repeats less, so measure with your own data; zstd's strength is being faster than gzip at a similar ratio.</p>"
+  },
+  {
+   "q": "The example's t-string has 3 strings and 2 interpolations. Why does list(t) have only 4 items?",
+   "a": "<p>Iterating a Template skips empty strings. This t-string ends with <code>{1795800000}</code>, so the last entry of strings is '', and list(t) yields two text parts and two Interpolation objects, 4 in total (checked on 3.14.10). to_sql() therefore never sees an empty string; if you build from t.strings yourself, remember the last one may be empty.</p>"
+  },
+  {
+   "q": "What does annotationlib.get_annotations(poll) return with no format argument? And after defining class GatewayDevice and class Reading?",
+   "a": "<p>The default format is VALUE and the names do not exist yet, so it raises NameError: name 'GatewayDevice' is not defined; reading poll.__annotations__ does the same. After both classes are defined it returns {'device': &lt;class '__main__.GatewayDevice'&gt;, 'return': &lt;class '__main__.Reading'&gt;}. Deferred evaluation moves the moment of evaluation later; it does not skip it (checked on 3.14.10).</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "How to_sql() turns a t-string into a parameterised query",
+   "file": "diagram-tstring-flow.svg",
+   "caption": "Matches the example's to_sql() and the field case: every interpolation becomes ? and its value travels separately to execute(), so a point name with an apostrophe is only data; an f-string joins the value in first. to_sql() reads only value, so !r and format specs have no effect."
+  },
+  {
+   "kind": "architecture",
+   "title": "PEP 649: when poll()'s annotations are evaluated and what each read returns",
+   "file": "diagram-annotations-arch.svg",
+   "caption": "Matches the example's poll() and annotationlib.get_annotations(format=STRING): on 3.14 defining the function evaluates nothing; later each format returns strings, ForwardRef objects or real objects, and VALUE still raises NameError while a name is undefined."
   }
  ]
 }

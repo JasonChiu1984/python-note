@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   13
@@ -53,6 +53,28 @@
   {
    "q": "read_points 與 read_point 的結果為什麼是 {'SAT': 2.25}，只有一筆？",
    "a": "<p>兩個設定的 name 都是 SAT，字典鍵相同，後面的值（225 × 0.01 = 2.25）覆蓋了前面的 22.5。實務上點位名稱必須唯一，可在載入設定時檢查。</p>"
+  },
+  {
+   "q": "CI 以 -W error::DeprecationWarning 執行時，read_point(sat) 的函式本體會執行嗎？",
+   "a": "<p>不會。包裝函式先呼叫 warnings.warn()，在 error 篩選器下警告直接以 DeprecationWarning 例外拋出，訊息就是「read_point() 已淘汰，請改用 read_points() 批次讀取」，原函式還沒被呼叫。改成記錄模式時，警告記入清單後原函式照常執行並回傳（3.13.18、3.14.10、3.15.2 實測）。裝飾器字串也存在 read_point.__deprecated__，可供工具讀取。</p>"
+  },
+  {
+   "q": "copy.replace(sat) 不帶任何參數會得到什麼？sat.scale = 0.5 呢？",
+   "a": "<p>前者得到新物件，<code>== sat</code> 為 True、<code>is sat</code> 為 False，因為 dataclass 的 __replace__ 一律呼叫建構子。後者丟出 FrozenInstanceError: cannot assign to field 'scale'，凍結的 dataclass 不允許指定欄位（已實際執行驗證）。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "共用可變設定與凍結 dataclass 加 copy.replace() 的差別",
+   "file": "diagram-replace-arch.svg",
+   "caption": "對應現場案例與範例的 PointConfig：可變物件被多個點位共用時，改一個欄位會影響所有人；凍結後只能用 copy.replace() 產生新物件，未知欄位在建構子就被擋下。"
+  },
+  {
+   "kind": "flow",
+   "title": "@deprecated 從呼叫舊 API 到移除的流程",
+   "file": "diagram-deprecated-flow.svg",
+   "caption": "對應範例的 read_point() 與案例步驟：同一個警告在預設篩選器、記錄模式與 CI 的 -W error 下有三種結果；只有 CI 那條會讓測試失敗，所以適合用來找出殘留的呼叫端。"
   }
  ]
 }

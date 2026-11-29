@@ -1172,7 +1172,116 @@ python3.14 -m cProfile -s cumulative examples/hvac_monitor_314.py
 <h2 id="section-37">第六部｜執行記錄</h2>
 <p>本教材在 macOS arm64 的 <strong>CPython 3.14.7</strong> 一般建置實跑，GIL 啟用。實跑與官方文件核對版本分別記錄，以免誤把型別檢查、free-threaded、其他平台、效能或現場 I/O 當作此次實測結果。逐項輸出請看 <a href="verification.json">verification.json</a>。</p>
 <p>完整變更可沿 <a href="https://docs.python.org/3.14/whatsnew/changelog.html">官方版本紀錄</a> 追查。</p>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>3.14 的三個新功能對工程程式特別有用：t-string（PEP 750）讓插值可以被安全處理、型別註解改為延遲求值（PEP 649／749），以及標準庫內建 Zstandard 壓縮（PEP 784）。</p><h3>可實跑範例：t-string 參數化 SQL、延遲註解與 zstd</h3><p>t-string 不會直接產生字串，而是 Template 物件，to_sql() 把每個插值換成 ? 並把值另外放入參數清單，惡意輸入只會被當成資料。poll() 的註解引用尚未定義的類別也不會出錯。zstd 壓縮重複性高的 CSV 紀錄。</p><p><a class="button" download href="extension-example.py">下載範例 extension-example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Python 3.14：t-string（PEP 750）安全組 SQL、延遲求值的型別註解（PEP 649）、compression.zstd（需 Python 3.14+）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>3.14 的三個新功能對工程程式特別有用：t-string（PEP 750）讓插值可以被安全處理、型別註解改為延遲求值（PEP 649／749），以及標準庫內建 Zstandard 壓縮（PEP 784）。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-labelledby="dg-p314a-title dg-p314a-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-p314a-title">to_sql() 把 t-string 轉成參數化查詢的流程</title>
+  <desc id="dg-p314a-desc">對應延伸範例的 to_sql() 與現場案例。t-string 求值後得到 Template 物件，不是字串：strings 有三段，最後一段是空字串，interpolations 有兩個，值分別是含單引號的點位名稱與時間戳。for part in t 依序走訪，空字串會被略過，所以共有 4 個 part。每個 part 判斷是否為 Interpolation：是的話 sql 加上問號、params 加上 part.value；否的話是一般字串，原文加入 sql。走完後得到 SELECT value FROM reading WHERE point = ? AND ts > ?，以及兩個參數。交給資料庫的 execute(sql, params)，由驅動程式綁定參數，惡意輸入只被當成資料。對照路徑：若用 f-string，值在呼叫前就被組進字串，單引號會改變 SQL 語意。to_sql() 只取 value，會忽略插值上的 !r 轉換與格式規格。</desc>
+  <defs>
+    <marker id="dg-p314a-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="230" y="14" width="440" height="40" rx="20" stroke="#3b82f6"/>
+    <rect class="dg-box" x="230" y="82" width="440" height="56" rx="6"/>
+    <rect class="dg-box" x="230" y="166" width="440" height="40" rx="6"/>
+    <path class="dg-box" d="M450,232 L610,264 L450,296 L290,264 Z"/>
+    <rect class="dg-box" x="20" y="324" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="630" y="324" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="230" y="408" width="440" height="40" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="230" y="470" width="440" height="40" rx="20" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="700" y="14" width="180" height="70" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="690" y="150" width="190" height="56" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-p314a-arrow)">
+    <line x1="450" y1="54" x2="450" y2="78"/>
+    <line x1="450" y1="138" x2="450" y2="162"/>
+    <line x1="450" y1="206" x2="450" y2="228"/>
+    <path d="M610,264 L755,264 L755,320"/>
+    <path d="M290,264 L145,264 L145,320"/>
+    <path d="M755,380 L755,394 L465,394 L465,404"/>
+    <path d="M145,380 L145,394 L435,394 L435,404"/>
+    <line x1="450" y1="448" x2="450" y2="466"/>
+    <line x1="670" y1="34" x2="696" y2="34" stroke-dasharray="5 4"/>
+    <line x1="840" y1="206" x2="840" y2="320" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="39" font-weight="700">t"... point = {name} AND ts > {1795800000}"</text>
+    <text x="450" y="106" font-weight="700">得到 Template，不是 str</text>
+    <text x="450" y="126" font-size="12">strings 3 段（最後一段是空字串），interpolations 2 個</text>
+    <text x="450" y="191">for part in t：依序走訪，空字串略過 → 共 4 個 part</text>
+    <text x="450" y="269">isinstance(part, Interpolation)？</text>
+    <text x="755" y="348" font-weight="700">sql 加 "?"</text>
+    <text x="755" y="368" font-size="12">params 加 part.value</text>
+    <text x="145" y="348" font-weight="700">一般字串</text>
+    <text x="145" y="368" font-size="12">原文加入 sql</text>
+    <text x="450" y="433">4 個 part 走完："... point = ? AND ts > ?"，params 2 個</text>
+    <text x="450" y="495" font-weight="700">execute(sql, params)：惡意字串只是資料</text>
+    <text x="790" y="40" font-weight="700">改用 f"..."</text>
+    <text x="790" y="60" font-size="12">值先組進字串</text>
+    <text x="790" y="76" font-size="12">單引號改變 SQL</text>
+    <text x="785" y="174" font-weight="700">只取 value</text>
+    <text x="785" y="194" font-size="12">忽略 !r 與格式規格</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="620" y="256">是</text>
+    <text x="268" y="256">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜to_sql() 把 t-string 轉成參數化查詢的流程</strong>：對應範例的 to_sql() 與現場案例：插值一律變成 ? 並把值另外傳給 execute()，含單引號的點位名稱只是資料；對照 f-string 先把值組進字串。to_sql() 只取 value，!r 與格式規格不會生效。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" role="img" aria-labelledby="dg-p314b-title dg-p314b-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-p314b-title">PEP 649：poll() 的註解何時求值、各種讀法得到什麼</title>
+  <desc id="dg-p314b-desc">對應延伸範例的 poll(device: GatewayDevice) -> Reading。3.13 以前，定義函式的當下就求值註解，類別還沒定義時直接 NameError，除非使用 from __future__ import annotations。3.14 起編譯器只產生 __annotate__ 函式，定義時不求值，所以 def 成功。之後由 annotationlib.get_annotations 依 format 決定怎麼讀：STRING 得到 {'device': 'GatewayDevice', 'return': 'Reading'}，就是範例的輸出；FORWARDREF 對未定義的名稱回傳 ForwardRef('GatewayDevice') 物件；VALUE 是預設，也是 __annotations__ 的行為，名稱仍未定義時丟出 NameError，類別定義之後再讀就得到實際的類別。型別檢查工具讀原始碼，不受執行期求值時機影響。</desc>
+  <defs>
+    <marker id="dg-p314b-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="250" y="14" width="400" height="40" rx="20" stroke="#3b82f6"/>
+    <rect class="dg-box" x="250" y="96" width="400" height="56" rx="6"/>
+    <rect class="dg-box" x="250" y="194" width="400" height="40" rx="6"/>
+    <rect class="dg-box" x="20" y="280" width="260" height="56" rx="6"/>
+    <rect class="dg-box" x="320" y="280" width="260" height="56" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="690" y="14" width="190" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="620" y="280" width="260" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="620" y="366" width="260" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="20" y="96" width="200" height="56" rx="6" stroke="currentColor" stroke-dasharray="5 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-p314b-arrow)">
+    <line x1="650" y1="34" x2="686" y2="34" stroke-dasharray="5 4"/>
+    <line x1="450" y1="54" x2="450" y2="92"/>
+    <line x1="450" y1="152" x2="450" y2="190"/>
+    <path d="M330,234 L150,276"/>
+    <line x1="450" y1="234" x2="450" y2="276"/>
+    <path d="M570,234 L750,276"/>
+    <line x1="750" y1="336" x2="750" y2="362" stroke-dasharray="5 4"/>
+    <line x1="250" y1="34" x2="120" y2="34" stroke-dasharray="5 4"/>
+    <line x1="120" y1="34" x2="120" y2="92" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="39" font-weight="700">def poll(device: GatewayDevice) -&gt; Reading</text>
+    <text x="785" y="38" font-weight="700">3.13 以前</text>
+    <text x="785" y="58" font-size="12">定義當下求值 → NameError</text>
+    <text x="450" y="120" font-weight="700">3.14：編譯器只產生 __annotate__</text>
+    <text x="450" y="140" font-size="12">定義時不求值，兩個類別不存在也能 def</text>
+    <text x="450" y="219">annotationlib.get_annotations(poll, format=…)</text>
+    <text x="150" y="304" font-weight="700">STRING</text>
+    <text x="150" y="324" font-size="12">{'device': 'GatewayDevice', …}（範例）</text>
+    <text x="450" y="304" font-weight="700">FORWARDREF</text>
+    <text x="450" y="324" font-size="12">未定義 → ForwardRef('GatewayDevice')</text>
+    <text x="750" y="304" font-weight="700">VALUE（預設／__annotations__）</text>
+    <text x="750" y="324" font-size="12">名稱仍未定義 → NameError</text>
+    <text x="750" y="388" font-weight="700">類別定義之後再讀</text>
+    <text x="750" y="406" font-size="12">得到實際的 GatewayDevice、Reading</text>
+    <text x="120" y="120" font-weight="700">型別檢查工具</text>
+    <text x="120" y="140" font-size="12">讀原始碼，不受影響</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="760" y="354">之後</text>
+  </g>
+</svg><figcaption><strong>架構圖｜PEP 649：poll() 的註解何時求值、各種讀法得到什麼</strong>：對應範例的 poll() 與 annotationlib.get_annotations(format=STRING)：3.14 定義函式時不求值註解；之後依 format 得到字串、ForwardRef 或實際物件，VALUE 在名稱未定義時仍會 NameError。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：t-string 參數化 SQL、延遲註解與 zstd</h3><p>t-string 不會直接產生字串，而是 Template 物件，to_sql() 把每個插值換成 ? 並把值另外放入參數清單，惡意輸入只會被當成資料。poll() 的註解引用尚未定義的類別也不會出錯。zstd 壓縮重複性高的 CSV 紀錄。</p><p><a class="button" download href="extension-example.py">下載範例 extension-example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Python 3.14：t-string（PEP 750）安全組 SQL、延遲求值的型別註解（PEP 649）、compression.zstd（需 Python 3.14+）。&quot;&quot;&quot;
 import annotationlib
 from compression import zstd
 from string.templatelib import Interpolation, Template
@@ -1205,7 +1314,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python extension-example.py</code>，需要 Python 3.14 以上</p><h4>預期輸出（以 Python 3.14 實際執行產生）</h4><pre><code>SQL： SELECT value FROM reading WHERE point = ? AND ts &gt; ?
 參數： [&quot;AHU1_SAT&#x27; OR &#x27;1&#x27;=&#x27;1&quot;, 1795800000]
 註解（字串形式）： {&#x27;device&#x27;: &#x27;GatewayDevice&#x27;, &#x27;return&#x27;: &#x27;Reading&#x27;}
-zstd：70,000 bytes 壓縮後不到原大小的 1%：True，解壓還原：True</code></pre><h3>工程現場案例：點位名稱帶單引號，查詢整個壞掉</h3><p>某報表工具用 f-string 組 SQL，點位名稱 O'Neil_AHU 一出現查詢就失敗；若輸入來自網頁，更可能被注入。f-string 在建立時就把值和 SQL 混在一起，處理函式無從分辨。t-string 保留了結構，處理函式可以決定每個插值要怎麼處理。</p><p>延遲求值的註解讓模組間互相引用型別時不必再加 from __future__ import annotations 或用字串；zstd 則讓壓縮歷史紀錄不必再安裝第三方套件。</p><ol><li>資料庫查詢一律使用參數化；可以用 t-string 加上處理函式包裝。</li><li>檢查專案中依賴 __annotations__ 立即求值的程式碼，改用 annotationlib。</li><li>日誌與歷史資料封存評估改用 zstd，並比較壓縮率與速度。</li><li>升級前在 3.14 上完整跑一次測試。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 3.14 目前為完整支援（bugfix）階段，本頁核對時以 3.14.10 重新驗證延伸範例；3.14.5 撤回了漸進式垃圾回收。 <a href="https://devguide.python.org/versions/">來源：Python 文件：Status of Python versions</a> <a href="https://peps.python.org/pep-0750/">來源：PEP 750</a> <a href="https://peps.python.org/pep-0784/">來源：PEP 784</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>t"..." 與 f"..." 最大的差別是什麼？</p><details><summary>看解答</summary><p>f-string 立即產生 str；t-string 產生 Template 物件，保留靜態字串與每個插值（值、表達式、轉換與格式）。處理函式可以逐一決定怎麼組合，例如跳脫或參數化。</p></details></li><li><p>直接 print(t"...") 會得到組合後的字串嗎？</p><details><summary>看解答</summary><p>不會，會印出 Template 物件的 repr。Template 沒有預設的字串化行為，必須由處理函式轉換，這是刻意設計，避免不安全的直接使用。</p></details></li><li><p>若在 3.13 執行範例中 poll() 的定義，會發生什麼？</p><details><summary>看解答</summary><p>NameError：GatewayDevice 未定義。3.13 以前註解在定義函式時就求值，除非使用 from __future__ import annotations 或把型別寫成字串。</p></details></li><li><p>為什麼範例的 zstd 壓縮率這麼高？</p><details><summary>看解答</summary><p>資料是同一行重複 2000 次，幾乎沒有新資訊。真實的時序資料重複性較低，壓縮率要用實際資料測試；zstd 的優勢是在相近壓縮率下比 gzip 快。</p></details></li></ol></section><!-- extension:end -->
+zstd：70,000 bytes 壓縮後不到原大小的 1%：True，解壓還原：True</code></pre><h3>工程現場案例：點位名稱帶單引號，查詢整個壞掉</h3><p>某報表工具用 f-string 組 SQL，點位名稱 O'Neil_AHU 一出現查詢就失敗；若輸入來自網頁，更可能被注入。f-string 在建立時就把值和 SQL 混在一起，處理函式無從分辨。t-string 保留了結構，處理函式可以決定每個插值要怎麼處理。</p><p>延遲求值的註解讓模組間互相引用型別時不必再加 from __future__ import annotations 或用字串；zstd 則讓壓縮歷史紀錄不必再安裝第三方套件。</p><ol><li>資料庫查詢一律使用參數化；可以用 t-string 加上處理函式包裝。</li><li>檢查專案中依賴 __annotations__ 立即求值的程式碼，改用 annotationlib。</li><li>日誌與歷史資料封存評估改用 zstd，並比較壓縮率與速度。</li><li>升級前在 3.14 上完整跑一次測試。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>Python 3.14 目前為完整支援（bugfix）階段，本頁核對時以 3.14.10 重新驗證延伸範例；3.14.5 撤回了漸進式垃圾回收。 <a href="https://devguide.python.org/versions/">來源：Python 文件：Status of Python versions</a> <a href="https://peps.python.org/pep-0750/">來源：PEP 750</a> <a href="https://peps.python.org/pep-0784/">來源：PEP 784</a> <a href="https://discuss.python.org/t/reverting-the-incremental-gc-in-python-3-14-and-3-15/107014">來源：Discussions on Python.org：Reverting the incremental GC in Python 3.14 and 3.15</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>t"..." 與 f"..." 最大的差別是什麼？</p><details><summary>看解答</summary><p>f-string 立即產生 str；t-string 產生 Template 物件，保留靜態字串與每個插值（值、表達式、轉換與格式）。處理函式可以逐一決定怎麼組合，例如跳脫或參數化。</p></details></li><li><p>直接 print(t"...") 會得到組合後的字串嗎？</p><details><summary>看解答</summary><p>不會，會印出 Template 物件的 repr。Template 沒有預設的字串化行為，必須由處理函式轉換，這是刻意設計，避免不安全的直接使用。</p></details></li><li><p>若在 3.13 執行範例中 poll() 的定義，會發生什麼？</p><details><summary>看解答</summary><p>NameError：GatewayDevice 未定義。3.13 以前註解在定義函式時就求值，除非使用 from __future__ import annotations 或把型別寫成字串。</p></details></li><li><p>為什麼範例的 zstd 壓縮率這麼高？</p><details><summary>看解答</summary><p>資料是同一行重複 2000 次，幾乎沒有新資訊。真實的時序資料重複性較低，壓縮率要用實際資料測試；zstd 的優勢是在相近壓縮率下比 gzip 快。</p></details></li><li><p>範例的 t-string 有 3 段 strings、2 個 interpolations，為什麼 list(t) 只有 4 個元素？</p><details><summary>看解答</summary><p>走訪 Template 時會略過空字串。這個 t-string 以 <code>{1795800000}</code> 結尾，strings 的最後一段是 ''，所以 list(t) 依序是兩段文字與兩個 Interpolation，共 4 個（3.14.10 實測）。to_sql() 因此不必自己處理空字串；但若改讀 t.strings 自己組，就要記得最後一段可能是空的。</p></details></li><li><p>在範例中改呼叫 annotationlib.get_annotations(poll)（不指定 format）會得到什麼？先定義 class GatewayDevice 與 class Reading 之後呢？</p><details><summary>看解答</summary><p>預設 format 是 VALUE，名稱還不存在，丟出 NameError: name 'GatewayDevice' is not defined；直接讀 poll.__annotations__ 也一樣。兩個類別定義之後再讀，得到 {'device': &lt;class '__main__.GatewayDevice'&gt;, 'return': &lt;class '__main__.Reading'&gt;}。延遲求值只是把時間點往後移，不是不求值（3.14.10 實測）。</p></details></li></ol></section><!-- extension:end -->
 </main>
 </div>
 <footer>Python 學習筆記 · 2026-11-24</footer>

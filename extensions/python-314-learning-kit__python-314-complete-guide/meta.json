@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   14
@@ -37,6 +37,10 @@
     {
      "title": "PEP 784",
      "url": "https://peps.python.org/pep-0784/"
+    },
+    {
+     "title": "Discussions on Python.org：Reverting the incremental GC in Python 3.14 and 3.15",
+     "url": "https://discuss.python.org/t/reverting-the-incremental-gc-in-python-3-14-and-3-15/107014"
     }
    ]
   }
@@ -57,6 +61,28 @@
   {
    "q": "為什麼範例的 zstd 壓縮率這麼高？",
    "a": "<p>資料是同一行重複 2000 次，幾乎沒有新資訊。真實的時序資料重複性較低，壓縮率要用實際資料測試；zstd 的優勢是在相近壓縮率下比 gzip 快。</p>"
+  },
+  {
+   "q": "範例的 t-string 有 3 段 strings、2 個 interpolations，為什麼 list(t) 只有 4 個元素？",
+   "a": "<p>走訪 Template 時會略過空字串。這個 t-string 以 <code>{1795800000}</code> 結尾，strings 的最後一段是 ''，所以 list(t) 依序是兩段文字與兩個 Interpolation，共 4 個（3.14.10 實測）。to_sql() 因此不必自己處理空字串；但若改讀 t.strings 自己組，就要記得最後一段可能是空的。</p>"
+  },
+  {
+   "q": "在範例中改呼叫 annotationlib.get_annotations(poll)（不指定 format）會得到什麼？先定義 class GatewayDevice 與 class Reading 之後呢？",
+   "a": "<p>預設 format 是 VALUE，名稱還不存在，丟出 NameError: name 'GatewayDevice' is not defined；直接讀 poll.__annotations__ 也一樣。兩個類別定義之後再讀，得到 {'device': &lt;class '__main__.GatewayDevice'&gt;, 'return': &lt;class '__main__.Reading'&gt;}。延遲求值只是把時間點往後移，不是不求值（3.14.10 實測）。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "to_sql() 把 t-string 轉成參數化查詢的流程",
+   "file": "diagram-tstring-flow.svg",
+   "caption": "對應範例的 to_sql() 與現場案例：插值一律變成 ? 並把值另外傳給 execute()，含單引號的點位名稱只是資料；對照 f-string 先把值組進字串。to_sql() 只取 value，!r 與格式規格不會生效。"
+  },
+  {
+   "kind": "architecture",
+   "title": "PEP 649：poll() 的註解何時求值、各種讀法得到什麼",
+   "file": "diagram-annotations-arch.svg",
+   "caption": "對應範例的 poll() 與 annotationlib.get_annotations(format=STRING)：3.14 定義函式時不求值註解；之後依 format 得到字串、ForwardRef 或實際物件，VALUE 在名稱未定義時仍會 NameError。"
   }
  ]
 }
