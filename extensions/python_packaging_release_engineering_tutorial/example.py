@@ -11,7 +11,7 @@ TAGS = {"alpha": "a", "a": "a", "beta": "b", "b": "b", "preview": "rc", "pre": "
 
 def normalize(v):
     """只處理常見寫法：前導 v、大寫、分隔符號、alpha／beta 拼法、省略的預發行序號。"""
-    m = LOOSE.match(v.strip().lower())
+    m = LOOSE.fullmatch(v.strip().lower())
     if not m:
         return None
     rel = ".".join(str(int(x)) for x in m["rel"].split("."))
@@ -19,7 +19,10 @@ def normalize(v):
 
 
 def parse(v):
-    m = re.match(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?", v)
+    """教學排序鍵：只比較三段版號和可選的 a/b/rc，其他格式明確拒絕。"""
+    m = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:(a|b|rc)([0-9]+))?", v)
+    if m is None or CANONICAL.fullmatch(v) is None:
+        raise ValueError(f"{v!r} 不在本範例排序範圍；請使用 packaging.version.Version")
     nums = tuple(int(x) for x in m.groups()[:3])
     pre = {"a": 0, "b": 1, "rc": 2, None: 3}[m.group(4)]
     return nums + (pre, int(m.group(5) or 0))
@@ -34,7 +37,7 @@ def wheel_info(name):
 
 if __name__ == "__main__":
     for v in ("2.4.1", "2.5.0rc1", "2.5", "v2.5.0", "2.5.0-beta", "2.5.0.post1", "1!2.0", "release-2.5"):
-        if CANONICAL.match(v):
+        if CANONICAL.fullmatch(v):
             print(f"{v:<12} 標準寫法")
         elif (n := normalize(v)) is not None:
             print(f"{v:<12} 非標準寫法：工具會正規化為 {n}，發行前請直接改寫")

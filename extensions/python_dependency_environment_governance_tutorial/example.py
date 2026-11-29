@@ -12,7 +12,14 @@ Requests==2.34.2 --hash=sha256:cc33
 -e git+https://example.com/internal/bmslib.git#egg=bmslib
 """
 
-LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(?P<spec>[<>=!~].*?)?\s*(?P<hash>--hash=\S+)?\s*$")
+LINE = re.compile(
+    r"(?P<name>[A-Za-z0-9_.-]+)"
+    r"(?:\[\s*[A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*\s*\])?\s*"
+    r"(?P<spec>[<>=!~][^;]*?)?\s*(?P<hash>--hash=\S+)?"
+)
+# 離線範例只辨識少數常用形式，不假裝實作 pip 或檢查檔案內容。
+EXACT = re.compile(r"==\s*[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?"
+                   r"(?:\.post[0-9]+)?(?:\.dev[0-9]+)?")
 
 
 def normalize(name):
@@ -28,15 +35,15 @@ def audit(text):
         if line.startswith("-e ") or "git+" in line:
             findings.append((n, line[:40], "可編輯／VCS 相依：無法重現，改用已發布的版本"))
             continue
-        m = LINE.match(line)
+        m = LINE.fullmatch(line) if not any(c in line for c in ";@#") else None
         if m is None:
-            findings.append((n, line[:40], "無法解析，請改用 packaging.requirements 檢查"))
+            findings.append((n, line[:40], "無法解析或超出範例範圍：請用安裝工具核對"))
             continue
         name = normalize(m["name"])
         if name in seen:
             findings.append((n, m["name"], f"與第 {seen[name]} 行重複（名稱正規化後相同）"))
         seen[name] = n
-        if not m["spec"] or not m["spec"].startswith("=="):
+        if not m["spec"] or EXACT.fullmatch(m["spec"].strip()) is None:
             findings.append((n, m["name"], "未固定版本（應使用 == 或鎖定檔）"))
         if not m["hash"]:
             findings.append((n, m["name"], "未附雜湊，無法確認下載內容"))

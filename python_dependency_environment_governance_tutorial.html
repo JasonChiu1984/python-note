@@ -542,7 +542,7 @@ result[key] = version</code></pre>
   </g>
 </svg><figcaption><strong>架構圖｜從依賴宣告到可回退的交付成品</strong>：對應正文的架構圖與「正常、失敗到回退」流程：宣告、鎖定檔、wheelhouse 與驗收證據是不同的文件。本頁的 audit() 只檢查最前端的手寫需求檔；驗收不符時回到已核准的舊組合，不在現場重新解析。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-dau-title dg-dau-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-dau-title">audit() 對每一行需求的檢查順序</title>
-  <desc id="dg-dau-desc">對應延伸範例的 audit()。逐行讀取需求檔並略過空行與以井號開頭的註解。若以 -e 開頭或含 git+，記錄為無法重現的 VCS 相依並跳到下一行。接著以正規表示式解析套件名稱，可帶 extras，例如 pandas[excel]；解析不出名稱時，例如直接寫網址，記錄為無法解析並建議改用 packaging.requirements，跳到下一行。解析成功後依 PEP 503 正規化名稱：轉小寫，並把連續的連字號、底線、點號換成單一連字號。然後依序做三項互不排斥的檢查：名稱是否與前面某行重複、版本是否以兩個等號開頭、是否附 --hash；每項不符都會記錄一筆並繼續下一項，所以同一行可能同時被報告三個問題。</desc>
+  <desc id="dg-dau-desc">對應延伸範例的 audit()。逐行讀取需求檔並略過空行與以井號開頭的註解。若以 -e 開頭或含 git+，記錄為無法重現的 VCS 相依並跳到下一行。接著以正規表示式比對範例支援的單行格式，可帶 extras，例如 pandas[excel]；含分號、@、井號或其他無法辨識的語法時，記錄為無法解析或超出範例範圍並跳到下一行。解析成功後依 PEP 503 正規化名稱：轉小寫，並把連續的連字號、底線、點號換成單一連字號。然後依序做三項互不排斥的檢查：名稱是否與前面某行重複、版本是否為單一的 == 明確版本、是否附 --hash；每項不符都會記錄一筆並繼續下一項，所以同一行可能同時被報告三個問題。</desc>
   <defs>
     <marker id="dg-dau-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -581,21 +581,21 @@ result[key] = version</code></pre>
   <g fill="currentColor" text-anchor="middle">
     <text x="300" y="37" font-weight="700">下一行（略過空行與 # 註解）</text>
     <text x="300" y="105" font-weight="700">以 -e 開頭或含 git+？</text>
-    <text x="300" y="185" font-weight="700">解析得出套件名稱？</text>
+    <text x="300" y="185" font-weight="700">符合範例支援的單行格式？</text>
     <text x="300" y="250" font-weight="700">normalize()：PEP 503</text>
     <text x="300" y="267" font-size="12">小寫；連續的 - _ . 換成 -</text>
     <text x="300" y="327" font-weight="700">名稱與前面某行重複？</text>
-    <text x="300" y="407" font-weight="700">版本以 == 開頭？</text>
+    <text x="300" y="407" font-weight="700">單一 == 明確版本？</text>
     <text x="300" y="487" font-weight="700">有 --hash？</text>
     <text x="300" y="548" font-weight="700">這一行檢查完畢</text>
     <text x="720" y="97" font-weight="700">VCS 相依：無法重現</text>
     <text x="720" y="114" font-size="12">記錄後跳到下一行</text>
-    <text x="720" y="177" font-weight="700">無法解析（例如直接寫網址）</text>
-    <text x="720" y="194" font-size="12">改用 packaging.requirements；跳到下一行</text>
+    <text x="720" y="177" font-weight="700">無法解析或超出範例範圍</text>
+    <text x="720" y="194" font-size="12">含 ; @ # 或網址；跳到下一行</text>
     <text x="720" y="319" font-weight="700">重複宣告</text>
     <text x="720" y="336" font-size="12">附上首次出現的行號，繼續檢查</text>
     <text x="720" y="399" font-weight="700">未固定版本</text>
-    <text x="720" y="416" font-size="12">&gt;=、~= 或沒寫版本，繼續檢查</text>
+    <text x="720" y="416" font-size="12">&gt;=、==2.*、=== 或沒寫版本</text>
     <text x="720" y="479" font-weight="700">未附雜湊</text>
     <text x="720" y="496" font-size="12">無法確認下載內容</text>
   </g>
@@ -611,7 +611,7 @@ result[key] = version</code></pre>
   <g fill="currentColor" font-size="12" text-anchor="middle">
     <text x="450" y="580">後三項檢查互不排斥：同一行可能同時被報告「重複」「未固定」「缺雜湊」。</text>
   </g>
-</svg><figcaption><strong>流程圖｜audit() 對每一行需求的檢查順序</strong>：對應延伸範例的 audit()：VCS 相依與無法解析的行記錄後直接跳到下一行；名稱正規化後的三項檢查互不排斥，同一行可能同時被報告重複、未固定與缺雜湊。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：requirements 稽核</h3><p>套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 名稱後可帶 extras（例如 pandas[excel]）；解析不出名稱的行（例如直接寫網址）會回報「無法解析」，不會讓工具中途當掉。</p><p><a class="button" download href="extensions/python_dependency_environment_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 requirements 檔，找出未固定版本、未附雜湊與重複宣告的相依套件（標準函式庫）。&quot;&quot;&quot;
+</svg><figcaption><strong>流程圖｜audit() 對每一行需求的檢查順序</strong>：對應延伸範例的 audit()：VCS 相依與超出範例支援格式的行記錄後直接跳到下一行；名稱正規化後的三項檢查互不排斥，同一行可能同時被報告重複、未固定與缺雜湊。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：requirements 稽核</h3><p>套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。</p><p><a class="button" download href="extensions/python_dependency_environment_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 requirements 檔，找出未固定版本、未附雜湊與重複宣告的相依套件（標準函式庫）。&quot;&quot;&quot;
 import re
 
 REQS = &quot;&quot;&quot;\
@@ -625,7 +625,14 @@ Requests==2.34.2 --hash=sha256:cc33
 -e git+https://example.com/internal/bmslib.git#egg=bmslib
 &quot;&quot;&quot;
 
-LINE = re.compile(r&quot;^(?P&lt;name&gt;[A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(?P&lt;spec&gt;[&lt;&gt;=!~].*?)?\s*(?P&lt;hash&gt;--hash=\S+)?\s*$&quot;)
+LINE = re.compile(
+    r&quot;(?P&lt;name&gt;[A-Za-z0-9_.-]+)&quot;
+    r&quot;(?:\[\s*[A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*\s*\])?\s*&quot;
+    r&quot;(?P&lt;spec&gt;[&lt;&gt;=!~][^;]*?)?\s*(?P&lt;hash&gt;--hash=\S+)?&quot;
+)
+# 離線範例只辨識少數常用形式，不假裝實作 pip 或檢查檔案內容。
+EXACT = re.compile(r&quot;==\s*[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?&quot;
+                   r&quot;(?:\.post[0-9]+)?(?:\.dev[0-9]+)?&quot;)
 
 
 def normalize(name):
@@ -641,15 +648,15 @@ def audit(text):
         if line.startswith(&quot;-e &quot;) or &quot;git+&quot; in line:
             findings.append((n, line[:40], &quot;可編輯／VCS 相依：無法重現，改用已發布的版本&quot;))
             continue
-        m = LINE.match(line)
+        m = LINE.fullmatch(line) if not any(c in line for c in &quot;;@#&quot;) else None
         if m is None:
-            findings.append((n, line[:40], &quot;無法解析，請改用 packaging.requirements 檢查&quot;))
+            findings.append((n, line[:40], &quot;無法解析或超出範例範圍：請用安裝工具核對&quot;))
             continue
         name = normalize(m[&quot;name&quot;])
         if name in seen:
             findings.append((n, m[&quot;name&quot;], f&quot;與第 {seen[name]} 行重複（名稱正規化後相同）&quot;))
         seen[name] = n
-        if not m[&quot;spec&quot;] or not m[&quot;spec&quot;].startswith(&quot;==&quot;):
+        if not m[&quot;spec&quot;] or EXACT.fullmatch(m[&quot;spec&quot;].strip()) is None:
             findings.append((n, m[&quot;name&quot;], &quot;未固定版本（應使用 == 或鎖定檔）&quot;))
         if not m[&quot;hash&quot;]:
             findings.append((n, m[&quot;name&quot;], &quot;未附雜湊，無法確認下載內容&quot;))
@@ -665,7 +672,7 @@ if __name__ == &quot;__main__&quot;:
 第 3 行 pandas: 未附雜湊，無法確認下載內容
 第 4 行 fastapi: 未附雜湊，無法確認下載內容
 第 7 行 Requests: 與第 2 行重複（名稱正規化後相同）
-第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>把 numpy===2.5.5 --hash=sha256:ee55（三個等號）加進 REQS，audit() 會報告什麼？三個等號和兩個等號差在哪裡？</p><details><summary>看解答</summary><p>不會有任何發現：規格字串以 "==" 開頭，範例把它當成已固定版本。packaging 26.4 把它解析成運算子 <code>===</code>，也就是 PEP 440 的「任意相等」：直接比較字串，不做版本正規化。實測 <code>SpecifierSet("===2.5.5")</code> 不接受 2.5.5.0，<code>SpecifierSet("==2.5.5")</code> 則接受（已實際執行驗證）。</p><p>PEP 440 不建議使用 ===，它是為無法套用標準版本規則的舊套件保留的。稽核工具可以把它另外列為警告；更一般的做法是改用 <code>packaging.requirements.Requirement</code> 解析，再逐一檢查 <code>specifier</code> 的運算子，而不是用字串開頭判斷。</p></details></li></ol></section><!-- extension:end -->
+第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>PyPA 的依賴規格另含 extras、環境標記與直接參照；pip 需求檔還能使用安裝選項，兩者不是同一層語法。 <a href="https://packaging.python.org/en/latest/specifications/dependency-specifiers/">來源：PyPA 依賴規格</a> <a href="https://pip.pypa.io/en/stable/reference/requirements-file-format/">來源：pip 需求檔格式</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？</p><details><summary>看解答</summary><p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
