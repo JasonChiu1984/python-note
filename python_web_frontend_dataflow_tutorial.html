@@ -577,7 +577,115 @@ def merge(current, incoming, *, snapshot=False):
 <p><a href="python_webpack_engineering_tutorial.html">進入 webpack 深度研究與完整實作</a> · <a href="assets/webpack_python_lab_source.zip" download>下載冷卻水回路面板範例</a></p>
 <p>涵蓋模組圖、ChunkGraph、loader／plugin、子路徑、同源 API、切包實測和舊資產保留。正式部署不用常駐 Node.js；GitHub Pages 上的教材不會執行本機 Python API。</p></div>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明前端與後端的資料流。本節示範即時趨勢最常用的單向推送格式 Server-Sent Events：事件 ID 讓瀏覽器斷線重連後從中斷處繼續，變化量節流則減少前端不必要的重繪。</p><h3>可實跑範例：SSE 格式、斷線續傳與節流</h3><p>sse() 產生符合 SSE 規格的文字（id、event、data 各一行，空行結束）；stream() 依 Last-Event-ID 略過已送出的事件，並略過變化小於 0.25 的讀值；最後的 retry 告訴瀏覽器重連間隔。</p><p><a class="button" download href="extensions/python_web_frontend_dataflow_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;前端資料流的後端支援：Server-Sent Events（SSE）格式、事件 ID 續傳與節流（標準函式庫）。
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明前端與後端的資料流。本節示範即時趨勢最常用的單向推送格式 Server-Sent Events：事件 ID 讓瀏覽器斷線重連後從中斷處繼續，變化量節流則減少前端不必要的重繪。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-wfs-title dg-wfs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wfs-title">SSE 首次連線、斷線與帶 Last-Event-ID 重連</title>
+  <desc id="dg-wfs-desc">對應延伸範例的兩次執行。瀏覽器的 EventSource 經反向代理向 Python 的 stream() 發出 GET 請求，Accept 為 text/event-stream，代理不可緩衝回應。首次連線沒有 Last-Event-ID，伺服器送出 id 1 的 22.1；id 2、3 與上次送出值相差不到 0.25 被略過，接著送出 id 4 的 22.4 與 id 7 的 22.7，id 5、6、8 也被略過，最後送出 retry: 5000。連線中斷後，瀏覽器在 5 秒後重連並帶上 Last-Event-ID 標頭，範例用 5 模擬上一段連線最後收到 id 5 的情況。伺服器略過 id 5 以前的事件，重連後第一筆一定送出，因此送出 id 6 的 22.6，接著 retry: 5000。id 7 與 8 和 22.6 的差都小於 0.25 被略過，畫面停在 22.6，但實際最新值是 22.8。</desc>
+  <defs>
+    <marker id="dg-wfs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="30" y="14" width="200" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="350" y="14" width="200" height="44" rx="6"/>
+    <rect class="dg-box dg-blue" x="670" y="14" width="200" height="44" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" fill="none">
+    <line x1="130" y1="58" x2="130" y2="396"/>
+    <line x1="450" y1="58" x2="450" y2="396"/>
+    <line x1="770" y1="58" x2="770" y2="396"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wfs-arrow)">
+    <line x1="132" y1="96" x2="766" y2="96"/>
+    <line x1="768" y1="130" x2="134" y2="130"/>
+    <line x1="768" y1="164" x2="134" y2="164"/>
+    <line x1="768" y1="198" x2="134" y2="198"/>
+    <line x1="768" y1="232" x2="134" y2="232"/>
+    <line x1="132" y1="310" x2="766" y2="310"/>
+    <line x1="768" y1="344" x2="134" y2="344"/>
+    <line x1="768" y1="378" x2="134" y2="378"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <line class="dg-line-red" x1="20" y1="262" x2="880" y2="262" stroke="#d64545" stroke-dasharray="8 5"/>
+    <rect class="dg-orange" x="30" y="408" width="840" height="50" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="130" y="41" font-weight="700">瀏覽器 EventSource</text>
+    <text x="450" y="34" font-weight="700">反向代理</text>
+    <text x="450" y="51" font-size="12">回應不可緩衝</text>
+    <text x="770" y="41" font-weight="700">Python stream()</text>
+    <text x="450" y="429" font-weight="700">id 7、8 與上次送出的 22.6 相差都小於 0.25，被節流略過</text>
+    <text x="450" y="448" font-size="12">畫面停在 22.6，實際最新值是 22.8：節流要搭配最長間隔心跳或結尾補送</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="145" y="90">GET /stream　Accept: text/event-stream</text>
+    <text x="465" y="90">首次連線：沒有 Last-Event-ID</text>
+    <text x="145" y="124">id: 1　data 22.1</text>
+    <text x="145" y="158">id: 4　data 22.4</text>
+    <text x="465" y="158">id 2、3 與 22.1 相差 &lt; 0.25，略過</text>
+    <text x="145" y="192">id: 7　data 22.7</text>
+    <text x="465" y="192">id 5、6 略過；8 與 22.7 也太接近</text>
+    <text x="145" y="226">retry: 5000</text>
+    <text x="145" y="256">連線中斷，5 秒後重連</text>
+    <text x="465" y="256">範例假設上一段最後收到 id 5</text>
+    <text x="145" y="304">GET /stream</text>
+    <text x="465" y="304">Last-Event-ID: 5</text>
+    <text x="145" y="338">id: 6　data 22.6</text>
+    <text x="465" y="338">略過 ≤ 5；重連後第一筆必送</text>
+    <text x="145" y="372">retry: 5000</text>
+  </g>
+</svg><figcaption><strong>序列圖｜SSE 首次連線、斷線與帶 Last-Event-ID 重連</strong>：對應範例的兩次執行：首次連線只送 id 1、4、7；重連時瀏覽器會帶上最後收到的事件 id，範例直接指定 5 來模擬。反向代理要關閉回應緩衝，否則事件會被累積後才送出。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-labelledby="dg-wff-title dg-wff-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wff-title">stream() 對每筆事件的送出判斷</title>
+  <desc id="dg-wff-desc">對應延伸範例的 stream()。依序取出下一筆事件的 id 與資料；沒有下一筆時送出 retry: 5000 並結束。先看 id 是否小於或等於瀏覽器帶來的 Last-Event-ID，是就略過，因為已經送過。再看數值與上一次送出的值相差是否小於 0.25，是就略過以減少前端重繪；重連後 last_sent 從空開始，所以第一筆一定送出。兩項都不成立時，以 sse() 送出 id、event 與 data 三行加一個空行，並把 last_sent 更新為這筆的值，然後取下一筆。被略過的事件之後不會補送，所以最後一段變化太小時畫面會停在舊值；正式做法要加最長間隔心跳，或在結尾補送最後一筆。</desc>
+  <defs>
+    <marker id="dg-wff-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="300" y="12" width="300" height="40" rx="20" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="450,80 610,110 450,140 290,110"/>
+    <polygon class="dg-box" points="450,170 610,200 450,230 290,200"/>
+    <rect class="dg-box dg-blue" x="300" y="262" width="300" height="56" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="680" y="88" width="200" height="44" rx="6"/>
+    <rect class="dg-box" x="680" y="178" width="200" height="44" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="680" y="12" width="200" height="40" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="20" y="346" width="860" height="56" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wff-arrow)">
+    <line x1="600" y1="32" x2="678" y2="32"/>
+    <line x1="450" y1="52" x2="450" y2="78"/>
+    <line x1="610" y1="110" x2="678" y2="110"/>
+    <line x1="450" y1="140" x2="450" y2="168"/>
+    <line x1="610" y1="200" x2="678" y2="200"/>
+    <line x1="450" y1="230" x2="450" y2="260"/>
+    <polyline points="300,290 240,290 240,32 298,32"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="37" font-weight="700">取下一筆事件 (eid, data)</text>
+    <text x="780" y="37" font-weight="700">送出 retry: 5000，結束</text>
+    <text x="450" y="115" font-weight="700">eid ≤ Last-Event-ID？</text>
+    <text x="450" y="205" font-weight="700">與 last_sent 相差 &lt; 0.25？</text>
+    <text x="450" y="285" font-weight="700">送出 sse(eid, data)</text>
+    <text x="450" y="305" font-size="12">id／event／data 三行＋空行；last_sent = value</text>
+    <text x="780" y="107" font-weight="700">略過：已送過</text>
+    <text x="780" y="124" font-size="12">取下一筆</text>
+    <text x="780" y="197" font-weight="700">略過：變化太小</text>
+    <text x="780" y="214" font-size="12">取下一筆（之後不補送）</text>
+    <text x="450" y="368" font-weight="700">缺口：被略過的最後一筆不會再送</text>
+    <text x="450" y="388" font-size="12">重連 Last-Event-ID: 5 時只送 id 6（22.6），id 7、8 被略過；要加最長間隔心跳，或在結尾補送最後一筆</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="610" y="24">沒有下一筆</text>
+    <text x="630" y="102">是</text>
+    <text x="458" y="158">否</text>
+    <text x="630" y="192">是</text>
+    <text x="458" y="250">否（重連後第一筆必送）</text>
+    <text x="232" y="170" text-anchor="end">下一筆</text>
+  </g>
+</svg><figcaption><strong>流程圖｜stream() 對每筆事件的送出判斷</strong>：對應範例的 stream()：先依 Last-Event-ID 略過已送過的事件，再依變化量節流。節流以「上一次送出的值」為基準，被略過的事件之後不會補送。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：SSE 格式、斷線續傳與節流</h3><p>sse() 產生符合 SSE 規格的文字（id、event、data 各一行，空行結束）；stream() 依 Last-Event-ID 略過已送出的事件，並略過變化小於 0.25 的讀值；最後的 retry 告訴瀏覽器重連間隔。</p><p><a class="button" download href="extensions/python_web_frontend_dataflow_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;前端資料流的後端支援：Server-Sent Events（SSE）格式、事件 ID 續傳與節流（標準函式庫）。
 
 瀏覽器以 EventSource 連線，斷線重連時會帶 Last-Event-ID，伺服器從下一筆開始補送。
 &quot;&quot;&quot;
@@ -628,7 +736,7 @@ id: 6
 event: reading
 data: {&quot;point&quot;: &quot;AHU1_SAT&quot;, &quot;value&quot;: 22.6}
 
-retry: 5000</code></pre><h3>工程現場案例：即時趨勢圖每次網路閃斷都缺一段</h3><p>某 BAS 網頁以輪詢 API 每秒更新趨勢，行動網路閃斷時那幾秒的資料就消失了，而且大量畫面同時輪詢讓伺服器負載偏高。改成 SSE 後，伺服器有新資料才推送；瀏覽器內建的 EventSource 會自動重連並帶上 Last-Event-ID，伺服器從下一筆開始補送。</p><p>節流也很重要：溫度每秒變化 0.01 °C 時，前端每秒重繪對使用者沒有意義。範例只在變化超過門檻時送出，8 筆資料只送 3 筆；門檻要依點位精度與使用情境設定。</p><ol><li>事件 ID 使用單調遞增的序號，伺服器保留最近一段時間的事件以供補送。</li><li>依點位設定節流門檻，並保證至少每隔一段時間送一次（心跳），讓前端知道連線仍有效。</li><li>反向代理要關閉回應緩衝，否則事件會被累積後才送出。</li><li>需要雙向即時通訊時再考慮 WebSocket，單向推送用 SSE 較簡單。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>SSE 由 WHATWG HTML Living Standard 的 Server-sent events 章節定義，主流瀏覽器皆支援 EventSource。HTTP/2 以上不再受瀏覽器對同一網域 6 條連線的限制，多分頁同時使用 SSE 的問題較少。 <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">來源：WHATWG：Server-sent events</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼第 2、3 筆沒有送出？</p><details><summary>看解答</summary><p>第 1 筆 22.1 送出後，第 2 筆 22.2、第 3 筆 22.3 與 22.1 的差距都小於 0.25；第 4 筆 22.4 差距 0.3，才送出。節流以「上一次送出的值」為基準，而不是上一筆讀值。</p></details></li><li><p>重連時帶 Last-Event-ID: 5，為什麼第一筆送的是 6 而不是被節流的第 4 筆之後的某筆？</p><details><summary>看解答</summary><p>重連後 last_sent 從空開始，第一筆一定送出，讓前端立即取得最新狀態。這是合理的設計：重連時使用者最需要的是目前值。</p></details></li><li><p>若伺服器只保留最近 100 筆事件，用戶端帶的 Last-Event-ID 已經超出保留範圍，應該怎麼做？</p><details><summary>看解答</summary><p>無法完整補送時，應送出一個特殊事件（例如 event: reset）通知前端重新載入完整資料，而不是假裝沒有遺漏。</p></details></li><li><p>data 欄位若包含換行字元會怎樣？</p><details><summary>看解答</summary><p>SSE 以換行分隔欄位，資料中的換行會被當成新的一行。多行資料要拆成多個 data: 行，或像範例一樣用 JSON 編碼（json.dumps 會把換行轉成 \n）。</p></details></li></ol></section><!-- extension:end -->
+retry: 5000</code></pre><h3>工程現場案例：即時趨勢圖每次網路閃斷都缺一段</h3><p>某 BAS 網頁以輪詢 API 每秒更新趨勢，行動網路閃斷時那幾秒的資料就消失了，而且大量畫面同時輪詢讓伺服器負載偏高。改成 SSE 後，伺服器有新資料才推送；瀏覽器內建的 EventSource 會自動重連並帶上 Last-Event-ID，伺服器從下一筆開始補送。</p><p>節流也很重要：溫度每秒變化 0.01 °C 時，前端每秒重繪對使用者沒有意義。範例只在變化超過門檻時送出，8 筆資料只送 3 筆；門檻要依點位精度與使用情境設定。</p><ol><li>事件 ID 使用單調遞增的序號，伺服器保留最近一段時間的事件以供補送。</li><li>依點位設定節流門檻，並保證至少每隔一段時間送一次（心跳），讓前端知道連線仍有效。</li><li>反向代理要關閉回應緩衝，否則事件會被累積後才送出。</li><li>需要雙向即時通訊時再考慮 WebSocket，單向推送用 SSE 較簡單。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>SSE 由 WHATWG HTML Living Standard 的 Server-sent events 章節定義，主流瀏覽器皆支援 EventSource。HTTP/2 以上不再受瀏覽器對同一網域 6 條連線的限制，多分頁同時使用 SSE 的問題較少。 <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">來源：WHATWG：Server-sent events</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼第 2、3 筆沒有送出？</p><details><summary>看解答</summary><p>第 1 筆 22.1 送出後，第 2 筆 22.2、第 3 筆 22.3 與 22.1 的差距都小於 0.25；第 4 筆 22.4 差距 0.3，才送出。節流以「上一次送出的值」為基準，而不是上一筆讀值。</p></details></li><li><p>重連時帶 Last-Event-ID: 5，為什麼第一筆送的是 6 而不是被節流的第 4 筆之後的某筆？</p><details><summary>看解答</summary><p>重連後 last_sent 從空開始，第一筆一定送出，讓前端立即取得最新狀態。這是合理的設計：重連時使用者最需要的是目前值。</p></details></li><li><p>若伺服器只保留最近 100 筆事件，用戶端帶的 Last-Event-ID 已經超出保留範圍，應該怎麼做？</p><details><summary>看解答</summary><p>無法完整補送時，應送出一個特殊事件（例如 event: reset）通知前端重新載入完整資料，而不是假裝沒有遺漏。</p></details></li><li><p>data 欄位若包含換行字元會怎樣？</p><details><summary>看解答</summary><p>SSE 以換行分隔欄位，資料中的換行會被當成新的一行。多行資料要拆成多個 data: 行，或像範例一樣用 JSON 編碼（json.dumps 會把換行轉成 \n）。</p></details></li><li><p>重連（Last-Event-ID: 5）後畫面停在 22.6，但最後一筆其實是 22.8。只改 stream()，怎麼保證最後一筆一定送達？改完後兩次連線各送出哪些 id？</p><details><summary>看解答</summary><p>在迴圈中記住最近一次被節流略過的事件（例如 <code>pending = (eid, data)</code>），每次真正送出時清空；迴圈結束後若 pending 仍有值，先送出它再送 retry。改完後首次連線送出 id 1、4、7、8（22.1、22.4、22.7、22.8），重連送出 id 6、8（22.6、22.8），已實際執行驗證。</p><p>這是「結尾補送」。實際的串流不會有結尾，所以正式做法是設定最長間隔：距離上次送出超過例如 30 秒，即使變化很小也送一次最新值，同時兼作心跳，讓前端知道連線仍有效。</p></details></li></ol></section><!-- extension:end -->
 </main>
 <script>
 "use strict";

@@ -12,7 +12,7 @@ Requests==2.34.2 --hash=sha256:cc33
 -e git+https://example.com/internal/bmslib.git#egg=bmslib
 """
 
-LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)\s*(?P<spec>[<>=!~].*?)?\s*(?P<hash>--hash=\S+)?\s*$")
+LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(?P<spec>[<>=!~].*?)?\s*(?P<hash>--hash=\S+)?\s*$")
 
 
 def normalize(name):
@@ -29,6 +29,9 @@ def audit(text):
             findings.append((n, line[:40], "可編輯／VCS 相依：無法重現，改用已發布的版本"))
             continue
         m = LINE.match(line)
+        if m is None:
+            findings.append((n, line[:40], "無法解析，請改用 packaging.requirements 檢查"))
+            continue
         name = normalize(m["name"])
         if name in seen:
             findings.append((n, m["name"], f"與第 {seen[name]} 行重複（名稱正規化後相同）"))

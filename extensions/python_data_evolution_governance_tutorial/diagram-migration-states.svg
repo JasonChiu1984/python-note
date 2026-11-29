@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 450" role="img" aria-labelledby="dg-dem-title dg-dem-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dem-title">SQLite 升版實驗的 schema 狀態</title>
+  <desc id="dg-dem-desc">對應正文的 sqlite_data_evolution_lab.py，以 PRAGMA user_version 表示 schema 狀態。V1 的 readings 表只有整數攝氏欄位 c。expand() 在同一交易內檢查欄位，不符就拋出 RuntimeError 停止、不做任何 DDL；符合時新增可為 NULL 的 deci_c 欄位與 migration_state 進度表，last_id 從 0 開始，版本標為 2。V2 期間 backfill_batch() 以 BEGIN IMMEDIATE 取出 id 大於 last_id 的下一批，只填 deci_c 為 NULL 的列，並在同一交易更新 last_id 後提交；回傳大於 0 就繼續下一批，批次中途失敗則整批 ROLLBACK，last_id 不動。回傳 0 後由 validate() 獨立掃描全表，NULL 與差異都必須為 0；不通過時找出漏寫或倒灌的來源，不可直接改 last_id。通過後 contract() 在同一交易內建新表、核對列數、換表並刪除進度表，版本標為 3。rollback_reader() 在 V1、V2 可讀回 c，V3 之後只能走備份還原演練。</desc>
+  <defs>
+    <marker id="dg-dem-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="56" width="190" height="84" rx="8" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="56" width="230" height="84" rx="8"/>
+    <rect class="dg-box" x="630" y="56" width="240" height="84" rx="8"/>
+    <rect class="dg-box" x="630" y="270" width="240" height="84" rx="8"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="280" y="270" width="230" height="84" rx="8" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="20" y="270" width="190" height="84" rx="8" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dem-arrow)">
+    <line x1="210" y1="98" x2="278" y2="98"/>
+    <line x1="115" y1="140" x2="115" y2="268"/>
+    <line x1="510" y1="98" x2="628" y2="98"/>
+    <polyline points="700,56 700,30 800,30 800,54"/>
+    <line x1="820" y1="140" x2="820" y2="268"/>
+    <line x1="630" y1="312" x2="512" y2="312"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-dem-arrow)">
+    <polyline class="dg-line-red" points="680,140 680,190 395,190 395,142" stroke="#d64545" stroke-dasharray="6 4"/>
+    <polyline class="dg-line-red" points="870,312 888,312 888,120 872,120" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="115" y="84" font-weight="700">V1　user_version = 1</text>
+    <text x="115" y="106" font-size="12">readings(id, c)</text>
+    <text x="115" y="126" font-size="12">c 是整數攝氏</text>
+    <text x="395" y="84" font-weight="700">V2 擴展　user_version = 2</text>
+    <text x="395" y="106" font-size="12">新增 deci_c（可為 NULL）</text>
+    <text x="395" y="126" font-size="12">migration_state.last_id = 0</text>
+    <text x="750" y="84" font-weight="700">backfill_batch()</text>
+    <text x="750" y="106" font-size="12">BEGIN IMMEDIATE，取 id &gt; last_id</text>
+    <text x="750" y="126" font-size="12">只填 NULL → 更新 last_id → COMMIT</text>
+    <text x="750" y="298" font-weight="700">validate() 全表掃描</text>
+    <text x="750" y="320" font-size="12">nulls = 0 且 mismatch = 0？</text>
+    <text x="750" y="340" font-size="12">不能把「沒有下一批」當證據</text>
+    <text x="395" y="298" font-weight="700">V3 收斂　user_version = 3</text>
+    <text x="395" y="320" font-size="12">readings(id, deci_c)</text>
+    <text x="395" y="340" font-size="12">migration_state 已刪除</text>
+    <text x="115" y="298" font-weight="700">停止</text>
+    <text x="115" y="320" font-size="12">版本或欄位不符預期</text>
+    <text x="115" y="340" font-size="12">RuntimeError，不做 DDL</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="244" y="90" text-anchor="middle">expand()</text>
+    <text x="125" y="210">不符</text>
+    <text x="569" y="90" text-anchor="middle">開始回填</text>
+    <text x="750" y="24" text-anchor="middle">回傳 &gt; 0：下一批</text>
+    <text x="538" y="208" text-anchor="middle">批次中途失敗：整批 ROLLBACK，last_id 不動</text>
+    <text x="830" y="210">回傳 0</text>
+    <text x="571" y="304" text-anchor="middle">通過</text>
+    <text x="571" y="332" text-anchor="middle">contract()</text>
+    <text x="750" y="380" text-anchor="middle">不通過：找出漏寫或倒灌來源，</text>
+    <text x="750" y="398" text-anchor="middle">補齊後重跑，不可直接改 last_id</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="450" y="426">rollback_reader() 在 V1、V2 都能讀回 c；收斂到 V3 後會拋錯，只能走備份還原演練。</text>
+    <text x="450" y="444">contract() 在同一交易內建新表、核對列數、換表並刪除進度表。</text>
+  </g>
+</svg>
