@@ -17,7 +17,7 @@ def run(root, *args, env=None):
 def test_extension_sections_are_current():
     proc = run(ROOT, "--check")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "checked 93 examples; 186 runs" in proc.stdout
+    assert "checked 94 examples; 188 runs" in proc.stdout
 
 
 def fixture(tmp_path):

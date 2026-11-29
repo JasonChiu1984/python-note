@@ -291,6 +291,222 @@ python3 release_rehearsal.py --activate A</code></pre>
 <ul><li><a href="https://webpack.js.org/concepts/">webpack 核心概念</a>、<a href="https://webpack.js.org/api/compilation-object/">Compilation API／兩張圖</a></li><li><a href="https://webpack.js.org/concepts/loaders/">Loader 順序</a>、<a href="https://webpack.js.org/guides/asset-modules/">Asset Modules</a>、<a href="https://webpack.js.org/guides/tree-shaking/">Tree Shaking</a></li><li><a href="https://webpack.js.org/guides/code-splitting/">Code Splitting／ChunkLoadError</a>、<a href="https://webpack.js.org/guides/caching/">Caching</a>、<a href="https://webpack.js.org/configuration/output/">Output／publicPath</a></li><li><a href="https://webpack.js.org/configuration/stats/">Stats</a>、<a href="https://webpack.js.org/configuration/dev-server/">開發代理與 DevServer</a>、<a href="https://vite.dev/guide/why.html">Vite 官方選型背景</a></li><li><a href="https://www.rfc-editor.org/rfc/rfc9111">HTTP Caching（RFC 9111）</a>、<a href="https://www.rfc-editor.org/rfc/rfc8246">immutable Cache-Control（RFC 8246）</a></li></ul>
 <p><strong>進階：</strong>把這個面板擴成兩個入口，共用校驗模組；從 stats 找出何時分出 shared chunk，再測「舊入口與新資產共存」的部署情境。若部署到 CDN 子路徑，分開測 HTML base、資產前綴與 API origin，不直接把原始 <code>/field/</code> 複製到正式環境。</p>
 </section>
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>正文用 Node.js 實際建置並量測。本節把第 07、09 節的發布規則改寫成只用 Python 標準函式庫的小模型：用內容雜湊推出 A／B 兩版檔名、比對哪些檔會變，再模擬舊分頁在兩種部署方式下抓趨勢 chunk 的結果。不需要安裝 Node.js，也可以先把發布順序想清楚。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 590" role="img" aria-labelledby="dg-wrs-title dg-wrs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wrs-title">發布 B 版時，舊分頁與新分頁各自抓到哪一版資產</title>
+  <desc id="dg-wrs-desc">五條生命線：發布腳本、舊分頁、新分頁、靜態服務 /field/、Python API。舊分頁先載入 A 版 HTML 與 runtime A。發布腳本先把 B 版資產寫入，不覆寫同名雜湊檔，再把 index.html 切到 B。新分頁之後載入 B 版 HTML 與 runtime B。舊分頁第一次點趨勢時，runtime A 的對照表仍指向 A 的趨勢 chunk：若保留 A 資產則回 200，若部署時清空只放 B 則回 404。讀點走 /api/reading，與 chunk 無關，兩種情況都回 200 並帶 no-store。結論是切換 HTML 不會更新已載入頁面的 JavaScript，所以要保留前一版資產。</desc>
+  <defs>
+    <marker id="dg-wrs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-orange" x="10" y="12" width="120" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="160" y="12" width="120" height="44" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="310" y="12" width="120" height="44" rx="6" stroke="currentColor"/>
+    <rect class="dg-box dg-blue" x="460" y="12" width="140" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-green" x="630" y="12" width="120" height="44" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="70" y1="56" x2="70" y2="520"/>
+    <line x1="220" y1="56" x2="220" y2="520"/>
+    <line x1="370" y1="56" x2="370" y2="520"/>
+    <line x1="530" y1="56" x2="530" y2="520"/>
+    <line x1="690" y1="56" x2="690" y2="520"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wrs-arrow)">
+    <line x1="220" y1="100" x2="528" y2="100"/>
+    <line x1="70" y1="170" x2="528" y2="170"/>
+    <line x1="70" y1="215" x2="528" y2="215"/>
+    <line x1="370" y1="270" x2="528" y2="270"/>
+    <line x1="220" y1="340" x2="528" y2="340"/>
+    <line x1="220" y1="440" x2="688" y2="440"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-wrs-arrow)">
+    <line x1="530" y1="128" x2="222" y2="128"/>
+    <line x1="530" y1="298" x2="372" y2="298"/>
+    <line x1="690" y1="468" x2="222" y2="468"/>
+  </g>
+  <g stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-wrs-arrow)">
+    <line class="dg-line-green" x1="530" y1="370" x2="222" y2="370" stroke="#2f9e5b"/>
+    <line class="dg-line-red" x1="530" y1="400" x2="222" y2="400" stroke="#d64545"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="70" y="39" font-weight="700">發布腳本</text>
+    <text x="220" y="39" font-weight="700">舊分頁（A）</text>
+    <text x="370" y="39" font-weight="700">新分頁</text>
+    <text x="530" y="39" font-weight="700">靜態服務 /field/</text>
+    <text x="690" y="39" font-weight="700">Python API</text>
+    <text x="375" y="93">GET /field/</text>
+    <text x="375" y="121" font-size="12">A 的 index.html → runtime A、dashboard、CSS</text>
+    <text x="300" y="163">① 寫入 B 的資產（同名雜湊檔不覆寫）</text>
+    <text x="300" y="208">② index.html 切到 B</text>
+    <text x="450" y="263">GET /field/</text>
+    <text x="450" y="291" font-size="12">B 的 HTML → runtime B</text>
+    <text x="375" y="333">第一次點趨勢：GET trend.&lt;A 雜湊&gt;.js</text>
+    <text x="375" y="363" font-size="12">保留 A 資產 → 200，顯示合成趨勢</text>
+    <text x="375" y="393" font-size="12">清空只放 B → 404，顯示摘要載入失敗</text>
+    <text x="455" y="433">讀點：GET /api/reading</text>
+    <text x="455" y="461" font-size="12">兩種部署都回 200（no-store），與 chunk 無關</text>
+  </g>
+  <rect class="dg-box" x="40" y="530" width="680" height="48" rx="6" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g fill="currentColor" text-anchor="middle" font-size="12">
+    <text x="380" y="550">切換 HTML 不會更新已載入頁面的 JavaScript：舊分頁仍照 runtime A 的對照表抓檔。</text>
+    <text x="380" y="568">先放新資產、再切入口，並保留前一版資產；回退時把 index.html 切回 A。</text>
+  </g>
+</svg><figcaption><strong>序列圖｜發布 B 版時，舊分頁與新分頁各抓哪一版</strong>：對應正文第 09 節與範例輸出：舊分頁照 runtime A 的對照表抓 A 的趨勢檔，保留 A 資產回 200，清空後只放 B 回 404；讀點走 /api/reading，兩種部署都回 200。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" role="img" aria-labelledby="dg-wrf-title dg-wrf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wrf-title">serve.py 的路由與 Cache-Control 判斷</title>
+  <desc id="dg-wrf-desc">對應正文第 04 節的 serve.py 與延伸範例的 route()。請求路徑先 URL 解碼。若是 /api/reading，回 200 與 JSON，Cache-Control 為 no-store。若是 /field/，送 dist/index.html，Cache-Control 為 no-cache，讓入口每次指向目前的 release。若以 /field/assets/ 開頭，先把檔案路徑解析成絕對路徑，父目錄不是 dist/assets 或副檔名是 .map 時回 404，阻擋路徑穿越與公開 source map；檔案不存在也回 404；否則回 200，Cache-Control 為 public, max-age=31536000, immutable。其他路徑，例如 publicPath 少了 /field/ 時的 /assets/trend.js，一律 404。</desc>
+  <defs>
+    <marker id="dg-wrf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <polygon class="dg-box" points="240,84 360,114 240,144 120,114"/>
+    <polygon class="dg-box" points="240,170 360,200 240,230 120,200"/>
+    <polygon class="dg-box" points="240,256 400,286 240,316 80,286"/>
+    <polygon class="dg-box" points="240,342 400,376 240,410 80,376"/>
+    <polygon class="dg-box" points="240,436 360,466 240,496 120,466"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="90" y="12" width="300" height="44" rx="22" stroke="#3b82f6"/>
+    <rect class="dg-green" x="440" y="92" width="300" height="44" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="440" y="178" width="300" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="440" y="354" width="300" height="44" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="440" y="444" width="300" height="44" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="90" y="530" width="300" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wrf-arrow)">
+    <line x1="240" y1="56" x2="240" y2="82"/>
+    <line x1="240" y1="144" x2="240" y2="168"/>
+    <line x1="240" y1="230" x2="240" y2="254"/>
+    <line x1="240" y1="316" x2="240" y2="340"/>
+    <line x1="240" y1="410" x2="240" y2="434"/>
+    <line x1="240" y1="496" x2="240" y2="528"/>
+    <line x1="360" y1="114" x2="438" y2="114"/>
+    <line x1="360" y1="200" x2="438" y2="200"/>
+    <line x1="400" y1="376" x2="438" y2="376"/>
+    <line x1="360" y1="466" x2="438" y2="466"/>
+    <polyline points="80,286 40,286 40,558 88,558"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="240" y="31" font-weight="700">GET 路徑（先 URL 解碼）</text>
+    <text x="240" y="48" font-size="12">只聽 127.0.0.1:8787</text>
+    <text x="240" y="119">/api/reading？</text>
+    <text x="240" y="205">/field/？</text>
+    <text x="240" y="291">以 /field/assets/ 開頭？</text>
+    <text x="240" y="373">解析後父目錄 = dist/assets</text>
+    <text x="240" y="390">且不是 .map？</text>
+    <text x="240" y="471">檔案存在？</text>
+    <text x="590" y="111" font-weight="700">200 JSON · no-store</text>
+    <text x="590" y="128" font-size="12">即時點位不讓 HTTP 快取重用</text>
+    <text x="590" y="197" font-weight="700">200 index.html · no-cache</text>
+    <text x="590" y="214" font-size="12">每次驗證，入口指向目前 release</text>
+    <text x="590" y="373" font-weight="700">404</text>
+    <text x="590" y="390" font-size="12">擋下路徑穿越與公開 source map</text>
+    <text x="590" y="463" font-weight="700">200 · public, immutable</text>
+    <text x="590" y="480" font-size="12">max-age=31536000；同 URL 不覆寫</text>
+    <text x="240" y="552" font-weight="700">404</text>
+    <text x="240" y="572" font-size="12">其他路徑或檔案不存在，例如 /assets/trend.js</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="372" y="106">是</text>
+    <text x="248" y="162">否</text>
+    <text x="372" y="192">是</text>
+    <text x="248" y="248">否</text>
+    <text x="248" y="334">是</text>
+    <text x="412" y="368">否</text>
+    <text x="248" y="428">是</text>
+    <text x="372" y="458">是</text>
+    <text x="248" y="518">否</text>
+    <text x="48" y="278">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜serve.py 的路由與 Cache-Control</strong>：對應正文第 04 節的 serve.py 與範例的 route()：入口 HTML 每次驗證，雜湊資產長期快取，API 不快取；路徑解析後必須直接位於 dist/assets 且不是 .map，否則回 404。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：發布演練模型：內容雜湊、差異比對與舊分頁</h3><p>build() 依內容算出 16 碼 SHA-256 前綴當檔名，runtime 內含趨勢 chunk 的檔名對照，所以只改趨勢標題時，趨勢檔與 runtime 都會換名，index.html 同名但內容更新，dashboard.js、CSS、SVG 不變。route() 仿 serve.py 的路由與 Cache-Control。檔案內容是合成字串，不是 webpack 的實際輸出；實際差異仍以 stats 與 SHA-256 比對為準。</p><p><a class="button" download href="extensions/python_webpack_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;發布演練的 Python 模型：用內容雜湊推出 A／B 兩版檔名、比對差異，並模擬舊分頁在兩種部署方式下抓趨勢 chunk 的結果。
+
+只用標準函式庫，不需要 Node.js；檔案內容是合成字串，用來說明正文第 07、09 節的發布順序，不是 webpack 的實際輸出。
+&quot;&quot;&quot;
+import hashlib
+import json
+
+PUBLIC_PATH = &quot;/field/&quot;
+
+
+def contenthash(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def build(trend_title, css=&quot;.panel{color:#123}&quot;):
+    &quot;&quot;&quot;回傳 {檔名: 內容}。runtime 內含按需 chunk 的檔名對照，所以趨勢 chunk 改名時 runtime 也會變。&quot;&quot;&quot;
+    sources = {
+        &quot;dashboard.js&quot;: &quot;mount(() =&gt; import(&#x27;trend&#x27;))&quot;,
+        &quot;dashboard.css&quot;: css,
+        &quot;droplet.svg&quot;: &quot;&lt;svg viewBox=&#x27;0 0 8 8&#x27;/&gt;&quot;,
+        &quot;trend.js&quot;: f&quot;export const summarize = v =&gt; &#x27;{trend_title}：&#x27; + v.join(&#x27;、&#x27;)&quot;,
+    }
+    hashed = {}
+    for name, text in sources.items():
+        stem, ext = name.rsplit(&quot;.&quot;, 1)
+        hashed[name] = f&quot;assets/{stem}.{contenthash(text)}.{ext}&quot;
+    runtime = &quot;chunkMap=&quot; + json.dumps({&quot;trend&quot;: hashed[&quot;trend.js&quot;]})
+    hashed[&quot;runtime.js&quot;] = f&quot;assets/runtime.{contenthash(runtime)}.js&quot;
+    files = {hashed[n]: t for n, t in sources.items()}
+    files[hashed[&quot;runtime.js&quot;]] = runtime
+    files[&quot;index.html&quot;] = &quot; &quot;.join(PUBLIC_PATH + hashed[n] for n in (&quot;runtime.js&quot;, &quot;dashboard.js&quot;, &quot;dashboard.css&quot;))
+    return files, hashed
+
+
+def short(name):
+    &quot;&quot;&quot;assets/trend.&lt;雜湊&gt;.js → trend.js，方便閱讀。&quot;&quot;&quot;
+    parts = name.removeprefix(&quot;assets/&quot;).split(&quot;.&quot;)
+    return parts[0] + &quot;.&quot; + parts[-1]
+
+
+def diff(a, b):
+    same = sorted(n for n in a.keys() &amp; b.keys() if a[n] == b[n])
+    changed = sorted(n for n in a.keys() &amp; b.keys() if a[n] != b[n])
+    return same, changed, sorted(a.keys() - b.keys()), sorted(b.keys() - a.keys())
+
+
+def route(path, served):
+    &quot;&quot;&quot;仿 serve.py：只服務 /field/ 與 /field/assets/，雜湊資產長期快取，入口 HTML 每次驗證。&quot;&quot;&quot;
+    if path == &quot;/api/reading&quot;:
+        return 200, &quot;no-store&quot;
+    if path == &quot;/field/&quot;:
+        return 200, &quot;no-cache&quot;
+    if path.startswith(&quot;/field/assets/&quot;) and not path.endswith(&quot;.map&quot;):
+        name = path.removeprefix(&quot;/field/&quot;)
+        return (200, &quot;public, max-age=31536000, immutable&quot;) if name in served else (404, &quot;-&quot;)
+    return 404, &quot;-&quot;
+
+
+if __name__ == &quot;__main__&quot;:
+    files_a, map_a = build(&quot;合成趨勢&quot;)
+    files_b, map_b = build(&quot;新版趨勢&quot;)
+    same, changed, only_a, only_b = diff(files_a, files_b)
+    print(&quot;同名同內容：&quot;, [short(n) for n in same])
+    print(&quot;同名但內容更新：&quot;, changed)
+    print(&quot;只在 A：&quot;, [short(n) for n in only_a])
+    print(&quot;只在 B：&quot;, [short(n) for n in only_b])
+
+    old_tab_trend = PUBLIC_PATH + map_a[&quot;trend.js&quot;]   # 舊分頁的 runtime 仍指向 A 的趨勢檔
+    for label, served in ((&quot;保留 A 資產再加入 B&quot;, files_a.keys() | files_b.keys()),
+                          (&quot;清空後只放 B&quot;, files_b.keys())):
+        status, _ = route(old_tab_trend, served)
+        print(f&quot;{label}：舊分頁點趨勢 → {status}；讀點 /api/reading → {route(&#x27;/api/reading&#x27;, served)[0]}&quot;)
+
+    for path in (&quot;/field/&quot;, PUBLIC_PATH + map_b[&quot;runtime.js&quot;], &quot;/&quot; + map_b[&quot;trend.js&quot;], &quot;/field/assets/x.js.map&quot;):
+        status, cache = route(path, files_b.keys())
+        print(f&quot;{path} → {status} {cache}&quot;)
+</code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只用標準函式庫，Python 3.10 以上即可；不需要 Node.js 或 npm</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>同名同內容： [&#x27;dashboard.css&#x27;, &#x27;dashboard.js&#x27;, &#x27;droplet.svg&#x27;]
+同名但內容更新： [&#x27;index.html&#x27;]
+只在 A： [&#x27;runtime.js&#x27;, &#x27;trend.js&#x27;]
+只在 B： [&#x27;runtime.js&#x27;, &#x27;trend.js&#x27;]
+保留 A 資產再加入 B：舊分頁點趨勢 → 200；讀點 /api/reading → 200
+清空後只放 B：舊分頁點趨勢 → 404；讀點 /api/reading → 200
+/field/ → 200 no-cache
+/field/assets/runtime.dc11b3f5603de3a3.js → 200 public, max-age=31536000, immutable
+/assets/trend.03d0e652aff84b65.js → 404 -
+/field/assets/x.js.map → 404 -</code></pre><h3>工程現場案例：中控室的監控頁開了一整天，發布後趨勢按鈕才壞</h3><p>某廠區的冷卻水監控頁部署在內網的靜態服務。新版只改了趨勢摘要的文字，發布腳本照舊先清空網站目錄再複製 dist/。新開的分頁一切正常，但中控室從早上就開著的監控頁，值班人員第一次點趨勢時出現「摘要載入失敗」，而讀點仍顯示 7.1 °C。</p><p>原因是舊分頁的 runtime 仍按 A 版的對照表去抓 A 版趨勢檔，而 A 版資產已被清掉。這不是 Python API 壞了，也不是瀏覽器快取問題。改成「新資產加到同一目錄、不刪舊檔，最後才切換 index.html」之後，同樣的發布不再影響已開啟的頁面。</p><ol><li>發布腳本不清空正式目錄：先寫入新資產，同名雜湊檔不覆寫，最後才切換 index.html。</li><li>前一版資產至少保留到預期的分頁存活期之後，再依清單刪除。</li><li>index.html 用 no-cache，雜湊資產用 public, max-age=31536000, immutable；/api 不落入前端 fallback。</li><li>發布後用兩個分頁驗收：一個發布前開啟、一個發布後開啟，都要點一次趨勢。</li><li>監控 ChunkLoadError 與 chunk 404 的比率，與讀點失敗率分開看。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>正文實驗使用 webpack 5.113.0、Node.js 24.22.3、npm 11.19.1（2026-11-28 量測）。本節範例只用 Python 標準函式庫，不受 webpack 版本影響；output.publicPath、內容雜湊與 runtimeChunk 的行為以 webpack 官方文件為準。 <a href="https://webpack.js.org/guides/caching/">來源：webpack：Caching（內容雜湊與 runtimeChunk）</a> <a href="https://webpack.js.org/guides/public-path/">來源：webpack：Public Path</a></li><li>HTTP 快取語意依 RFC 9111；immutable 延伸指令依 RFC 8246。 <a href="https://www.rfc-editor.org/rfc/rfc9111">來源：RFC 9111：HTTP Caching</a> <a href="https://www.rfc-editor.org/rfc/rfc8246">來源：RFC 8246：HTTP Immutable Responses</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>依範例輸出，發布 B 版時改用「清空後只放 B」，舊分頁點趨勢與讀點各得到什麼狀態碼？要怎麼向值班人員說明？</p><details><summary>看解答</summary><p>趨勢 chunk 回 404，讀點 /api/reading 回 200。這說明只有前端資產跨版本失效，資料來源沒有問題；修正方式是保留前一版資產，而不是重啟 Python 服務。</p></details></li><li><p>在這個模型中，若只把 dashboard.css 改成 .panel{color:#456}（趨勢標題不變），哪些檔會換名、哪些檔內容更新？</p><details><summary>看解答</summary><p>實際以 build('合成趨勢', css='.panel{color:#456}') 執行並用 diff() 比對：dashboard.css 換名（只在 A、只在 B 各一個），index.html 同名但內容更新；dashboard.js、droplet.svg、runtime.js、trend.js 不變。因為本模型的 runtime 只記按需 chunk 的對照。實際 webpack 輸出是否相同，要用 stats 與 SHA-256 比對確認，不能直接套用。</p></details></li><li><p>若把 output.publicPath 誤設為 '/'，瀏覽器會向哪個路徑抓趨勢檔？serve.py 怎麼回應？</p><details><summary>看解答</summary><p>會抓 /assets/trend.&lt;雜湊&gt;.js，少了 /field/。範例輸出倒數第二行顯示 route() 對這個路徑回 404，因為 serve.py 只服務 /field/ 與 /field/assets/。在 Network 看完整 URL 就能定位，不需要重裝套件。</p></details></li><li><p>如果 index.html 也設成 public, max-age=31536000, immutable，發布與回退會出什麼問題？</p><details><summary>看解答</summary><p>瀏覽器可以在一年內不重新驗證就重用舊的入口 HTML，使用者看不到新版；回退時把 index.html 切回 A 也一樣不生效。入口必須用 no-cache（或更短的有效期）讓每次載入都指向目前的 release，只有網址會隨內容改變的雜湊資產才適合 immutable。</p></details></li><li><p>有人請求 /field/assets/..%2findex.html。serve.py 為什麼回 404？為什麼要先 resolve() 再檢查父目錄？</p><details><summary>看解答</summary><p>unquote 後路徑是 /field/assets/../index.html，resolve() 後變成 dist/index.html，父目錄是 dist 而不是 dist/assets，所以回 404。若只用字串前綴判斷，../ 可以跳出資產目錄讀到其他檔案；先解析成實際路徑再比對父目錄，才能擋下路徑穿越。同樣的規則也讓 dist/assets/sub/a.js 這種子目錄檔回 404。</p></details></li></ol></section><!-- extension:end -->
 </main></div>
 <footer><div class="shell"><a href="python_web_frontend_dataflow_tutorial.html#webpack-study">回 Python 與前端資料流</a> · <a href="index.html">回 Python 教材首頁</a></div></footer>
 <script>

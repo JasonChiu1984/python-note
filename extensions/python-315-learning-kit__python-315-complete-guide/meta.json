@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "min_python": [
   3,
   15
@@ -44,7 +44,7 @@
   },
   {
    "q": "在 3.14 上執行這支腳本，「預設 UTF-8 模式」會顯示什麼？",
-   "a": "<p>除非以 -X utf8 或 PYTHONUTF8=1 執行，否則顯示 ✘ 並提示替代寫法。注意這個檢查反映的是執行時的設定，不只是版本。</p>"
+   "a": "<p>通常顯示 ✘ 並提示替代寫法，但有例外，因為這項檢查反映的是執行時設定，不只是版本：以 -X utf8 或 PYTHONUTF8=1 執行會顯示 ✔；在 Linux 上若地區設定是 C 或 POSIX，3.14 也會自動啟用 UTF-8 模式（PEP 540）而顯示 ✔。以 CPython 3.14.10 實測：LC_ALL=C 時 sys.flags.utf8_mode 為 1，LC_ALL=C.UTF-8 時為 0。反過來，3.15.2 以 PYTHONUTF8=0 執行會得到 0，顯示 ✘。所以部署前要在目標機器、用實際的服務啟動方式（含環境變數）執行，而不是只看版本號。</p>"
   },
   {
    "q": "若要讓腳本在缺少任何功能時以非零狀態碼結束，好讓 CI 失敗，怎麼改？",
@@ -53,6 +53,28 @@
   {
    "q": "frozendict 的替代寫法 MappingProxyType 少了什麼？",
    "a": "<p>MappingProxyType 只是唯讀檢視，原字典改變時它也跟著變，而且不可雜湊，不能當作字典鍵或放進 set。frozendict 是真正不可變且可雜湊的物件。</p>"
+  },
+  {
+   "q": "在 3.15.2 的模組頂層寫 lazy import no_such_module_xyz，錯誤會在哪裡出現？出錯後再使用一次這個名稱會怎樣？",
+   "a": "<p>宣告那一行不會出錯，名稱先繫結為 lazy_import 代理；第一次使用這個名稱時才在使用處拋出 ModuleNotFoundError。實測失敗後名稱仍是 lazy_import 代理，下一次使用會再嘗試匯入、再拋一次。這就是正文說「載入失敗延到首次使用時出現」的意思：缺套件可能在服務跑了很久、第一次走到某個分支時才暴露，所以部署檢查要另外確認必要模組可匯入，例如 importlib.util.find_spec()。</p>"
+  },
+  {
+   "q": "把 lazy import json 寫在函式裡、類別裡或 try 區塊裡，各會發生什麼？為什麼這比執行期錯誤安全？",
+   "a": "<p>三種寫法在 3.15.2 都是編譯期 SyntaxError，訊息分別是 lazy import not allowed inside functions、inside classes、inside try/except blocks（已實際執行）。整個檔案在開始執行前就被拒絕，不會跑到一半才失敗。寫在模組頂層的 if 或 with 區塊內則可以編譯。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "部署前 3.15 功能檢查",
+   "file": "diagram-upgrade-check-flow.svg",
+   "caption": "對應延伸範例的 CHECKS：依項目用 hasattr、compile() 或 sys.flags 試探，不會因直譯器較舊而在載入時失敗。範例只列印結果；以非零狀態碼阻擋安裝是練習 3 的延伸。"
+  },
+  {
+   "kind": "state",
+   "title": "lazy import 名稱的狀態變化",
+   "file": "diagram-lazy-import-state.svg",
+   "caption": "對應正文第二部第 1 節，並以 CPython 3.15.2 實測：宣告只建立 lazy_import 代理，首次使用才匯入；失敗時在使用處拋出，名稱仍是代理，下次使用會再試。寫在函式、類別或 try 內則在編譯期就是 SyntaxError。"
   }
  ]
 }
