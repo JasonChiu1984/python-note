@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "intro": "本頁介紹大量進階技巧。本節挑三個在設備驅動程式中特別實用的，組合成一個小範例：描述器做欄位範圍驗證、__init_subclass__ 讓子類別自動註冊，以及 contextvars 在不傳參數的情況下把請求 ID 帶進錯誤訊息。",
  "example_title": "描述器、自動註冊與 contextvars",
  "example_desc": "Bounded 描述器在設定屬性時檢查範圍；Driver 的子類別只要宣告 protocol 就會自動加入 DRIVERS；request_id 是 ContextVar，在同一個請求的呼叫鏈中都能取得，且在 asyncio 任務之間互相隔離。",
@@ -45,6 +45,24 @@
   {
    "q": "若 ModbusDriver 定義在另一個模組中，且那個模組從未被匯入，DRIVERS 裡會有它嗎？",
    "a": "<p>不會。子類別在模組被匯入、類別定義被執行時才註冊。外掛式設計要確保在啟動時匯入所有外掛模組，例如用 importlib.import_module 依設定載入，或使用 entry points。</p>"
+  },
+  {
+   "q": "若建立 ModbusDriver() 後還沒設定 setpoint 就讀取 d.setpoint，會發生什麼事？要怎麼改 Bounded？",
+   "a": "<p>丟出 <code>AttributeError: 'ModbusDriver' object has no attribute '_setpoint'</code>（已實際執行驗證）。__get__ 直接用 getattr 讀 _setpoint，而實例在第一次設定前沒有這個屬性；錯誤訊息出現的是內部名稱，不容易看出是哪個欄位沒設定。</p><p>可以讓 Bounded 接受預設值，在 __get__ 用 <code>getattr(obj, self.name, self.default)</code>；或在 __get__ 捕捉 AttributeError 後改丟帶欄位名稱與請求 ID 的錯誤。另外 obj 為 None 時（從類別存取 Driver.setpoint）應回傳描述器本身，方便文件與測試工具檢視。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "匯入模組時：描述器綁定名稱、子類別自動註冊",
+   "file": "diagram-define-time.svg",
+   "caption": "對應範例在匯入階段發生的事：__set_name__ 與 __init_subclass__ 都在執行 class 陳述式時被呼叫，還沒有任何請求進來；DRIVERS 的內容取決於哪些模組被匯入。"
+  },
+  {
+   "kind": "flow",
+   "title": "一個請求寫入 setpoint 的路徑",
+   "file": "diagram-request-flow.svg",
+   "caption": "對應主程式迴圈的兩個請求：req-001 走成功路徑，req-002 走 ValueError 路徑；兩者都經過 finally 把 request_id 復原，所以最後一行印出預設值「-」。"
   }
  ]
 }
