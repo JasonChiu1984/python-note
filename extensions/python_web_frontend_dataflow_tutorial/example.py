@@ -1,8 +1,9 @@
 """前端資料流的後端支援：Server-Sent Events（SSE）格式、事件 ID 續傳與節流（標準函式庫）。
 
-瀏覽器以 EventSource 連線，斷線重連時會帶 Last-Event-ID，伺服器從下一筆開始補送。
+EventSource 以最後收到的事件 ID 重連。本範例只示範篩選後的畫面讀值，不是完整歷史。
 """
 import json
+from itertools import islice
 
 EVENTS = [(i, {"point": "AHU1_SAT", "value": round(22.0 + i * 0.1, 1)}) for i in range(1, 9)]
 
@@ -25,7 +26,13 @@ def stream(last_event_id=None, min_delta=0.25):
 
 
 if __name__ == "__main__":
-    print("== 首次連線")
-    print("".join(stream()), end="")
-    print("== 斷線後重連，Last-Event-ID: 5")
-    print("".join(stream(last_event_id=5)), end="")
+    print("== 首次連線：模擬收到兩筆事件後斷線")
+    with_break = stream()
+    first = list(islice(with_break, 2))
+    with_break.close()
+    print("".join(first), end="")
+    # 樣本格式固定：每個 reading frame 第一行都是整數 id。
+    # 真實瀏覽器由 EventSource 管理最後收到的 ID，不需要手動解析。
+    last_received_id = int(first[-1].splitlines()[0].removeprefix("id: "))
+    print(f"== 斷線後重連，Last-Event-ID: {last_received_id}")
+    print("".join(stream(last_event_id=last_received_id)), end="")
