@@ -75,6 +75,72 @@ class EventReliabilityTests(unittest.TestCase):
         pipeline.dispatch_pending()
         self.assertEqual(handled, ["evt-5", "evt-6"])
 
+    def test_publish_failure_does_not_let_later_event_overtake(self) -> None:
+        handled: list[str] = []
+        pipeline = EventPipeline(FakeBroker([False, True, True]), IdempotentConsumer(lambda e: handled.append(e.event_id)))
+        pipeline.enqueue_change(make_event("evt-5", stream_key="line-1"))
+        pipeline.enqueue_change(make_event("evt-6", stream_key="line-1"))
+        pipeline.enqueue_change(make_event("evt-7", stream_key="line-2"))
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["evt-7"])
+        self.assertEqual(pipeline.report.held_for_order, 1)
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["evt-7", "evt-5", "evt-6"])
+
+    def test_stream_waits_while_its_event_is_in_dlq(self) -> None:
+        handled: list[str] = []
+
+        def handler(envelope) -> None:
+            if envelope.payload.get("should_fail"):
+                raise RuntimeError("poison payload")
+            handled.append(envelope.event_id)
+
+        consumer = IdempotentConsumer(handler)
+        pipeline = EventPipeline(FakeBroker(), consumer, max_delivery_attempts=1)
+        pipeline.enqueue_change(make_event("sp-1", payload={"should_fail": True}, stream_key="ahu-3"))
+        pipeline.enqueue_change(make_event("sp-2", stream_key="ahu-3"))
+        pipeline.dispatch_pending()
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, [])
+        self.assertEqual(pipeline.snapshot_report()["blocked_streams"], ["ahu-3"])
+        consumer.handler = lambda envelope: handled.append(envelope.event_id)
+        pipeline.replay_dlq(0, "payload fixed")
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["sp-1", "sp-2"])
+
+    def test_any_handler_exception_reaches_dlq(self) -> None:
+        def handler(envelope) -> None:
+            envelope.payload["setpoint"]
+
+        pipeline = EventPipeline(FakeBroker(), IdempotentConsumer(handler), max_delivery_attempts=2)
+        pipeline.enqueue_change(make_event("evt-8"))
+        pipeline.dispatch_pending()
+        pipeline.dispatch_pending()
+        self.assertEqual(len(pipeline.store.dlq), 1)
+        self.assertEqual(pipeline.store.dlq[0].last_error, "KeyError: 'setpoint'")
+        self.assertEqual(pipeline.report.consume_failures, 2)
+
+    def test_invalid_settings_are_rejected(self) -> None:
+        for kwargs in ({"dispatch_batch_size": 0}, {"max_delivery_attempts": 0}, {"max_delivery_attempts": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                EventPipeline(FakeBroker(), IdempotentConsumer(lambda e: None), **kwargs)
+
+    def test_replay_requires_reason(self) -> None:
+        pipeline = EventPipeline(FakeBroker([False]), IdempotentConsumer(lambda e: None), max_delivery_attempts=1)
+        pipeline.enqueue_change(make_event("evt-9"))
+        pipeline.dispatch_pending()
+        with self.assertRaises(ValueError):
+            pipeline.replay_dlq(0, "  ")
+        self.assertEqual(len(pipeline.store.dlq), 1)
+
+    def test_report_counts_direct_duplicate(self) -> None:
+        consumer = IdempotentConsumer(lambda e: None)
+        pipeline = EventPipeline(FakeBroker(), consumer)
+        pipeline.enqueue_change(make_event("evt-10"))
+        pipeline.dispatch_pending()
+        consumer.consume(pipeline.broker.published[0])
+        self.assertEqual(pipeline.snapshot_report()["duplicate_skips"], 1)
+
     def test_report_is_written(self) -> None:
         pipeline = EventPipeline(FakeBroker(), IdempotentConsumer(lambda envelope: None))
         pipeline.enqueue_change(make_event("evt-7"))

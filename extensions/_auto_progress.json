@@ -221,7 +221,8 @@
    "done": [
     "狀態圖：斷路器 closed／open／half_open（對應 CircuitBreaker.call()，標出 t=10、15、25、41、75）",
     "架構圖：閘道器本地控制路徑與上傳路徑分開（對應現場案例）",
-    "新增練習：成功會清除連續失敗計數，t=20 才開路、t=41 仍略過（已實際執行驗證）"
+    "新增練習：成功會清除連續失敗計數，t=20 才開路、t=41 仍略過（已實際執行驗證）",
+    "2026-11-30 深度改寫：範例專案 integration_resilience 修正 6 個缺陷——斷路器開路後永不恢復（新增 reset_timeout_seconds 與 half_open 試探、state 屬性）、TimeoutError／ConnectionError 直接穿出 call()，不重試、不計入斷路器、不留指標（改為攔 OSError，新增 transport_errors 與 transport_error_* 事件，用完才拋出最後的例外）、重試迴圈不看斷路器，開路後仍繼續打下游（改為重試前檢查，事件 retry_stopped_circuit_open）、重試不消耗配額，limit=3 實際送出 5 次（事件 retry_stopped_rate_limit）、400／404 也計入斷路器，呼叫端送錯參數就能讓閘道器對所有人開路（改為只計 5xx 與 408；正文本來就寫不能把無效輸入與限流混作下游故障）、max_attempts=0 觸發 AssertionError、timeout NaN 等被接受（改拋 ValueError）；入場檢查改為先斷路器後配額，開路時不浪費配額；FakeTransport 可放例外物件；測試 6→13 項，新測試套到舊實作 8 失敗 4 錯誤（三版本皆通過）。卡片修正：retry_statuses 漏列 500、FakeTransport([503, 200]) 寫法不存在；README 設定表補 reset_timeout_seconds 等。新增流程圖 call()；延伸練習 6、7、8（新舊實作皆實際執行驗證）"
    ]
   },
   "python_us_cybersecurity_tutorial": {
@@ -613,7 +614,8 @@
    "done": [
     "序列圖：標記前崩潰 → 重送 → consumed 主鍵衝突略過，audit 2 筆",
     "狀態圖：outbox 事件列的至少一次路徑與先標記再送的遺失路徑",
-    "新增練習：先標記再送崩潰後 audit 只剩 1 筆、INSERT OR IGNORE 讓去重失效 audit 變 3 筆（改寫範例實測）"
+    "新增練習：先標記再送崩潰後 audit 只剩 1 筆、INSERT OR IGNORE 讓去重失效 audit 變 3 筆（改寫範例實測）",
+    "2026-11-30 深度改寫：範例專案 event_reliability 修正 5 個缺陷——同 stream 前一筆發送失敗時後一筆照送造成亂序（handled 變 [evt-6, evt-5]，改為本輪封鎖該 stream、計入 held_for_order）、事件在 DLQ 時同 stream 後續事件照樣處理，replay 後舊設定點蓋掉新值（改為 DLQ 封鎖 stream，報告新增 blocked_streams）、handler 拋 KeyError 等非 RuntimeError 時 dispatcher 每輪崩潰、壞訊息永遠進不了 DLQ（改為攔所有 Exception，last_error 記「類型: 訊息」，新增 consume_failures）、dispatch_batch_size=0／max_delivery_attempts=0 或 True 被接受（改拋 ValueError）、replay_reason 空白仍可重放（改拋 ValueError）；報告 duplicate_skips 改從 consumer 重算（直接呼叫 consume() 後不再停在 0）；測試 6→12 項，新測試套到舊實作 7 失敗 1 錯誤（三版本皆通過）。卡片修正：dispatcher.dispatch_pending()、replay_dlq_entry(entry_id)、dlq_entries.append、replay_dlq(entry_id)、write_reliability_report(path, report) 皆與實際 API 不符；互動卡實際 34 張（原標 32）。新增流程圖 dispatch_pending()；延伸練習 7、8（新舊實作皆實際執行驗證）"
    ]
   },
   "python_deployment_runtime_tutorial": {
@@ -840,7 +842,7 @@
  },
  "next_candidates": {
   "date": "2026-11-30",
-  "note": "深度改寫模式（每輪 2 頁）。本輪已處理 project_delivery_blueprint、testing_engineering。下一輪候選：python_event_driven_reliability_tutorial（範例程式碼/event_reliability）、python_integration_resilience_tutorial（範例程式碼/integration_resilience）——逐條比對互動卡片中的函式名、參數名、欄位名與測試數是否存在／一致，並找 NaN、bool 當 int、先記錄後副作用、批次截斷不留紀錄等缺陷。環境：venv 內 pip 安裝 uv 0.13+ 後 `uv python install 3.14 3.15`；build_extensions 需設 EXT_PYTHON_313（venv）／314／315。cairosvg 沒有 CJK 字型，SVG 檢查改用 Playwright Chromium 截圖。改範例原始碼後要跑 scripts/build_course_examples.py。pytest 用 `python -m pytest -q tests`。meta.json 用 indent=1 寫回，保留原檔結尾換行。"
+  "note": "深度改寫模式（每輪 2 頁）。本輪已處理 python_event_driven_reliability_tutorial、python_integration_resilience_tutorial。下一輪候選：python_observability_operations_tutorial 以外、仍未深度改寫且有範例專案的頁面，例如 python_database_engineering_tutorial（範例程式碼/database_unit_of_work）、python_performance_memory_engineering_tutorial（範例程式碼/performance_memory_engineering）——逐條比對互動卡片中的函式名、參數名、欄位名與測試數是否存在／一致，並對照正文自己寫的設計規則找出範例違反之處。環境：venv 內 pip 安裝 uv 0.13+ 後 `uv python install 3.14 3.15`；build_extensions 需設 EXT_PYTHON_313（venv）／314／315。cairosvg 沒有 CJK 字型，SVG 檢查改用 Playwright Chromium 截圖。改範例原始碼後要跑 scripts/build_course_examples.py。pytest 用 `python -m pytest -q tests`。meta.json 用 indent=1 寫回，保留原檔結尾換行。舊實作比對：git archive HEAD <專案> | tar x -C <scratchpad>。"
  },
  "merge_2026_11_28": {
   "date": "2026-11-28",

@@ -28,11 +28,12 @@ python3 scripts/run_integration_resilience_smoke.py
 
 | 設定 | 預設值 | 用途 |
 |---|---:|---|
-| timeout_seconds | `2.0` | 單次外部呼叫逾時預算 |
-| max_attempts | `3` | 可重試 request 的最大嘗試次數 |
-| backoff_seconds | `0.2` | retry backoff 基準 |
-| circuit_failure_threshold | `2` | 連續失敗後開路保護 |
-| rate_limit_per_minute | `60` | 避免壓垮外部 API 或現場 gateway |
+| `timeout_seconds` | `2.0` | 單次外部呼叫逾時預算；必須是大於 0 的有限數字（NaN、0 會拋 `ValueError`） |
+| `RetryPolicy.max_attempts` | `3` | 含首次呼叫的最大嘗試次數；必須是正整數 |
+| `RetryPolicy.backoff_seconds` | `0.2` | retry backoff 基準，第 n 次重試前等待 `backoff_seconds × n` |
+| `CircuitBreaker.failure_threshold` | `2` | 連續可用性失敗（5xx、408、`TimeoutError`／`ConnectionError`、schema error）幾次後開路；400／404／422 與 429 不計入 |
+| `CircuitBreaker.reset_timeout_seconds` | `30` | 開路後冷卻秒數；期滿放行一次試探（half_open），成功回 closed，失敗重新 open 並重算冷卻 |
+| `FixedWindowRateLimiter.limit` | 必填（例如 `60`） | 每個 `window_seconds`（預設 60）內允許的下游嘗試數；重試也會消耗配額 |
 
 ## Verification
 
@@ -47,7 +48,10 @@ integration resilience smoke passed: retry + idempotency + circuit + schema + ev
 | 問題 | 處理方式 |
 |---|---|
 | POST 被拒絕重試 | 補上 idempotency key，或把 request 改成不可重試 |
-| circuit breaker 提早開啟 | 檢查外部服務 5xx / timeout 是否連續發生 |
+| circuit breaker 提早開啟 | 檢查外部服務 5xx / timeout 是否連續發生；呼叫端送錯參數造成的 4xx 不會計入 |
+| circuit breaker 一直不恢復 | 看 `breaker.state` 與 `opened_at`；冷卻期內的呼叫都會被擋，期滿後第一個呼叫是試探，試探失敗會重新計時 |
+| 重試次數比 `max_attempts` 少 | 查 metrics `events` 的 `retry_stopped_circuit_open` 或 `retry_stopped_rate_limit`：開路或配額用完時不再重試 |
+| `TimeoutError` 直接拋到呼叫端 | 重試用完或被擋下時會拋出最後一次的傳輸例外；`transport_errors` 與 `transport_error_TimeoutError` 事件記錄次數 |
 | rate limit blocking | 調整上游 polling interval 或改用 bounded queue |
 | response validation 失敗 | 確認回應 JSON 包含 `status` 與 `payload` |
 

@@ -642,7 +642,15 @@ from .models import (
     ResponseValidationError,
     RetryNotAllowedError,
 )
-from .policies import CircuitBreaker, FixedWindowRateLimiter, IntegrationMetrics, RetryPolicy, validate_response
+from .policies import (
+    CircuitBreaker,
+    FixedWindowRateLimiter,
+    IntegrationMetrics,
+    RetryPolicy,
+    _finite_number,
+    counts_as_dependency_failure,
+    validate_response,
+)
 
 
 def no_sleep(seconds: float) -&gt; None:
@@ -660,49 +668,81 @@ class ResilientIntegrationClient:
     sleep: Callable[[float], None] = no_sleep
 
     def __post_init__(self) -&gt; None:
+        # NaN 或 0 的 timeout 等於沒有等待預算，建立時就拒絕。
+        _finite_number("timeout_seconds", self.timeout_seconds, allow_zero=False)
         if self.metrics is None:
             self.metrics = IntegrationMetrics()
+
+    def _retry_stop_reason(self, now_epoch: int) -&gt; str | None:
+        """重試前重新檢查保護：開路後不再打下游，重試也要消耗配額。"""
+        if self.circuit_breaker.opened:
+            return "retry_stopped_circuit_open"
+        try:
+            self.rate_limiter.allow(now_epoch)
+        except RateLimitExceededError:
+            return "retry_stopped_rate_limit"
+        return None
 
     def call(self, request: IntegrationRequest, now_epoch: int) -&gt; IntegrationResponse:
         assert self.metrics is not None
         try:
+            self.circuit_breaker.before_call(now_epoch)
             self.rate_limiter.allow(now_epoch)
-            self.circuit_breaker.before_call()
         except (CircuitOpenError, RateLimitExceededError) as exc:
             self.metrics.blocked += 1
             self.metrics.events.append(type(exc).__name__)
             raise
 
         last_response: IntegrationResponse | None = None
+        last_error: OSError | None = None
         for attempt in range(1, self.retry_policy.max_attempts + 1):
             self.metrics.attempts += 1
-            response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
-            last_response = IntegrationResponse(status_code=response.status_code, data=response.data, attempt_count=attempt)
-            if last_response.ok:
-                try:
-                    validate_response(last_response)
-                except ResponseValidationError:
-                    self.metrics.schema_errors += 1
-                    self.circuit_breaker.record_failure()
-                    self.metrics.events.append("schema_error")
-                    raise
-                self.metrics.successes += 1
-                self.circuit_breaker.record_success()
-                self.metrics.events.append("success")
-                return last_response
+            try:
+                response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
+            except OSError as exc:
+                # TimeoutError、ConnectionError 都是 OSError：要計入斷路器與指標，不能直接穿出。
+                last_error, last_response = exc, None
+                self.circuit_breaker.record_failure(now_epoch)
+                self.metrics.failures += 1
+                self.metrics.transport_errors += 1
+                self.metrics.events.append(f"transport_error_{type(exc).__name__}")
+                if attempt &gt;= self.retry_policy.max_attempts:
+                    break
+            else:
+                last_error = None
+                last_response = IntegrationResponse(status_code=response.status_code, data=response.data, attempt_count=attempt)
+                if last_response.ok:
+                    try:
+                        validate_response(last_response)
+                    except ResponseValidationError:
+                        self.metrics.schema_errors += 1
+                        self.circuit_breaker.record_failure(now_epoch)
+                        self.metrics.events.append("schema_error")
+                        raise
+                    self.metrics.successes += 1
+                    self.circuit_breaker.record_success()
+                    self.metrics.events.append("success")
+                    return last_response
 
-            self.circuit_breaker.record_failure()
-            self.metrics.failures += 1
-            if not self.retry_policy.should_retry(last_response, attempt):
-                self.metrics.events.append(f"failed_status_{last_response.status_code}")
-                return last_response
+                if counts_as_dependency_failure(last_response.status_code):
+                    self.circuit_breaker.record_failure(now_epoch)
+                self.metrics.failures += 1
+                if not self.retry_policy.should_retry(last_response, attempt):
+                    self.metrics.events.append(f"failed_status_{last_response.status_code}")
+                    return last_response
             if not request.can_retry():
                 self.metrics.events.append("retry_not_allowed")
-                raise RetryNotAllowedError("request cannot be retried without idempotency")
+                raise RetryNotAllowedError("request cannot be retried without idempotency") from last_error
+            stop_reason = self._retry_stop_reason(now_epoch)
+            if stop_reason:
+                self.metrics.events.append(stop_reason)
+                break
             self.metrics.retries += 1
             self.metrics.events.append(f"retry_{attempt}")
             self.sleep(self.retry_policy.backoff_seconds * attempt)
 
+        if last_error is not None:
+            raise last_error
         assert last_response is not None
         return last_response
 </code></pre></details>
@@ -779,9 +819,28 @@ class HttpTransport(Protocol):
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/integration_resilience/src/integration_resilience/policies.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from .models import CircuitOpenError, IntegrationResponse, RateLimitExceededError, ResponseValidationError
+
+
+def _positive_int(name: str, value: object) -&gt; None:
+    # bool 是 int 的子類別，True 會被當成 1，要先排除。
+    if isinstance(value, bool) or not isinstance(value, int) or value &lt; 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
+
+def _finite_number(name: str, value: object, *, allow_zero: bool) -&gt; None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if value &lt; 0 or (value == 0 and not allow_zero):
+        raise ValueError(f"{name} is out of range, got {value!r}")
+
+
+def counts_as_dependency_failure(status_code: int) -&gt; bool:
+    """只有下游可用性錯誤才計入斷路器；400/404/422 是呼叫端的問題，429 是配額問題。"""
+    return status_code == 408 or status_code &gt;= 500
 
 
 @dataclass(frozen=True)
@@ -790,6 +849,10 @@ class RetryPolicy:
     backoff_seconds: float = 0.2
     retry_statuses: tuple[int, ...] = (408, 429, 500, 502, 503, 504)
 
+    def __post_init__(self) -&gt; None:
+        _positive_int("max_attempts", self.max_attempts)
+        _finite_number("backoff_seconds", self.backoff_seconds, allow_zero=True)
+
     def should_retry(self, response: IntegrationResponse, attempt: int) -&gt; bool:
         return attempt &lt; self.max_attempts and response.status_code in self.retry_statuses
 
@@ -797,21 +860,43 @@ class RetryPolicy:
 @dataclass
 class CircuitBreaker:
     failure_threshold: int = 2
+    reset_timeout_seconds: int = 30
     failure_count: int = 0
     opened: bool = False
+    opened_at: int | None = None
+    half_open: bool = False
 
-    def before_call(self) -&gt; None:
-        if self.opened:
+    def __post_init__(self) -&gt; None:
+        _positive_int("failure_threshold", self.failure_threshold)
+        _positive_int("reset_timeout_seconds", self.reset_timeout_seconds)
+
+    @property
+    def state(self) -&gt; str:
+        if self.half_open:
+            return "half_open"
+        return "open" if self.opened else "closed"
+
+    def before_call(self, now_epoch: int) -&gt; None:
+        if not self.opened:
+            return
+        assert self.opened_at is not None
+        if now_epoch - self.opened_at &lt; self.reset_timeout_seconds:
             raise CircuitOpenError("external dependency circuit is open")
+        # 冷卻期滿：放行一次試探，結果決定回 closed 或重新 open。
+        self.half_open = True
 
     def record_success(self) -&gt; None:
         self.failure_count = 0
         self.opened = False
+        self.opened_at = None
+        self.half_open = False
 
-    def record_failure(self) -&gt; None:
+    def record_failure(self, now_epoch: int) -&gt; None:
         self.failure_count += 1
-        if self.failure_count &gt;= self.failure_threshold:
+        if self.half_open or self.failure_count &gt;= self.failure_threshold:
             self.opened = True
+            self.opened_at = now_epoch
+            self.half_open = False
 
 
 @dataclass
@@ -820,6 +905,10 @@ class FixedWindowRateLimiter:
     window_seconds: int = 60
     _window_start: int | None = None
     _count: int = 0
+
+    def __post_init__(self) -&gt; None:
+        _positive_int("limit", self.limit)
+        _positive_int("window_seconds", self.window_seconds)
 
     def allow(self, now_epoch: int) -&gt; None:
         if self._window_start is None or now_epoch - self._window_start &gt;= self.window_seconds:
@@ -836,6 +925,7 @@ class IntegrationMetrics:
     retries: int = 0
     successes: int = 0
     failures: int = 0
+    transport_errors: int = 0
     blocked: int = 0
     schema_errors: int = 0
     events: list[str] = field(default_factory=list)
@@ -884,6 +974,7 @@ class IntegrationReport:
                 "retries": self.metrics.retries,
                 "successes": self.metrics.successes,
                 "failures": self.metrics.failures,
+                "transport_errors": self.metrics.transport_errors,
                 "blocked": self.metrics.blocked,
                 "schema_errors": self.metrics.schema_errors,
                 "events": list(self.metrics.events),
@@ -905,7 +996,9 @@ from .models import IntegrationRequest, IntegrationResponse
 
 @dataclass
 class FakeTransport:
-    responses: list[IntegrationResponse]
+    """依序回傳預設結果；放入例外物件（例如 TimeoutError()）就改成拋出它。"""
+
+    responses: list[IntegrationResponse | Exception]
     calls: list[IntegrationRequest] = field(default_factory=list)
 
     def send(self, request: IntegrationRequest, timeout_seconds: float) -&gt; IntegrationResponse:
@@ -913,6 +1006,8 @@ class FakeTransport:
         if not self.responses:
             return IntegrationResponse(status_code=503, data={"status": "degraded", "payload": {}}, attempt_count=len(self.calls))
         response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
         return IntegrationResponse(status_code=response.status_code, data=response.data, attempt_count=len(self.calls))
 </code></pre></details>
 <details class="example-file"><summary><code>src/integration_resilience/__init__.py</code></summary>
@@ -970,6 +1065,11 @@ from integration_resilience.models import (
 from integration_resilience.policies import CircuitBreaker, FixedWindowRateLimiter, RetryPolicy
 from integration_resilience.report import IntegrationReport, write_integration_report
 from integration_resilience.testing import FakeTransport
+
+
+def status(code: int) -&gt; IntegrationResponse:
+    data = {"status": "ok", "payload": {}} if 200 &lt;= code &lt; 300 else {"status": "degraded", "payload": {}}
+    return IntegrationResponse(status_code=code, data=data, attempt_count=1)
 
 
 def make_client(responses: list[IntegrationResponse], max_attempts: int = 3) -&gt; ResilientIntegrationClient:
@@ -1044,6 +1144,103 @@ class IntegrationResilienceTests(unittest.TestCase):
         with self.assertRaises(ResponseValidationError):
             client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
         self.assertEqual(client.metrics.schema_errors, 1)
+
+    def test_timeout_is_counted_and_retried(self) -&gt; None:
+        client = make_client([TimeoutError("gateway read timed out"), status(200)])
+        response = client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
+        self.assertTrue(response.ok)
+        self.assertEqual(client.metrics.transport_errors, 1)
+        self.assertEqual(client.metrics.events, ["transport_error_TimeoutError", "retry_1", "success"])
+
+    def test_repeated_timeouts_open_circuit_and_reraise(self) -&gt; None:
+        breaker = CircuitBreaker(failure_threshold=2)
+        client = ResilientIntegrationClient(
+            transport=FakeTransport(responses=[TimeoutError("t1"), TimeoutError("t2"), status(200)]),
+            retry_policy=RetryPolicy(max_attempts=3),
+            circuit_breaker=breaker,
+            rate_limiter=FixedWindowRateLimiter(limit=10),
+        )
+        with self.assertRaises(TimeoutError):
+            client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
+        self.assertTrue(breaker.opened)
+        self.assertEqual(client.metrics.attempts, 2)
+        self.assertEqual(client.metrics.events[-1], "retry_stopped_circuit_open")
+
+    def test_retry_stops_once_circuit_opens(self) -&gt; None:
+        transport = FakeTransport(responses=[status(503)] * 5)
+        client = ResilientIntegrationClient(
+            transport=transport,
+            retry_policy=RetryPolicy(max_attempts=5),
+            circuit_breaker=CircuitBreaker(failure_threshold=2),
+            rate_limiter=FixedWindowRateLimiter(limit=10),
+        )
+        response = client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_retries_consume_rate_limit(self) -&gt; None:
+        transport = FakeTransport(responses=[status(503)] * 3)
+        client = ResilientIntegrationClient(
+            transport=transport,
+            retry_policy=RetryPolicy(max_attempts=3),
+            circuit_breaker=CircuitBreaker(failure_threshold=5),
+            rate_limiter=FixedWindowRateLimiter(limit=2),
+        )
+        client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
+        self.assertEqual(len(transport.calls), 2)
+        self.assertEqual(client.metrics.events[-1], "retry_stopped_rate_limit")
+
+    def test_client_errors_do_not_open_circuit(self) -&gt; None:
+        breaker = CircuitBreaker(failure_threshold=2)
+        client = ResilientIntegrationClient(
+            transport=FakeTransport(responses=[status(404), status(404), status(200)]),
+            retry_policy=RetryPolicy(max_attempts=1),
+            circuit_breaker=breaker,
+            rate_limiter=FixedWindowRateLimiter(limit=10),
+        )
+        request = IntegrationRequest(method=Method.GET, path="/api/points/unknown")
+        client.call(request, now_epoch=1778677200)
+        client.call(request, now_epoch=1778677201)
+        self.assertEqual(breaker.state, "closed")
+        self.assertTrue(client.call(request, now_epoch=1778677202).ok)
+
+    def test_circuit_half_open_probe_recovers_or_reopens(self) -&gt; None:
+        breaker = CircuitBreaker(failure_threshold=1, reset_timeout_seconds=30)
+        client = ResilientIntegrationClient(
+            transport=FakeTransport(responses=[status(503), status(503), status(200)]),
+            retry_policy=RetryPolicy(max_attempts=1),
+            circuit_breaker=breaker,
+            rate_limiter=FixedWindowRateLimiter(limit=10),
+        )
+        request = IntegrationRequest(method=Method.GET, path="/api/status")
+        client.call(request, now_epoch=0)
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, now_epoch=29)
+        client.call(request, now_epoch=30)
+        self.assertEqual((breaker.state, breaker.opened_at), ("open", 30))
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, now_epoch=45)
+        self.assertTrue(client.call(request, now_epoch=60).ok)
+        self.assertEqual(breaker.state, "closed")
+
+    def test_invalid_policy_values_are_rejected(self) -&gt; None:
+        bad = [
+            lambda: RetryPolicy(max_attempts=0),
+            lambda: RetryPolicy(backoff_seconds=float("nan")),
+            lambda: CircuitBreaker(failure_threshold=True),
+            lambda: CircuitBreaker(reset_timeout_seconds=0),
+            lambda: FixedWindowRateLimiter(limit=0),
+            lambda: ResilientIntegrationClient(
+                transport=FakeTransport(responses=[]),
+                retry_policy=RetryPolicy(),
+                circuit_breaker=CircuitBreaker(),
+                rate_limiter=FixedWindowRateLimiter(limit=1),
+                timeout_seconds=float("nan"),
+            ),
+        ]
+        for index, factory in enumerate(bad):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                factory()
 
     def test_integration_report_is_written_as_json(self) -&gt; None:
         metrics = make_client(
@@ -1220,7 +1417,78 @@ if __name__ == "__main__":
     <text x="380" y="418">改善前：上傳與輪詢在同一執行緒，平台逾時 10 s 讓輪詢週期從 5 s 拉長到 15 s。</text>
     <text x="380" y="438">改善後：平台當機只會讓佇列變長；紅色虛線以上的路徑不呼叫任何外部系統。</text>
   </g>
-</svg><figcaption><strong>架構圖｜閘道器：本地控制路徑與上傳路徑分開</strong>：對應現場案例的改善做法：輪詢與需量控制只寫本地佇列，上傳執行緒經斷路器呼叫能源平台。斷路器保護的是上傳路徑；本地控制不呼叫外部系統，才不會被平台逾時拖慢。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：斷路器狀態變化</h3><p>連續 3 次失敗後由 closed 轉為 open；open 期間直接略過，不發出請求；冷卻 30 秒後進入 half_open 試探一次，失敗則重新開路，成功則關閉並清除失敗計數。時鐘以參數注入，輸出可重現。 冷卻從實際進入 open 時計算，而不是從失敗請求的送出時刻開始。</p><p><a class="button" download href="extensions/python_integration_resilience_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;斷路器：連續失敗後暫停呼叫外部系統，冷卻後試探一次，成功才恢復（標準函式庫，使用模擬時鐘）。&quot;&quot;&quot;
+</svg><figcaption><strong>架構圖｜閘道器：本地控制路徑與上傳路徑分開</strong>：對應現場案例的改善做法：輪詢與需量控制只寫本地佇列，上傳執行緒經斷路器呼叫能源平台。斷路器保護的是上傳路徑；本地控制不呼叫外部系統，才不會被平台逾時拖慢。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 670" role="img" aria-labelledby="dg-irc-title dg-irc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-irc-title">範例專案 ResilientIntegrationClient.call() 的嘗試與重試流程</title>
+  <desc id="dg-irc-desc">call 先做入場保護：circuit_breaker.before_call(now) 再 rate_limiter.allow(now)，被擋下就 blocked 加一並拋出。每次嘗試呼叫 transport.send()：拋出 OSError（TimeoutError、ConnectionError）時 transport_errors 加一並計入斷路器；回傳 2xx 時執行 validate_response()，通過就 record_success() 並回傳，不符就記 schema_error、計入斷路器並拋出；其他狀態碼中只有 5xx 與 408 計入斷路器，400、404、422 與 429 不計入。失敗後判斷還能不能重試：次數未滿，而且狀態碼在 retry_statuses（傳輸例外只看次數）。不能重試就結束。可以重試時再看 request.can_retry()：POST 沒有 idempotency_key 會拋 RetryNotAllowedError。允許時再檢查斷路器是否已開、重試配額是否用完，任一成立就停止並記錄 retry_stopped_circuit_open 或 retry_stopped_rate_limit；否則 retries 加一、sleep(backoff × n) 後回到 send()。結束時回傳最後一次回應，或拋出最後一次的傳輸例外。</desc>
+  <defs>
+    <marker id="dg-irc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="340" y="16" width="280" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="480,96 620,132 480,168 340,132" stroke="#3b82f6"/>
+    <rect class="dg-red" x="650" y="107" width="270" height="50" rx="6" stroke="#d64545"/>
+    <polygon class="dg-blue" points="480,198 620,240 480,282 340,240" stroke="#3b82f6"/>
+    <rect class="dg-green" x="30" y="215" width="280" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="650" y="215" width="270" height="50" rx="6" stroke="#e07b1f"/>
+    <polygon class="dg-blue" points="785,310 915,350 785,390 655,350" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="480,310 620,350 480,390 340,350" stroke="#3b82f6"/>
+    <rect class="dg-red" x="30" y="325" width="280" height="50" rx="6" stroke="#d64545"/>
+    <polygon class="dg-blue" points="480,420 620,460 480,500 340,460" stroke="#3b82f6"/>
+    <rect class="dg-box" x="340" y="590" width="580" height="56" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-irc-arrow)">
+    <line x1="480" y1="66" x2="480" y2="94"/>
+    <line x1="620" y1="132" x2="648" y2="132"/>
+    <line x1="480" y1="168" x2="480" y2="196"/>
+    <line x1="340" y1="240" x2="312" y2="240"/>
+    <line x1="620" y1="240" x2="648" y2="240"/>
+    <line x1="785" y1="265" x2="785" y2="308"/>
+    <line x1="655" y1="350" x2="622" y2="350"/>
+    <line x1="785" y1="390" x2="785" y2="588"/>
+    <line x1="340" y1="350" x2="312" y2="350"/>
+    <line x1="480" y1="390" x2="480" y2="418"/>
+    <line x1="480" y1="500" x2="480" y2="588"/>
+    <polyline points="340,460 18,460 18,132 338,132"/>
+  </g>
+  <polyline points="920,132 944,132 944,288 785,288" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <circle cx="785" cy="288" r="3" fill="currentColor"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="480" y="37" font-weight="700">client.call(request, now_epoch)</text>
+    <text x="480" y="56" font-size="12">before_call() → allow()；擋下就拋出</text>
+    <text x="480" y="137" font-weight="700">send() 拋 OSError？</text>
+    <text x="785" y="128" font-weight="700" fill="#d64545">transport_errors += 1</text>
+    <text x="785" y="147" font-size="12">TimeoutError 等計入斷路器</text>
+    <text x="480" y="245" font-weight="700">狀態碼是 2xx？</text>
+    <text x="170" y="236" font-weight="700" fill="#2f9e5b">validate_response()</text>
+    <text x="170" y="255" font-size="12">通過 record_success()；不符拋出</text>
+    <text x="785" y="236" font-weight="700" fill="#e07b1f">5xx／408 計入斷路器</text>
+    <text x="785" y="255" font-size="12">400、404、422、429 不計入</text>
+    <text x="785" y="347" font-weight="700">還能重試？</text>
+    <text x="785" y="364" font-size="12">次數未滿；狀態碼可重試</text>
+    <text x="480" y="346" font-weight="700">request.can_retry()？</text>
+    <text x="480" y="364" font-size="12">POST 需要 idempotency_key</text>
+    <text x="170" y="346" font-weight="700" fill="#d64545">RetryNotAllowedError</text>
+    <text x="170" y="365" font-size="12">不重送沒有冪等鍵的 POST</text>
+    <text x="480" y="465" font-weight="700">已開路或配額用完？</text>
+    <text x="630" y="613" font-weight="700">結束：回傳最後一次回應，或拋出最後的傳輸例外</text>
+    <text x="630" y="633" font-size="12">events 留下 failed_status_404、retry_stopped_circuit_open、retry_stopped_rate_limit</text>
+    <text x="170" y="432" font-size="12">否：retries += 1、sleep(backoff × n)</text>
+    <text x="170" y="450" font-size="12">再回到 send()</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="626" y="124">是</text>
+    <text x="490" y="186">否</text>
+    <text x="334" y="232" text-anchor="end">是</text>
+    <text x="626" y="232">否</text>
+    <text x="627" y="342">是</text>
+    <text x="795" y="410">否</text>
+    <text x="334" y="342" text-anchor="end">否</text>
+    <text x="490" y="410">是</text>
+    <text x="490" y="520">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜範例專案 call() 的嘗試與重試流程</strong>：對應深度改寫後的 範例程式碼/integration_resilience/src/integration_resilience/client.py。紅框是逾時等傳輸例外（練習 7），橘框標出只有 5xx 與 408 才計入斷路器；最下方的判斷是每次重試前重新檢查斷路器與配額（練習 8）。斷路器冷卻後的試探見上方狀態機與練習 6。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：斷路器狀態變化</h3><p>連續 3 次失敗後由 closed 轉為 open；open 期間直接略過，不發出請求；冷卻 30 秒後進入 half_open 試探一次，失敗則重新開路，成功則關閉並清除失敗計數。時鐘以參數注入，輸出可重現。 冷卻從實際進入 open 時計算，而不是從失敗請求的送出時刻開始。</p><p><a class="button" download href="extensions/python_integration_resilience_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;斷路器：連續失敗後暫停呼叫外部系統，冷卻後試探一次，成功才恢復（標準函式庫，使用模擬時鐘）。&quot;&quot;&quot;
 
 
 class CircuitBreaker:
@@ -1268,7 +1536,7 @@ t= 15s 狀態 open      → 略過（斷路中）          之後 open
 t= 25s 狀態 open      → 略過（斷路中）          之後 open
 t= 41s 狀態 open      → 失敗：能源平台無回應       之後 open
 t= 75s 狀態 open      → 成功：上傳 120 筆      之後 closed
-t= 80s 狀態 closed    → 成功：上傳 120 筆      之後 closed</code></pre><h3>工程現場案例：能源平台當機，閘道器的本地輪詢也跟著變慢</h3><p>某閘道器每 5 秒把資料上傳到雲端能源平台，平台當機時每次上傳都要等 10 秒逾時。上傳與本地輪詢在同一個執行緒，結果 Modbus 輪詢週期從 5 秒拉長到 15 秒，本地的需量控制也受到影響。</p><p>加上斷路器後，連續 3 次失敗就停止上傳嘗試，資料暫存在本地佇列；每 30 秒試探一次，平台恢復後再補傳。範例的時間軸顯示 15 秒與 25 秒時直接略過、41 秒試探失敗重新開路、75 秒試探成功恢復。</p><ol><li>找出所有呼叫外部系統的地方，為每個外部系統各自建立斷路器。</li><li>開路期間把資料寫入本地持久化佇列，恢復後依序補送。</li><li>斷路器狀態變化寫入日誌並告警。</li><li>本地控制與外部上傳分開執行緒或程序，確保外部故障不影響本地控制。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>斷路器、重試與逾時通常一起使用；Python 生態中常見 tenacity（重試）與 pybreaker 等套件。重試要搭配退避與上限，否則會在外部系統恢復時造成大量請求湧入。 <a href="https://docs.python.org/3/library/urllib.request.html">來源：Python 文件：urllib.request（逾時參數）</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 half_open 試探失敗時，不需要等失敗次數達到門檻就重新開路？</p><details><summary>看解答</summary><p>試探失敗代表外部系統仍未恢復，再多試幾次只會增加負擔。half_open 只允許一次試探，失敗立刻回到 open 並重新計算冷卻時間。</p></details></li><li><p>若把 cooldown 改成 60 秒，75 秒時會發生什麼？</p><details><summary>看解答</summary><p>t=10 累積第三次失敗並開路。改成 60 秒後，t=41 還在冷卻期，並未試探或重新開路。t=70 起可試探，但不會自動發出呼叫。本例下一次在 t=75，平台已恢復，試探成功並回到 closed。</p></details></li><li><p>開路期間略過的資料要怎麼處理？</p><details><summary>看解答</summary><p>不能丟棄。應寫入本地持久化佇列（例如 SQLite），恢復後依序補送，並以序號或時間戳讓接收端去重。佇列也要有上限與告警。</p></details></li><li><p>多個執行緒共用同一個斷路器時，範例的寫法安全嗎？</p><details><summary>看解答</summary><p>不安全。state 與 failures 的讀寫不是原子操作，可能有多個執行緒同時進入 half_open 並發出多次試探。多執行緒環境要加鎖。</p></details></li><li><p>時間軸改成 t=0 失敗、t=5 成功、t=10、15、20 連續失敗，之後 t=25、t=41 平台仍未恢復。斷路器何時開路？t=41 會試探嗎？</p><details><summary>看解答</summary><p>t=5 成功會把 failures 歸零，所以 t=0 那次不算進「連續」失敗；要到 t=20 才累積 3 次並開路。t=25 略過；t=41 時 41 − 20 = 21 秒，仍小於冷卻 30 秒，同樣略過，最早要到 t=50 之後的呼叫才會試探。已用 CircuitBreaker 實際執行驗證。</p><p>這也說明門檻計的是「連續」失敗：偶發的單次失敗不會累積到開路。若要改成「時間窗內失敗比例」，需要另外記錄每次結果的時間。</p></details></li></ol></section><!-- extension:end -->
+t= 80s 狀態 closed    → 成功：上傳 120 筆      之後 closed</code></pre><h3>工程現場案例：能源平台當機，閘道器的本地輪詢也跟著變慢</h3><p>某閘道器每 5 秒把資料上傳到雲端能源平台，平台當機時每次上傳都要等 10 秒逾時。上傳與本地輪詢在同一個執行緒，結果 Modbus 輪詢週期從 5 秒拉長到 15 秒，本地的需量控制也受到影響。</p><p>加上斷路器後，連續 3 次失敗就停止上傳嘗試，資料暫存在本地佇列；每 30 秒試探一次，平台恢復後再補傳。範例的時間軸顯示 15 秒與 25 秒時直接略過、41 秒試探失敗重新開路、75 秒試探成功恢復。</p><ol><li>找出所有呼叫外部系統的地方，為每個外部系統各自建立斷路器。</li><li>開路期間把資料寫入本地持久化佇列，恢復後依序補送。</li><li>斷路器狀態變化寫入日誌並告警。</li><li>本地控制與外部上傳分開執行緒或程序，確保外部故障不影響本地控制。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>斷路器、重試與逾時通常一起使用；Python 生態中常見 tenacity（重試）與 pybreaker 等套件。重試要搭配退避與上限，否則會在外部系統恢復時造成大量請求湧入。 <a href="https://docs.python.org/3/library/urllib.request.html">來源：Python 文件：urllib.request（逾時參數）</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 half_open 試探失敗時，不需要等失敗次數達到門檻就重新開路？</p><details><summary>看解答</summary><p>試探失敗代表外部系統仍未恢復，再多試幾次只會增加負擔。half_open 只允許一次試探，失敗立刻回到 open 並重新計算冷卻時間。</p></details></li><li><p>若把 cooldown 改成 60 秒，75 秒時會發生什麼？</p><details><summary>看解答</summary><p>t=10 累積第三次失敗並開路。改成 60 秒後，t=41 還在冷卻期，並未試探或重新開路。t=70 起可試探，但不會自動發出呼叫。本例下一次在 t=75，平台已恢復，試探成功並回到 closed。</p></details></li><li><p>開路期間略過的資料要怎麼處理？</p><details><summary>看解答</summary><p>不能丟棄。應寫入本地持久化佇列（例如 SQLite），恢復後依序補送，並以序號或時間戳讓接收端去重。佇列也要有上限與告警。</p></details></li><li><p>多個執行緒共用同一個斷路器時，範例的寫法安全嗎？</p><details><summary>看解答</summary><p>不安全。state 與 failures 的讀寫不是原子操作，可能有多個執行緒同時進入 half_open 並發出多次試探。多執行緒環境要加鎖。</p></details></li><li><p>時間軸改成 t=0 失敗、t=5 成功、t=10、15、20 連續失敗，之後 t=25、t=41 平台仍未恢復。斷路器何時開路？t=41 會試探嗎？</p><details><summary>看解答</summary><p>t=5 成功會把 failures 歸零，所以 t=0 那次不算進「連續」失敗；要到 t=20 才累積 3 次並開路。t=25 略過；t=41 時 41 − 20 = 21 秒，仍小於冷卻 30 秒，同樣略過，最早要到 t=50 之後的呼叫才會試探。已用 CircuitBreaker 實際執行驗證。</p><p>這也說明門檻計的是「連續」失敗：偶發的單次失敗不會累積到開路。若要改成「時間窗內失敗比例」，需要另外記錄每次結果的時間。</p></details></li><li><p>頁面上方的範例專案（範例程式碼/integration_resilience）中，CircuitBreaker(failure_threshold=1)、RetryPolicy(max_attempts=1)，閘道器第一次回 503、之後都回 200。依序在 now_epoch = 0、10、40、41 呼叫 GET。修正前與修正後（reset_timeout_seconds=30）各得到什麼結果？</p><details><summary>看解答</summary><p>修正前：503、CircuitOpenError、CircuitOpenError、CircuitOpenError。舊版斷路器只有 opened 旗標，開路後 before_call() 永遠拋例外，連一次試探都不送，閘道器恢復了也要重啟程式才能再讀到資料。修正後：503、CircuitOpenError、200、200。t=10 還在 30 秒冷卻期內；t=40 期滿進入 half_open 放行一次試探，成功後回 closed，t=41 正常呼叫。試探若失敗，opened_at 改成當下時間重新冷卻。（新舊實作皆實際執行驗證。）</p></details></li><li><p>同一個範例專案，FakeTransport 依序丟出 TimeoutError、TimeoutError，第三次回 200；RetryPolicy(max_attempts=3)、CircuitBreaker(failure_threshold=5)。修正前後 call() 的結果、attempts 與 failures 各是多少？</p><details><summary>看解答</summary><p>修正前：第一次就把 TimeoutError 直接拋給呼叫端，attempts 為 1、failures 為 0、斷路器 failure_count 為 0，events 是空的。逾時是閘道器最常見的故障，舊版卻完全不重試、不計入斷路器、也不留指標。修正後：第三次成功回 200，attempts 為 3、failures 為 2、transport_errors 為 2，events 為 transport_error_TimeoutError、retry_1、transport_error_TimeoutError、retry_2、success。（新舊實作皆實際執行驗證。）</p></details></li><li><p>同一個範例專案，下游一直回 503、RetryPolicy(max_attempts=5)。情境 A 是 CircuitBreaker(failure_threshold=2)、配額 10；情境 B 是 failure_threshold=10、FixedWindowRateLimiter(limit=3)。修正前後 transport 各被呼叫幾次？</p><details><summary>看解答</summary><p>修正前兩種情境都打了 5 次：重試迴圈不看斷路器，也只在入場時扣一次配額。情境 A 的斷路器在第 2 次就開了，後面 3 次還照打；情境 B 的配額是 3，實際卻送出 5 次。修正後：情境 A 打 2 次，events 結尾是 retry_stopped_circuit_open；情境 B 打 3 次，結尾是 retry_stopped_rate_limit，兩者都回傳最後一次的 503。正文說的「開路不是耗完所有重試才套用」與「每次重試也消耗配額」，就是這兩個檢查。（新舊實作皆實際執行驗證。）</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -1276,7 +1544,7 @@ t= 80s 狀態 closed    → 成功：上傳 120 筆      之後 closed</code></p
       overview: [
         ["overview-boundary", "Overview", "整合邊界要被設計，不是隨手呼叫", "外部 API、PLC gateway、雲端服務都可能慢、錯、限流或改 schema。", "client boundary = policy + transport + schema", "dependency risk is explicit."],
         ["overview-timeout", "Overview", "timeout 是第一個安全契約", "沒有 timeout 的呼叫會拖垮 worker、queue 與 request thread。", "timeout_seconds = 2.0", "waiting budget is bounded."],
-        ["overview-retry", "Overview", "retry 只處理暫時性錯誤", "408、429、502、503、504 可以重試；schema error 或權限錯誤不應盲目重試。", "retry_statuses = (408, 429, 502, 503, 504)", "transient failures are isolated."],
+        ["overview-retry", "Overview", "retry 只處理暫時性錯誤", "408、429、500、502、503、504 可以重試；schema error 或權限錯誤不應盲目重試。TimeoutError、ConnectionError 這類傳輸例外也走同一套重試與斷路計數。", "retry_statuses = (408, 429, 500, 502, 503, 504)", "transient failures are isolated."],
         ["overview-evidence", "Overview", "韌性結果要能成為 release evidence", "attempts、retries、blocked、schema_errors 應寫入更新紀錄或 artifact。", "integration_resilience_report.json", "release decision has evidence."]
       ],
       architecture: [
@@ -1287,38 +1555,38 @@ t= 80s 狀態 closed    → 成功：上傳 120 筆      之後 closed</code></p
       ],
       setup: [
         ["setup-standard", "Setup", "先以標準庫跑通核心行為", "dataclass、Protocol、unittest 足以建立可重複驗收的最小範例。", "python -m unittest discover -s tests -v", "baseline is reproducible."],
-        ["setup-fake", "Setup", "FakeTransport 重現外部故障", "不要依賴真實外部服務來測 retry、circuit 與 schema drift。", "FakeTransport([503, 200])", "failure path is deterministic."],
+        ["setup-fake", "Setup", "FakeTransport 重現外部故障", "不要依賴真實外部服務來測 retry、circuit 與 schema drift。responses 放 IntegrationResponse，放例外物件則改成拋出，可模擬閘道逾時。", "FakeTransport(responses=[TimeoutError(), resp_503, resp_200])", "failure path is deterministic."],
         ["setup-smoke", "Setup", "smoke script 驗證整合閉環", "一支 smoke script 要同時跑 retry、idempotency、circuit、schema 與 evidence report。", "python scripts/run_integration_resilience_smoke.py", "integration path is executable."],
         ["setup-path", "Setup", "範例路徑要固定", "教材範例使用 PYTHONPATH=src，讓學生清楚知道 package import boundary。", "PYTHONPATH=src", "imports are predictable."]
       ],
       configuration: [
         ["config-timeout", "Configuration", "timeout 要比上游 SLA 更小", "避免單一依賴耗盡 worker；現場 gateway 也要搭配 polling interval。", "timeout_seconds = 2.0", "latency budget is controlled."],
         ["config-attempts", "Configuration", "max_attempts 要限制總等待時間", "每次 retry 都會消耗 queue 與外部依賴容量。", "max_attempts = 3", "retry storm is reduced."],
-        ["config-rate", "Configuration", "rate limit 保護外部服務", "對工業場域，過高 polling 會壓垮 gateway 或造成現場網路噪音。", "limit = 60 per minute", "dependency load is bounded."],
-        ["config-circuit", "Configuration", "circuit threshold 要對齊 fail-safe", "連續失敗後快速失敗，讓上層轉 degraded、告警或 fallback。", "failure_threshold = 2", "fail-safe behavior is explicit."]
+        ["config-rate", "Configuration", "rate limit 保護外部服務", "對工業場域，過高 polling 會壓垮 gateway 或造成現場網路噪音。配額以下游嘗試計算，重試也要消耗；用完就停止重試並記錄 retry_stopped_rate_limit。", "FixedWindowRateLimiter(limit=60, window_seconds=60)", "retries cannot exceed the budget."],
+        ["config-circuit", "Configuration", "circuit threshold 要對齊 fail-safe", "連續可用性失敗（5xx、408、逾時）後快速失敗，讓上層轉 degraded、告警或 fallback；400／404 與 429 不計入。冷卻期滿放行一次試探，成功才回 closed。", "CircuitBreaker(failure_threshold=2, reset_timeout_seconds=30)", "open -> half_open -> closed is explicit."]
       ],
       example: [
-        ["example-client", "Example", "ResilientIntegrationClient 管理呼叫流程", "client 先做 rate limit 與 circuit 檢查，再送 transport，最後驗證 schema。", "client.call(request, now_epoch)", "call flow is centralized."],
+        ["example-client", "Example", "ResilientIntegrationClient 管理呼叫流程", "client 先做 circuit 與 rate limit 檢查，再送 transport，最後驗證 schema；每次重試前重新檢查兩者，開路後不再打下游。", "client.call(request, now_epoch)", "call flow is centralized."],
         ["example-retry", "Example", "503 後成功要保留 attempt_count", "retry 成功不是隱藏錯誤；attempt_count 與 metrics 要留下證據。", "503 -> retry -> 200", "transient recovery is visible."],
         ["example-write", "Example", "POST 寫入需要 idempotency key", "重試寫入類命令前，必須知道重送是否會造成重複副作用。", "idempotency_key='write-1'", "write retry is safe."],
         ["example-report", "Example", "IntegrationReport 彙整 release evidence", "報告包含 policy version、timeout、max attempts、schema validation 與 metrics。", "write_integration_report(path, report)", "evidence is persisted."]
       ],
       verification: [
         ["verify-compile", "Verification", "py_compile 先排除語法錯誤", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python -m py_compile src/integration_resilience/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "unittest 覆蓋失敗控制面", "測試要包含 retry 成功、非冪等 POST 拒絕、circuit open、rate limit 與 schema error。", "python -m unittest discover -s tests -v", "policy regressions are caught."],
+        ["verify-unit", "Verification", "unittest 覆蓋失敗控制面", "測試要包含 retry 成功、非冪等 POST 拒絕、circuit open 與 half-open 恢復、逾時、4xx 不開路、重試消耗配額、設定檢查與 schema error，共 13 項。", "python -m unittest discover -s tests -v", "Ran 13 tests ... OK"],
         ["verify-smoke", "Verification", "smoke script 驗收跨元件路徑", "smoke 應輸出固定成功訊息，方便 CI/CD gate 與 release note 引用。", "integration resilience smoke passed", "release smoke is clear."],
         ["verify-html", "Verification", "HTML 教材也要做 script parse", "互動教材改版後，用 Node 解析 script，避免卡片或搜尋功能中斷。", "new Function(script)", "tutorial scripts parse."]
       ],
       troubleshooting: [
         ["trouble-timeout", "Troubleshooting", "timeout 太長會拖垮 worker", "縮短 timeout、降低 max_attempts，或把呼叫放入 bounded queue。", "timeout * attempts <= SLA", "system remains responsive."],
         ["trouble-429", "Troubleshooting", "429 代表上游限流", "不要只增加 retry；應降低 polling interval 或加入 token bucket。", "rate limiter before transport", "upstream is protected."],
-        ["trouble-circuit", "Troubleshooting", "circuit open 是保護，不是成功", "開路時應回 degraded、發告警、觸發 runbook，而不是吞掉錯誤。", "CircuitOpenError -> alert", "failure is visible."],
+        ["trouble-circuit", "Troubleshooting", "circuit open 是保護，不是成功", "開路時應回 degraded、發告警、觸發 runbook，而不是吞掉錯誤。一直不恢復時看 breaker.state 與 opened_at：冷卻期內全部擋下，試探失敗會重新計時。", "CircuitOpenError -> alert; breaker.state", "failure is visible."],
         ["trouble-schema", "Troubleshooting", "schema drift 不應重試", "回應格式不符通常是版本或契約問題，應阻擋 release 或協調上游。", "schema_error != transient", "contract mismatch is escalated."]
       ],
       bestPractices: [
         ["best-budget", "Best", "先算總等待預算", "timeout、attempts、backoff 要一起看，不能只看單一參數。", "total_wait <= caller_sla", "latency remains bounded."],
         ["best-idempotency", "Best", "寫入整合先定義冪等語意", "API、MQTT command、gateway write 都要知道重送是否安全。", "idempotency key or no retry", "duplicate writes are avoided."],
-        ["best-observe", "Best", "metrics 與 logs 要能分辨錯誤類型", "timeout、429、5xx、schema_error、circuit_open 需要不同 runbook。", "error_type in logs", "triage is faster."],
+        ["best-observe", "Best", "metrics 與 logs 要能分辨錯誤類型", "timeout、429、5xx、schema_error、circuit_open 需要不同 runbook。範例的 events 會留下 transport_error_TimeoutError、failed_status_404、retry_stopped_circuit_open 等可分辨的紀錄。", "metrics.events / transport_errors", "triage is faster."],
         ["best-industrial", "Best", "工業整合要納入 fail-safe", "外部設備不可用時，要明確處理 alarm、fallback output、手動接管與維護通知。", "degraded -> alarm -> fail-safe", "engineering safety is explicit."]
       ]
     };
