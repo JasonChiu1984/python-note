@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-labelledby="dg-wff-title dg-wff-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-wff-title">stream() 對每筆事件的送出判斷</title>
-  <desc id="dg-wff-desc">對應延伸範例的 stream()。依序取出下一筆事件的 id 與資料；沒有下一筆時送出 retry: 5000 並結束。先看 id 是否小於或等於瀏覽器帶來的 Last-Event-ID，是就略過，因為已經送過。再看數值與上一次送出的值相差是否小於 0.25，是就略過以減少前端重繪；重連後 last_sent 從空開始，所以第一筆一定送出。兩項都不成立時，以 sse() 送出 id、event 與 data 三行加一個空行，並把 last_sent 更新為這筆的值，然後取下一筆。被略過的事件之後不會補送，所以最後一段變化太小時畫面會停在舊值；正式做法要加最長間隔心跳，或在結尾補送最後一筆。</desc>
+  <desc id="dg-wff-desc">對應延伸範例的 stream()。依序取出下一筆事件的 id 與資料；沒有下一筆時送出 retry: 5000 並結束。先看 id 是否小於或等於瀏覽器帶來的 Last-Event-ID，是就略過，因為已經送過。再看數值與上一次送出的值相差是否小於 0.25，是就略過以減少前端重繪；新連線的 last_sent 從空開始，所以第一筆一定送出。兩項都不成立時，以 sse() 送出 id、event 與 data 三行加一個空行，並把 last_sent 更新為這筆的值，然後取下一筆。被略過的事件之後不會補送：Last-Event-ID 為 4 時送出 5 與 8，剛好收到最後一筆；若續接點是 5，只會送出 6，id 7、8 都被略過，畫面停在 22.6。要補上這個缺口，可在結尾補送最後一筆被略過的事件，或設定最長送出間隔。</desc>
   <defs>
     <marker id="dg-wff-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -38,15 +38,15 @@
     <text x="780" y="124" font-size="12">取下一筆</text>
     <text x="780" y="197" font-weight="700">略過：變化太小</text>
     <text x="780" y="214" font-size="12">取下一筆（之後不補送）</text>
-    <text x="450" y="368" font-weight="700">缺口：被略過的最後一筆不會再送</text>
-    <text x="450" y="388" font-size="12">重連 Last-Event-ID: 5 時只送 id 6（22.6），id 7、8 被略過；要加最長間隔心跳，或在結尾補送最後一筆</text>
+    <text x="450" y="368" font-weight="700">Last-Event-ID: 4 → 送 5、8，剛好收到最後一筆；續接點是 5 → 只送 6</text>
+    <text x="450" y="388" font-size="12">id 7、8 與 22.6 相差都 &lt; 0.25，畫面停在 22.6：要在結尾補送最後一筆被略過的事件，或設定最長送出間隔</text>
   </g>
   <g fill="currentColor" font-size="12">
     <text x="610" y="24">沒有下一筆</text>
     <text x="630" y="102">是</text>
     <text x="458" y="158">否</text>
     <text x="630" y="192">是</text>
-    <text x="458" y="250">否（重連後第一筆必送）</text>
+    <text x="458" y="250">否（新連線第一筆必送）</text>
     <text x="232" y="170" text-anchor="end">下一筆</text>
   </g>
 </svg>

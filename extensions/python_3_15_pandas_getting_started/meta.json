@@ -53,6 +53,24 @@
   {
    "q": "為什麼 value 用 Float64（大寫 F）而不是 float64？",
    "a": "<p>Float64 是 pandas 的可空擴充型別，缺值以 &lt;NA&gt; 表示，和整數、布林的可空型別行為一致；float64 只能用 NaN。在需要區分「缺值」與運算結果 NaN 的報表中，可空型別比較清楚。</p>"
+  },
+  {
+   "q": "完全不給參數，只用 pd.read_csv(StringIO(RAW)) 讀同一份資料，四個欄位各會變成什麼型別？為什麼 001 變成 1.0 而不是案例說的整數 1？",
+   "a": "<p>pandas 3.1.1 實測：ts 與 quality 是 str，point_id 與 value 是 float64；point_id 依序為 1.0（4 筆）與 NaN（4 筆）。NA 先被預設缺值表當成缺值，整數欄一有缺值就只能用 float64 表示，所以 001 變成 1.0。若檔案沒有 NA 代碼，例如只有 001、002，point_id 會推斷成 int64，也就是案例中的整數 1（已實際執行驗證）。</p><p>兩種結果都丟掉了前導零，而且 ts 沒有 parse_dates 只是字串，resample 會直接失敗。所以欄位契約要逐欄寫明，不能靠推斷。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "趨勢 CSV 從讀檔到 15 分鐘寬表的處理流程",
+   "file": "diagram-pipeline-flow.svg",
+   "caption": "對應範例的主流程：欄位契約保住 001 與 NA 兩個代碼，comm_fail 不進平均但留在有效比例的分母。左側紅框是案例的失敗路徑：用預設缺值表時，CHW_SUPPLY 整組被 groupby 靜默排除，不會有任何錯誤訊息。"
+  },
+  {
+   "kind": "architecture",
+   "title": "7 筆良好讀值如何變成 2 列 × 4 欄的寬表",
+   "file": "diagram-reshape-arch.svg",
+   "caption": "對應範例輸出的每一格：長表依點位與 15 分鐘區間分組，再 unstack 成一個區間一列。AHU1_SAT 08:15 的平均只來自 1 筆，所以寬表一定要把 count 和 mean 一起輸出。"
   }
  ]
 }

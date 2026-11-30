@@ -734,7 +734,123 @@ fig.tight_layout()`,
     loadSampleCsv();
     render();
   </script>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本節把前面的讀檔契約延伸到 BAS 趨勢資料最常做的三件事：只用品質良好的資料、重取樣成 15 分鐘平均，以及轉成一個點位一欄的寬表，並同時保留每個區間的有效筆數。</p><h3>可實跑範例：BAS 趨勢資料：dtype、品質篩選與 15 分鐘寬表</h3><p>範例需要 pandas 3.x（本頁輸出以 pandas 3.1.1 產生）。point_id 明確指定為 string 並關閉預設缺值，保住 001 與 NA 兩個點位代碼；只有 value 欄的空白視為缺值。重取樣同時輸出 mean 與 count，讓讀報表的人知道每格平均是幾筆資料算出來的。</p><p><a class="button" download href="extensions/python_3_15_pandas_getting_started/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 pandas 整理 BAS 趨勢資料：明確 dtype、缺值規則、15 分鐘重取樣、寬表轉換（需 pandas 3.x）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本節把前面的讀檔契約延伸到 BAS 趨勢資料最常做的三件事：只用品質良好的資料、重取樣成 15 分鐘平均，以及轉成一個點位一欄的寬表，並同時保留每個區間的有效筆數。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-pdf-title dg-pdf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-pdf-title">趨勢 CSV 從讀檔到 15 分鐘寬表的處理流程</title>
+  <desc id="dg-pdf-desc">對應延伸範例。原始 CSV 有 8 筆，含 ts、point_id、value、quality 四欄。read_csv 依欄位契約讀檔：point_id 指定為 string 並關閉預設缺值，所以 001 保留前導零、NA 保留為代碼；只有 value 欄的空白視為缺值。若改用預設缺值表，NA 會變成缺值，map 之後 point 也是缺值，groupby 靜默排除這 4 筆，寬表只剩 AHU1_SAT，而且沒有錯誤訊息。接著以對照表把 point_id 轉成點位名稱，再判斷 quality 是否為 good；08:09:40 那筆 comm_fail 被排除在平均之外，但仍留在有效比例的分母。剩下 7 筆依點位分組、以 15 分鐘重取樣，同時計算 mean 與 count，再 unstack 成一個點位一組欄的寬表。最後輸出寬表與有效資料比例：AHU1_SAT 為 0.75，CHW_SUPPLY 為 1.0。</desc>
+  <defs>
+    <marker id="dg-pdf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="290" y="12" width="320" height="44" rx="6"/>
+    <rect class="dg-box dg-blue" x="290" y="80" width="320" height="62" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="290" y="166" width="320" height="44" rx="6"/>
+    <polygon class="dg-box" points="450,234 600,262 450,290 300,262"/>
+    <rect class="dg-box dg-blue" x="290" y="314" width="320" height="56" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="680" y="240" width="200" height="44" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="20" y="80" width="220" height="104" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="290" y="396" width="320" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-pdf-arrow)">
+    <line x1="450" y1="56" x2="450" y2="78"/>
+    <line x1="450" y1="142" x2="450" y2="164"/>
+    <line x1="450" y1="210" x2="450" y2="232"/>
+    <line x1="600" y1="262" x2="678" y2="262"/>
+    <line x1="450" y1="290" x2="450" y2="312"/>
+    <line x1="450" y1="370" x2="450" y2="394"/>
+    <polyline points="780,284 780,424 612,424"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="6 4">
+    <line x1="288" y1="111" x2="242" y2="111"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="31" font-weight="700">原始 CSV：8 筆</text>
+    <text x="450" y="48" font-size="12">ts, point_id, value, quality</text>
+    <text x="450" y="100" font-weight="700">read_csv() 依欄位契約</text>
+    <text x="450" y="117" font-size="12">point_id: string、keep_default_na=False</text>
+    <text x="450" y="133" font-size="12">只有 value 的空白算缺值：001、NA 都保住</text>
+    <text x="450" y="193" font-weight="700">point_id.map() → 點位名稱</text>
+    <text x="450" y="267" font-weight="700">quality == "good"？</text>
+    <text x="780" y="259" font-weight="700">comm_fail 1 筆排除</text>
+    <text x="780" y="276" font-size="12">不進平均，仍留在分母</text>
+    <text x="450" y="337" font-weight="700">groupby(point).resample("15min")</text>
+    <text x="450" y="356" font-size="12">agg(["mean", "count"]) → unstack → 寬表</text>
+    <text x="450" y="419" font-weight="700">輸出寬表＋有效資料比例</text>
+    <text x="450" y="438" font-size="12">AHU1_SAT 0.75（3／4）、CHW_SUPPLY 1.0（4／4）</text>
+    <text x="130" y="104" font-weight="700">若用預設缺值表</text>
+    <text x="130" y="124" font-size="12">NA → &lt;NA&gt;，map 後也是缺值</text>
+    <text x="130" y="144" font-size="12">groupby 靜默排除 4 筆</text>
+    <text x="130" y="164" font-size="12">寬表只剩 AHU1_SAT，不報錯</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="615" y="254">否</text>
+    <text x="458" y="306">是：7 筆</text>
+    <text x="772" y="360" text-anchor="end">比例分母用全部 8 筆</text>
+  </g>
+</svg><figcaption><strong>流程圖｜趨勢 CSV 從讀檔到 15 分鐘寬表的處理流程</strong>：對應範例的主流程：欄位契約保住 001 與 NA 兩個代碼，comm_fail 不進平均但留在有效比例的分母。左側紅框是案例的失敗路徑：用預設缺值表時，CHW_SUPPLY 整組被 groupby 靜默排除，不會有任何錯誤訊息。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-labelledby="dg-prs-title dg-prs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-prs-title">7 筆良好讀值如何變成 2 列 × 4 欄的寬表</title>
+  <desc id="dg-prs-desc">對應延伸範例的輸出。左邊是篩選後的長表，每列一筆讀值，共 7 筆。中間依點位與 15 分鐘區間分成四格：AHU1_SAT 在 08:00 區間有 22.4 與 22.6 兩筆，平均 22.5、count 2，08:09:40 的 comm_fail 已被排除；AHU1_SAT 在 08:15 區間只有 23.1 一筆，平均 23.1、count 1；CHW_SUPPLY 在 08:00 區間有 12.8 與 12.9，平均 12.85、count 2；CHW_SUPPLY 在 08:15 區間有 13.4 與 13.3，平均 13.35、count 2。右邊 unstack 後，每個區間一列、每個點位的 mean 與 count 各一欄，共 2 列 4 欄。AHU1_SAT 08:15 的平均只由 1 筆算出，若規定少於 2 筆顯示缺值，用 where(count &gt;= 2) 處理。</desc>
+  <defs>
+    <marker id="dg-prs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="40" width="220" height="280" rx="6"/>
+    <rect class="dg-box dg-blue" x="300" y="40" width="260" height="62" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="300" y="186" width="260" height="62" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="300" y="258" width="260" height="62" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="620" y="40" width="260" height="280" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="300" y="112" width="260" height="62" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="20" y="344" width="860" height="56" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-prs-arrow)">
+    <line x1="240" y1="180" x2="298" y2="180"/>
+    <line x1="560" y1="180" x2="618" y2="180"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="130" y="30" font-weight="700">長表（good）7 筆</text>
+    <text x="430" y="30" font-weight="700">點位 × 15 分鐘區間</text>
+    <text x="750" y="30" font-weight="700">寬表：2 列 × 4 欄</text>
+    <text x="430" y="63" font-weight="700">AHU1_SAT　08:00</text>
+    <text x="430" y="81" font-size="12">22.4、22.6 → mean 22.5、count 2</text>
+    <text x="430" y="96" font-size="12">08:09:40 comm_fail 已排除</text>
+    <text x="430" y="135" font-weight="700">AHU1_SAT　08:15</text>
+    <text x="430" y="153" font-size="12">23.1 → mean 23.1、count 1</text>
+    <text x="430" y="168" font-size="12">只有 1 筆，讀報表要看 count</text>
+    <text x="430" y="209" font-weight="700">CHW_SUPPLY　08:00</text>
+    <text x="430" y="227" font-size="12">12.8、12.9 → mean 12.85、count 2</text>
+    <text x="430" y="281" font-weight="700">CHW_SUPPLY　08:15</text>
+    <text x="430" y="299" font-size="12">13.4、13.3 → mean 13.35、count 2</text>
+    <text x="450" y="366" font-weight="700">平均旁一定要附 count：AHU1_SAT 08:15 的 23.1 只來自 1 筆</text>
+    <text x="450" y="386" font-size="12">若規定少於 2 筆顯示缺值：wide[mean 欄].where(wide[count 欄] &gt;= 2)</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="32" y="66">ts　　point　　value</text>
+    <text x="32" y="92">08:00:05　AHU1_SAT　22.4</text>
+    <text x="32" y="114">08:04:58　AHU1_SAT　22.6</text>
+    <text x="32" y="136">08:15:02　AHU1_SAT　23.1</text>
+    <text x="32" y="158">08:00:10　CHW_SUPPLY　12.8</text>
+    <text x="32" y="180">08:05:12　CHW_SUPPLY　12.9</text>
+    <text x="32" y="202">08:15:30　CHW_SUPPLY　13.4</text>
+    <text x="32" y="224">08:20:00　CHW_SUPPLY　13.3</text>
+    <text x="32" y="260">每列一筆讀值；</text>
+    <text x="32" y="280">點位名稱已由 point_id 對照</text>
+    <text x="632" y="66">欄：AHU1_SAT_mean、</text>
+    <text x="632" y="84">CHW_SUPPLY_mean、</text>
+    <text x="632" y="102">AHU1_SAT_count、</text>
+    <text x="632" y="120">CHW_SUPPLY_count</text>
+    <text x="632" y="160">08:00　22.5　12.85　2　2</text>
+    <text x="632" y="190">08:15　23.1　13.35　1　2</text>
+    <text x="632" y="240">每個區間一列；</text>
+    <text x="632" y="260">每個點位的 mean、count 各一欄</text>
+  </g>
+</svg><figcaption><strong>架構圖｜7 筆良好讀值如何變成 2 列 × 4 欄的寬表</strong>：對應範例輸出的每一格：長表依點位與 15 分鐘區間分組，再 unstack 成一個區間一列。AHU1_SAT 08:15 的平均只來自 1 筆，所以寬表一定要把 count 和 mean 一起輸出。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：BAS 趨勢資料：dtype、品質篩選與 15 分鐘寬表</h3><p>範例需要 pandas 3.x（本頁輸出以 pandas 3.1.1 產生）。point_id 明確指定為 string 並關閉預設缺值，保住 001 與 NA 兩個點位代碼；只有 value 欄的空白視為缺值。重取樣同時輸出 mean 與 count，讓讀報表的人知道每格平均是幾筆資料算出來的。</p><p><a class="button" download href="extensions/python_3_15_pandas_getting_started/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 pandas 整理 BAS 趨勢資料：明確 dtype、缺值規則、15 分鐘重取樣、寬表轉換（需 pandas 3.x）。&quot;&quot;&quot;
 from io import StringIO
 
 import pandas as pd
@@ -779,6 +895,6 @@ ts
 2026-11-20 08:00:00           22.5            12.85               2                 2
 2026-11-20 08:15:00           23.1            13.35               1                 2
 有效資料比例： {&#x27;AHU1_SAT&#x27;: 0.75, &#x27;CHW_SUPPLY&#x27;: 1.0}
-comm_fail 筆數： 1</code></pre><h3>工程現場案例：點位代碼 NA 被讀成缺值，冰水溫度整欄消失</h3><p>某專案的點位代碼採三碼縮寫，其中冰水供水溫度的代碼剛好是 NA。用 pd.read_csv() 預設參數讀檔時，pandas 把 NA 當成缺值，這個點位的所有資料都變成空值，groupby 時直接被排除，報表少了一個關鍵點位卻沒有任何錯誤訊息。</p><p>另一個點位 001 被推斷成整數 1，與另一棟大樓的點位 1 混在一起。範例以 dtype 與 keep_default_na=False 明確定義欄位契約，並把 comm_fail 的資料排除在平均之外，同時輸出有效資料比例，讓資料品質問題浮上檯面。</p><ol><li>為每個匯出檔建立欄位契約：哪些欄位是代碼（string）、哪些是量測值（Float64）、缺值字串是什麼。</li><li>讀檔後立即檢查 dtypes 與代碼清單，與點位表比對。</li><li>依 quality 欄篩選後再計算，並保留 count 或有效比例。</li><li>把契約寫成函式與測試，換新版本 pandas 時先跑一次歷史樣本。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 pandas 最新版為 3.1.1。pandas 3 起字串欄預設推斷為專用的字串型別，且全面採用 Copy-on-Write；以往依賴「修改切片會改到原表」或 object 字串欄的程式要重新測試。範例輸出也可看到時間欄解析為 datetime64[us]。 <a href="https://pypi.org/project/pandas/">來源：PyPI：pandas</a> <a href="https://pandas.pydata.org/docs/">來源：pandas 官方文件</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 read_csv() 的 keep_default_na=False 拿掉，point_id 欄會發生什麼事？</p><details><summary>看解答</summary><p>NA 會被當成缺值，CHW_SUPPLY 的 4 筆資料 point_id 變成 &lt;NA&gt;，map() 後 point 也是缺值，groupby 會排除它們，寬表只剩 AHU1_SAT。</p></details></li><li><p>08:00 區間的 AHU1_SAT 平均為什麼是 22.5，而不是把 3 筆都算進去？</p><details><summary>看解答</summary><p>08:09:40 那筆 quality 為 comm_fail 且 value 為空，已在 good 篩選時排除，所以只有 22.4 與 22.6 兩筆，平均 22.5，count 為 2。</p></details></li><li><p>如果要把 15 分鐘平均改成「區間內有效筆數少於 2 筆就顯示缺值」，要怎麼改？</p><details><summary>看解答</summary><p>先算出 mean 與 count，再用 wide[mean_col] = wide[mean_col].where(wide[count_col] &gt;= 2)。範例中 08:15 的 AHU1_SAT 只有 1 筆，會變成缺值。</p></details></li><li><p>為什麼 value 用 Float64（大寫 F）而不是 float64？</p><details><summary>看解答</summary><p>Float64 是 pandas 的可空擴充型別，缺值以 &lt;NA&gt; 表示，和整數、布林的可空型別行為一致；float64 只能用 NaN。在需要區分「缺值」與運算結果 NaN 的報表中，可空型別比較清楚。</p></details></li></ol></section><!-- extension:end -->
+comm_fail 筆數： 1</code></pre><h3>工程現場案例：點位代碼 NA 被讀成缺值，冰水溫度整欄消失</h3><p>某專案的點位代碼採三碼縮寫，其中冰水供水溫度的代碼剛好是 NA。用 pd.read_csv() 預設參數讀檔時，pandas 把 NA 當成缺值，這個點位的所有資料都變成空值，groupby 時直接被排除，報表少了一個關鍵點位卻沒有任何錯誤訊息。</p><p>另一個點位 001 被推斷成整數 1，與另一棟大樓的點位 1 混在一起。範例以 dtype 與 keep_default_na=False 明確定義欄位契約，並把 comm_fail 的資料排除在平均之外，同時輸出有效資料比例，讓資料品質問題浮上檯面。</p><ol><li>為每個匯出檔建立欄位契約：哪些欄位是代碼（string）、哪些是量測值（Float64）、缺值字串是什麼。</li><li>讀檔後立即檢查 dtypes 與代碼清單，與點位表比對。</li><li>依 quality 欄篩選後再計算，並保留 count 或有效比例。</li><li>把契約寫成函式與測試，換新版本 pandas 時先跑一次歷史樣本。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 pandas 最新版為 3.1.1。pandas 3 起字串欄預設推斷為專用的字串型別，且全面採用 Copy-on-Write；以往依賴「修改切片會改到原表」或 object 字串欄的程式要重新測試。範例輸出也可看到時間欄解析為 datetime64[us]。 <a href="https://pypi.org/project/pandas/">來源：PyPI：pandas</a> <a href="https://pandas.pydata.org/docs/">來源：pandas 官方文件</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 read_csv() 的 keep_default_na=False 拿掉，point_id 欄會發生什麼事？</p><details><summary>看解答</summary><p>NA 會被當成缺值，CHW_SUPPLY 的 4 筆資料 point_id 變成 &lt;NA&gt;，map() 後 point 也是缺值，groupby 會排除它們，寬表只剩 AHU1_SAT。</p></details></li><li><p>08:00 區間的 AHU1_SAT 平均為什麼是 22.5，而不是把 3 筆都算進去？</p><details><summary>看解答</summary><p>08:09:40 那筆 quality 為 comm_fail 且 value 為空，已在 good 篩選時排除，所以只有 22.4 與 22.6 兩筆，平均 22.5，count 為 2。</p></details></li><li><p>如果要把 15 分鐘平均改成「區間內有效筆數少於 2 筆就顯示缺值」，要怎麼改？</p><details><summary>看解答</summary><p>先算出 mean 與 count，再用 wide[mean_col] = wide[mean_col].where(wide[count_col] &gt;= 2)。範例中 08:15 的 AHU1_SAT 只有 1 筆，會變成缺值。</p></details></li><li><p>為什麼 value 用 Float64（大寫 F）而不是 float64？</p><details><summary>看解答</summary><p>Float64 是 pandas 的可空擴充型別，缺值以 &lt;NA&gt; 表示，和整數、布林的可空型別行為一致；float64 只能用 NaN。在需要區分「缺值」與運算結果 NaN 的報表中，可空型別比較清楚。</p></details></li><li><p>完全不給參數，只用 pd.read_csv(StringIO(RAW)) 讀同一份資料，四個欄位各會變成什麼型別？為什麼 001 變成 1.0 而不是案例說的整數 1？</p><details><summary>看解答</summary><p>pandas 3.1.1 實測：ts 與 quality 是 str，point_id 與 value 是 float64；point_id 依序為 1.0（4 筆）與 NaN（4 筆）。NA 先被預設缺值表當成缺值，整數欄一有缺值就只能用 float64 表示，所以 001 變成 1.0。若檔案沒有 NA 代碼，例如只有 001、002，point_id 會推斷成 int64，也就是案例中的整數 1（已實際執行驗證）。</p><p>兩種結果都丟掉了前導零，而且 ts 沒有 parse_dates 只是字串，resample 會直接失敗。所以欄位契約要逐欄寫明，不能靠推斷。</p></details></li></ol></section><!-- extension:end -->
 </body>
 </html>

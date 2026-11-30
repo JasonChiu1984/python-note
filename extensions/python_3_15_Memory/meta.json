@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "min_python": [
   3,
   15
@@ -16,7 +16,7 @@
    "改成每個點位一個 array('d') 加一個共用的時間軸後，記憶體降到原本的幾十分之一。設定類資料則改用 frozendict：不會被意外修改，又能當作快取鍵，避免同樣的點位設定被重複解析。"
   ],
   "steps": [
-   "用 tracemalloc 或 Tachyon 找出記憶體最大的資料結構，不要憑感覺優化。",
+   "用 tracemalloc 找出記憶體最大的資料結構，不要憑感覺優化；Tachyon（profiling.sampling）是時間取樣剖析器，模式只有 wall、cpu、gil、exception，用來找 CPU 與等待熱點，不量記憶體配置。",
    "大量同型數值改用 array、NumPy 或 pandas 欄位，而不是物件清單。",
    "不變的設定用 frozendict 或 frozen dataclass，並當作快取鍵重用解析結果。",
    "在部署環境的記憶體上限下做壓力測試，記錄峰值。"
@@ -49,6 +49,24 @@
   {
    "q": "tracemalloc.get_traced_memory() 回傳的 current 與 peak 有什麼差別？範例為什麼用 current？",
    "a": "<p>current 是目前仍配置中的記憶體，peak 是追蹤期間的最高值。範例要比較建好的資料結構常駐大小，所以用 current；若要知道建構過程（例如產生器、暫存清單）的瞬間需求，就看 peak。</p>"
+  },
+  {
+   "q": "案例是 200 個點位、一週、每分鐘一筆，共 2,016,000 筆。依範例在 CPython 3.15.2 量到的每筆大小，三種結構各約需多少記憶體？改成每點位一個 array('d') 加一條共用時間軸呢？",
+   "a": "<p>範例的 current 除以 10 萬筆，每筆約 list[float] 32 B、array('d') 8.2 B、list[dict] 247.6 B。乘上 2,016,000 筆約為 61.5 MiB、15.7 MiB、476.1 MiB（已實際執行驗證）。這只是建好後的常駐量；建構時的 peak、其他程序與作業系統都要算進去，所以 1 GB 主機會在 476 MiB 之外再被推過上限。</p><p>200 個 array('d') 各 10,080 筆，加一條 10,080 筆的 8 bytes 時間軸，約 (200 + 1) × 10,080 × 8 B ≈ 15.5 MiB，約是 list[dict] 的 1/31，符合案例「降到原本的幾十分之一」。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "每筆讀值在三種結構中的記憶體佈局",
+   "file": "diagram-layout-arch.svg",
+   "caption": "對應範例的三種結構：list[float] 每筆是指標加 float 物件；array('d') 直接存 8 bytes 數值；list[dict] 每筆多一個字典和 int、float 兩個物件，所以是 list[float] 的 7.7 倍。數字為 CPython 3.15.2 x86-64 的量測，換平台請比倍數。"
+  },
+  {
+   "kind": "flow",
+   "title": "報表程式記憶體過高時的處理流程",
+   "file": "diagram-triage-flow.svg",
+   "caption": "對應現場案例的步驟：先用 tracemalloc 分辨常駐（current）與建構峰值（peak），再依資料型態選 array／NumPy 或 frozendict 快取，最後在部署上限下壓測。Tachyon 只取樣時間，不能用來找記憶體大戶。"
   }
  ]
 }
