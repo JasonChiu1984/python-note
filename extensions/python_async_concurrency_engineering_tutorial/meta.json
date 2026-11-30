@@ -53,6 +53,10 @@
   {
    "q": "把 gather(*tasks, return_exceptions=True) 換成 asyncio.TaskGroup，逐一 create_task。M05 逾時時會發生什麼？",
    "a": "<p>TaskGroup 會取消組內其他尚未完成的任務，離開 async with 時丟出 ExceptionGroup，裡面包著 TimeoutError；main() 走不到印出結果的那幾行。範例中其他 7 台在 0.01 秒就完成了，所以只是拿不到彙整結果；若還有讀取中的設備，它們會被取消（另以小程式實測：仍在 sleep 的任務 cancelled() 為 True）。TaskGroup 適合「一個失敗整組就沒意義」的工作；輪詢多台設備、要保留部分結果時用 gather(return_exceptions=True)，或在每個任務內自行捕捉例外。可用 <code>except* TimeoutError</code> 分辨例外種類。</p>"
+  },
+  {
+   "q": "範例專案 AsyncWorkerPipeline 使用預設 worker_count=3、max_queue_size=8，而 handler 全部卡在同一個 asyncio.Event 上（尚未 set）。把 admission_timeout 設為 0.05 秒後逐筆 submit，第幾次 submit 會丟出 TimeoutError？metrics.submitted 是多少？若改成 worker_count=1、max_queue_size=1 呢？",
+   "a": "<p>預設值時第 12 次 submit 逾時，metrics.submitted 為 11：3 個 worker 各從佇列取走 1 筆並卡在 handler 裡，佇列再放滿 8 筆，所以能被接受的筆數是 worker 數 ＋ 佇列容量 ＝ 3 ＋ 8 ＝ 11。逾時的那一筆沒有進入佇列，submitted 只在 Queue.put() 成功後才加 1，不會被算進去。</p><p>worker_count=1、max_queue_size=1 時第 3 次 submit 才逾時，submitted 為 2；這正是範例測試 test_queue_maxsize_creates_backpressure 的情境。估算背壓時若只看 maxsize，會少算 worker 手上的那幾筆（以上數字已用 CPython 3.13 與 3.15.2 實際執行驗證）。</p>"
   }
  ],
  "diagrams": [

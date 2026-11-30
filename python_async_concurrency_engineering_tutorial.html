@@ -516,7 +516,8 @@ async def run_pipeline(
     except BaseException:
         await pipeline.abort()
         raise
-    return pipeline.results, pipeline.metrics</code></pre></details>
+    return pipeline.results, pipeline.metrics
+</code></pre></details>
 <details class="example-file"><summary><code>src/async_concurrency_engineering/__init__.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/async_concurrency_engineering/src/async_concurrency_engineering/__init__.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>"""Async concurrency engineering sample package."""
@@ -711,7 +712,8 @@ class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()</code></pre></details>
+    unittest.main()
+</code></pre></details>
 <!-- /example-source -->
 </div>
 </section>
@@ -880,7 +882,7 @@ if __name__ == &quot;__main__&quot;:
     asyncio.run(main())
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.11 以上（asyncio.wait_for 丟出內建 TimeoutError），無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>成功 7 台：{&#x27;M01&#x27;: 101, &#x27;M02&#x27;: 102, &#x27;M03&#x27;: 103, &#x27;M04&#x27;: 104, &#x27;M06&#x27;: 106, &#x27;M07&#x27;: 107, &#x27;M08&#x27;: 108}
 逾時 [&#x27;M05&#x27;]（TimeoutError）
-同時連線數最高 3（上限 3）</code></pre><h3>工程現場案例：同時連 200 台電表，閘道器直接拒絕連線</h3><p>某程式改成 asyncio 後，一次對 200 台電表發起連線。Modbus TCP 閘道器只允許 8 條同時連線，其餘全部被拒絕，而且一台慢設備讓整批 gather 等到逾時。結果比原本的同步輪詢還慢、還不穩定。</p><p>範例用 Semaphore 把同時連線數限制在設備能承受的範圍內；每台設備有自己的逾時，慢的那台只影響自己；return_exceptions=True 讓 gather 收集所有結果而不是遇到第一個例外就中止。</p><ol><li>查清楚每個閘道器或設備的最大同時連線數，設定對應的 Semaphore。</li><li>每個請求都設定逾時，逾時時間依設備正常回應時間設定。</li><li>收集結果時區分成功、逾時與其他錯誤，分別記錄與重試。</li><li>大量設備時依閘道器分組，各組有自己的併發上限。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.11 起 asyncio.TimeoutError 是內建 TimeoutError 的別名，並提供 asyncio.timeout() 上下文管理器；Python 3.15 的 TaskGroup.cancel() 可從外部取消整組任務。 <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.timeout">來源：Python 文件：asyncio.timeout</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 MAX_CONCURRENT 改成 8，peak 會是多少？M05 還會逾時嗎？</p><details><summary>看解答</summary><p>peak 為 8，所有讀取同時開始。M05 仍需 1 秒，逾時 0.2 秒，所以仍會逾時。併發上限不影響單台設備的回應時間。</p></details></li><li><p>wait_for 包在 read_meter 外面，逾時時 Semaphore 會被釋放嗎？</p><details><summary>看解答</summary><p>會。逾時會取消內部任務，async with sem 的區塊因 CancelledError 而離開，自動釋放 Semaphore，finally 也會把 active 減一。這是用 async with 管理資源的好處。</p></details></li><li><p>若不加 return_exceptions=True，結果會怎樣？</p><details><summary>看解答</summary><p>gather 會在 M05 逾時時把 TimeoutError 往外拋，main() 拿不到其他 7 台的結果（雖然它們已經完成）。</p></details></li><li><p>逾時的設備應該立刻重試嗎？</p><details><summary>看解答</summary><p>通常不應該。立刻重試會對已經很慢的設備增加負擔。可以在下一輪輪詢時再試，並在連續逾時數次後降低輪詢頻率或標記離線。</p></details></li><li><p>把範例改成 12 台電表、每台都是 0.1 秒、MAX_CONCURRENT=3、TIMEOUT=0.25，其他寫法不變。幾台會逾時？要怎麼改才能只計算設備本身的回應時間？</p><details><summary>看解答</summary><p>6 台逾時（M07–M12）。wait_for 包在 read_meter 外面，計時從建立請求就開始，等 Semaphore 名額的時間也算在內：M01–M03 在 0.1 秒完成，M04–M06 在 0.2 秒完成，M07–M09 要到 0.3 秒才完成，M10–M12 到 0.25 秒時還在排隊，設備從未被連線。改成在 <code>async with sem:</code> 之內再用 <code>async with asyncio.timeout(TIMEOUT):</code>，只計算拿到名額後的讀取時間，12 台全部成功，總耗時約 0.4 秒（CPython 3.15.2 實測）。排隊太久本身也是問題，應另外監控佇列長度，而不是讓它變成「設備逾時」。</p></details></li><li><p>把 gather(*tasks, return_exceptions=True) 換成 asyncio.TaskGroup，逐一 create_task。M05 逾時時會發生什麼？</p><details><summary>看解答</summary><p>TaskGroup 會取消組內其他尚未完成的任務，離開 async with 時丟出 ExceptionGroup，裡面包著 TimeoutError；main() 走不到印出結果的那幾行。範例中其他 7 台在 0.01 秒就完成了，所以只是拿不到彙整結果；若還有讀取中的設備，它們會被取消（另以小程式實測：仍在 sleep 的任務 cancelled() 為 True）。TaskGroup 適合「一個失敗整組就沒意義」的工作；輪詢多台設備、要保留部分結果時用 gather(return_exceptions=True)，或在每個任務內自行捕捉例外。可用 <code>except* TimeoutError</code> 分辨例外種類。</p></details></li></ol></section><!-- extension:end -->
+同時連線數最高 3（上限 3）</code></pre><h3>工程現場案例：同時連 200 台電表，閘道器直接拒絕連線</h3><p>某程式改成 asyncio 後，一次對 200 台電表發起連線。Modbus TCP 閘道器只允許 8 條同時連線，其餘全部被拒絕，而且一台慢設備讓整批 gather 等到逾時。結果比原本的同步輪詢還慢、還不穩定。</p><p>範例用 Semaphore 把同時連線數限制在設備能承受的範圍內；每台設備有自己的逾時，慢的那台只影響自己；return_exceptions=True 讓 gather 收集所有結果而不是遇到第一個例外就中止。</p><ol><li>查清楚每個閘道器或設備的最大同時連線數，設定對應的 Semaphore。</li><li>每個請求都設定逾時，逾時時間依設備正常回應時間設定。</li><li>收集結果時區分成功、逾時與其他錯誤，分別記錄與重試。</li><li>大量設備時依閘道器分組，各組有自己的併發上限。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.11 起 asyncio.TimeoutError 是內建 TimeoutError 的別名，並提供 asyncio.timeout() 上下文管理器；Python 3.15 的 TaskGroup.cancel() 可從外部取消整組任務。 <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.timeout">來源：Python 文件：asyncio.timeout</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 MAX_CONCURRENT 改成 8，peak 會是多少？M05 還會逾時嗎？</p><details><summary>看解答</summary><p>peak 為 8，所有讀取同時開始。M05 仍需 1 秒，逾時 0.2 秒，所以仍會逾時。併發上限不影響單台設備的回應時間。</p></details></li><li><p>wait_for 包在 read_meter 外面，逾時時 Semaphore 會被釋放嗎？</p><details><summary>看解答</summary><p>會。逾時會取消內部任務，async with sem 的區塊因 CancelledError 而離開，自動釋放 Semaphore，finally 也會把 active 減一。這是用 async with 管理資源的好處。</p></details></li><li><p>若不加 return_exceptions=True，結果會怎樣？</p><details><summary>看解答</summary><p>gather 會在 M05 逾時時把 TimeoutError 往外拋，main() 拿不到其他 7 台的結果（雖然它們已經完成）。</p></details></li><li><p>逾時的設備應該立刻重試嗎？</p><details><summary>看解答</summary><p>通常不應該。立刻重試會對已經很慢的設備增加負擔。可以在下一輪輪詢時再試，並在連續逾時數次後降低輪詢頻率或標記離線。</p></details></li><li><p>把範例改成 12 台電表、每台都是 0.1 秒、MAX_CONCURRENT=3、TIMEOUT=0.25，其他寫法不變。幾台會逾時？要怎麼改才能只計算設備本身的回應時間？</p><details><summary>看解答</summary><p>6 台逾時（M07–M12）。wait_for 包在 read_meter 外面，計時從建立請求就開始，等 Semaphore 名額的時間也算在內：M01–M03 在 0.1 秒完成，M04–M06 在 0.2 秒完成，M07–M09 要到 0.3 秒才完成，M10–M12 到 0.25 秒時還在排隊，設備從未被連線。改成在 <code>async with sem:</code> 之內再用 <code>async with asyncio.timeout(TIMEOUT):</code>，只計算拿到名額後的讀取時間，12 台全部成功，總耗時約 0.4 秒（CPython 3.15.2 實測）。排隊太久本身也是問題，應另外監控佇列長度，而不是讓它變成「設備逾時」。</p></details></li><li><p>把 gather(*tasks, return_exceptions=True) 換成 asyncio.TaskGroup，逐一 create_task。M05 逾時時會發生什麼？</p><details><summary>看解答</summary><p>TaskGroup 會取消組內其他尚未完成的任務，離開 async with 時丟出 ExceptionGroup，裡面包著 TimeoutError；main() 走不到印出結果的那幾行。範例中其他 7 台在 0.01 秒就完成了，所以只是拿不到彙整結果；若還有讀取中的設備，它們會被取消（另以小程式實測：仍在 sleep 的任務 cancelled() 為 True）。TaskGroup 適合「一個失敗整組就沒意義」的工作；輪詢多台設備、要保留部分結果時用 gather(return_exceptions=True)，或在每個任務內自行捕捉例外。可用 <code>except* TimeoutError</code> 分辨例外種類。</p></details></li><li><p>範例專案 AsyncWorkerPipeline 使用預設 worker_count=3、max_queue_size=8，而 handler 全部卡在同一個 asyncio.Event 上（尚未 set）。把 admission_timeout 設為 0.05 秒後逐筆 submit，第幾次 submit 會丟出 TimeoutError？metrics.submitted 是多少？若改成 worker_count=1、max_queue_size=1 呢？</p><details><summary>看解答</summary><p>預設值時第 12 次 submit 逾時，metrics.submitted 為 11：3 個 worker 各從佇列取走 1 筆並卡在 handler 裡，佇列再放滿 8 筆，所以能被接受的筆數是 worker 數 ＋ 佇列容量 ＝ 3 ＋ 8 ＝ 11。逾時的那一筆沒有進入佇列，submitted 只在 Queue.put() 成功後才加 1，不會被算進去。</p><p>worker_count=1、max_queue_size=1 時第 3 次 submit 才逾時，submitted 為 2；這正是範例測試 test_queue_maxsize_creates_backpressure 的情境。估算背壓時若只看 maxsize，會少算 worker 手上的那幾筆（以上數字已用 CPython 3.13 與 3.15.2 實際執行驗證）。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -906,25 +908,25 @@ if __name__ == &quot;__main__&quot;:
       failure: [
         ["failure-timeout", "Timeout", "外部 I/O 必須包 timeout", "逾時時 wait_for() 請求取消並等待清理，實際耗時可能超過 0.5 秒。", "await asyncio.wait_for(call(), timeout=0.5)", "hung call becomes failure."],
         ["failure-retry", "Retry", "只重試可重試錯誤", "讀取或具冪等鍵的寫入可針對暫時失敗有限次重試。寫入逾時時，下游可能已完成操作，須先核對結果。", "except RetryableJobError: retry()", "retry does not hide bad input."],
-        ["failure-jitter", "Retry", "retry 要有 backoff 與 jitter", "大量 task 同時重試會造成 thundering herd。", "await asyncio.sleep(base * attempt + jitter)", "retry load is spread."],
+        ["failure-jitter", "Retry", "retry 要有指數 backoff、上限與 jitter", "大量 task 同時重試會造成 thundering herd。等待時間隨嘗試次數倍增並設上限，再在 0 到該值之間隨機取樣（full jitter）；範例程式只做有上限的指數等待，沒有加隨機抖動。", "cap = min(max_delay, base * 2 ** (attempt - 1))\nawait asyncio.sleep(random.uniform(0, cap))", "retry load is spread."],
         ["failure-cancel", "Cancel", "CancelledError 不應被吞掉", "取消是控制流程，不是一般錯誤；吞掉會讓部署停止不乾淨。", "except asyncio.CancelledError:\n    raise", "shutdown stays reliable."]
       ],
       testing: [
         ["test-isolated", "Test", "使用 IsolatedAsyncioTestCase", "標準庫已能提供每個 test 隔離 event loop。", "class T(unittest.IsolatedAsyncioTestCase)", "async tests are isolated."],
         ["test-failure", "Test", "測 timeout 與 retry，不只測成功", "非同步系統最容易壞在慢、卡、取消與重送。", "with self.assertRaises(...)", "failure path is locked."],
-        ["test-backpressure", "Test", "測 queue 滿載行為", "用 maxsize=1 驗證第二次 submit 會等待，確保 backpressure 真的存在。", "self.assertFalse(submit_task.done())", "producer pressure is observable."],
+        ["test-backpressure", "Test", "測 queue 滿載行為", "範例用 worker_count=1、maxsize=1，並讓 handler 卡在 Event：worker 取走第 1 筆、佇列放第 2 筆，第 3 次 submit 才會等待。要數清楚 worker 手上的那一筆，否則會誤以為第 2 次就該被擋。", "self.assertFalse(third_submit.done())", "producer pressure is observable."],
         ["test-deterministic", "Test", "避免依賴長 sleep", "測試用短 timeout、event、queue 狀態與明確同步點，降低 flaky。", "await asyncio.wait_for(done.wait(), 0.1)", "test timing is bounded."]
       ],
       delivery: [
-        ["delivery-metrics", "Metrics", "worker 要輸出核心 metrics", "submitted、succeeded、failed、timed_out、retried、cancelled 是基本營運訊號。", "metrics.timed_out += 1", "operations can see behavior."],
+        ["delivery-metrics", "Metrics", "worker 要輸出核心 metrics", "submitted、succeeded、failed、timed_out、attempt_timeouts、retried、cancelled 是基本營運訊號。範例中 timed_out 是最終逾時的工作（屬於 failed 的子集），attempt_timeouts 是單次嘗試逾時次數，兩者不可混用。", "metrics.timed_out += 1", "operations can see behavior."],
         ["delivery-config", "Config", "queue size 與 timeout 應可設定", "不同環境容量不同，不應把所有設定寫死在程式內。", "WORKER_COUNT=4 QUEUE_SIZE=100", "deployment can tune safely."],
         ["delivery-smoke", "Smoke", "release smoke 要跑完整 pipeline", "smoke 應驗證至少一個成功、一個 retry 與 metrics。", "python3 scripts/run_async_smoke.py", "release evidence is reproducible."],
-        ["delivery-boundary", "Boundary", "CPU-bound 要切出 process 或 native path", "async 不會讓 CPU 計算變平行；需要 ProcessPool、Cython 或外部服務。", "result = await loop.run_in_executor(process_pool, fn)", "event loop remains responsive."]
+        ["delivery-boundary", "Boundary", "CPU-bound 要切出 process 或 native path", "async 不會讓 CPU 計算變平行；一般建置改用 ProcessPoolExecutor、會釋放 GIL 的原生擴充或外部服務。Python 3.14 起 free-threaded 建置屬官方支援（PEP 779），執行緒可真正平行，但要先確認相依套件支援。", "result = await loop.run_in_executor(process_pool, fn)", "event loop remains responsive."]
       ],
       sample: [
         ["sample-pipeline", "Sample", "範例 pipeline 使用 bounded queue", "AsyncWorkerPipeline 用 queue maxsize 示範 producer backpressure。", "AsyncWorkerPipeline(handler, max_queue_size=8)", "flow control is built in."],
         ["sample-timeout", "Sample", "範例對每筆 job 設 timeout", "每次嘗試使用單次與總預算中較小者；handler 仍須配合取消。", "async with asyncio.timeout(min(remaining, per_item_timeout))", "stuck item is classified."],
-        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "範例測試包含 success、retry、timeout、backpressure 與 close drain。", "python3 -m unittest discover -s tests -v", "5 async tests pass."],
+        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "範例測試包含 success、retry、永久錯誤、timeout、總期限、backpressure、close drain、排空逾時，以及入列或排空時 worker 早退。測試從 src 匯入套件，須設定 PYTHONPATH=src。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "Ran 10 tests … OK"],
         ["sample-smoke", "Sample", "smoke script 串起交付驗收", "run_async_smoke.py 驗證 bounded workers、retry 與 metrics。", "python3 scripts/run_async_smoke.py", "async smoke passed."]
       ]
     };
