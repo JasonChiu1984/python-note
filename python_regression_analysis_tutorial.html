@@ -233,7 +233,127 @@ baseline = [y[train - 1]] * len(truth)</code></pre>
 <p>真值 [21, 21]；線性模型給 [24, 26]（MAE 4、RMSE 約 4.12、平均高估 4），基準給 [20, 20]（MAE 1、RMSE 1、平均低估 1）。這不是說持續性永遠好；此窗出現訓練範圍外的負載上限，線性外推跟著上升。正式再以可用時間定義 gap：<code>TimeSeriesSplit(gap=...)</code> 的 gap 以樣本數計，若取樣不等間隔，不可等同秒數。兩筆留出資料不足以宣稱穩定部署。</p>
 <p>原始參考：<a href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html">scikit-learn TimeSeriesSplit 與等間隔注意事項</a> · <a href="https://scikit-learn.org/stable/common_pitfalls.html">scikit-learn 資料外洩常見錯誤</a>。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁強調先分時序再擬合。本節用 30 天資料完整走一次：前 20 天訓練、後 10 天測試，和「沿用昨天」這個最簡單的基準比較，並用殘差門檻偵測設備效能漂移。</p><h3>可實跑範例：時序切分、基準比較與殘差漂移偵測</h3><p>用 statistics.linear_regression 擬合外氣溫度與冰水系統日用電。測試期後半段模擬冰機結垢、效率下降，殘差持續超過門檻。門檻取訓練期殘差 RMS 的 3 倍，是常見的起點，需依實際誤報率調整。</p><p><a class="button" download href="extensions/python_regression_analysis_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;時序切分、與「沿用昨天」基準比較、殘差漂移偵測（標準函式庫 statistics）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁強調先分時序再擬合。本節用 30 天資料完整走一次：前 20 天訓練、後 10 天測試，和「沿用昨天」這個最簡單的基準比較，用殘差門檻偵測設備效能漂移，並在連續 3 天超出門檻時才告警。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" role="img" aria-labelledby="dg-rgf-title dg-rgf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-rgf-title">時序切分、基準比較與殘差漂移偵測流程</title>
+  <desc id="dg-rgf-desc">30 天的外氣溫度與冰水系統用電依時間切分：第 1 到 20 天訓練，第 21 到 30 天測試。以 linear_regression 在訓練期擬合出 MWh 等於負 11.33 加 1.214 乘溫度。一條分支比較測試期 MAE：迴歸 0.99、沿用昨天 0.91，沿用昨天較小是因為它吸收了漂移。另一條分支以訓練期殘差 RMS 的 3 倍定出門檻正負 0.30 MWh，逐日判斷殘差絕對值是否超過門檻：沒有超過時連續計數歸零，第 21 到 25 天殘差 +0.14 到 +0.26 都在門檻內；超過時計數加一，計數到 3 才告警，第 26、27 天只累加，第 28 天發出告警。紅色虛線是錯誤做法：略過切分、用全部 30 天擬合，斜率變 1.387、門檻變正負 1.64，第 26 到 30 天都在門檻內，漂移被模型吸收而看不到。</desc>
+  <defs>
+    <marker id="dg-rgf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="20" width="180" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="240" y="20" width="250" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-blue" x="530" y="20" width="350" height="60" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="240" y="130" width="250" height="74" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="620" y="130" width="260" height="60" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="640,262 750,226 860,262 750,298" stroke="currentColor"/>
+    <rect class="dg-green" x="380" y="234" width="220" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="650" y="330" width="200" height="44" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="640,432 750,396 860,432 750,468" stroke="currentColor"/>
+    <rect class="dg-orange" x="620" y="500" width="260" height="60" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="20" y="330" width="330" height="80" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-rgf-arrow)">
+    <line x1="200" y1="50" x2="238" y2="50"/>
+    <line x1="490" y1="50" x2="528" y2="50"/>
+    <polyline points="600,80 600,105 365,105 365,128"/>
+    <line x1="750" y1="80" x2="750" y2="128"/>
+    <line x1="750" y1="190" x2="750" y2="224"/>
+    <line x1="640" y1="262" x2="602" y2="262"/>
+    <line x1="750" y1="298" x2="750" y2="328"/>
+    <line x1="750" y1="374" x2="750" y2="394"/>
+    <polyline points="860,432 920,432 920,262 862,262"/>
+    <line x1="750" y1="468" x2="750" y2="498"/>
+  </g>
+  <line x1="110" y1="80" x2="110" y2="328" class="dg-line-red" stroke="#d64545" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#dg-rgf-arrow)"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="46" font-weight="700">30 天資料</text>
+    <text x="110" y="66" font-size="12">外氣溫度、日用電 MWh</text>
+    <text x="365" y="46" font-weight="700">依時間切分</text>
+    <text x="365" y="66" font-size="12">第 1–20 天訓練｜21–30 天測試</text>
+    <text x="705" y="46" font-weight="700" fill="#3b82f6">linear_regression(訓練期)</text>
+    <text x="705" y="66" font-size="12">MWh = −11.33 + 1.214 × 溫度</text>
+    <text x="365" y="154" font-weight="700">測試期 MAE</text>
+    <text x="365" y="174" font-size="12">迴歸 0.99｜沿用昨天 0.91 MWh</text>
+    <text x="365" y="193" font-size="11">沿用昨天較小：它把漂移一起吸收</text>
+    <text x="750" y="156" font-weight="700">訓練期殘差 RMS × 3</text>
+    <text x="750" y="176" font-size="12">門檻 ±0.30 MWh</text>
+    <text x="750" y="267">|殘差| &gt; 門檻？</text>
+    <text x="490" y="258" font-weight="700" fill="#2f9e5b">streak = 0</text>
+    <text x="490" y="278" font-size="12">第 21–25 天：+0.14～+0.26</text>
+    <text x="750" y="357" font-weight="700">streak + 1</text>
+    <text x="750" y="437">streak == 3？</text>
+    <text x="750" y="526" font-weight="700" fill="#e07b1f">第 28 天發出告警</text>
+    <text x="750" y="546" font-size="12">檢查冷凝器、冷卻水塔與感測器</text>
+    <text x="185" y="354" font-weight="700" fill="#d64545">錯誤做法：用全部 30 天擬合</text>
+    <text x="185" y="374" font-size="12">斜率 1.387、門檻變 ±1.64</text>
+    <text x="185" y="394" font-size="12">第 26–30 天都在門檻內，漂移看不到</text>
+  </g>
+  <g font-size="12" fill="currentColor">
+    <text x="760" y="214">逐日：第 21–30 天</text>
+    <text x="621" y="254" text-anchor="middle">否</text>
+    <text x="760" y="318">是</text>
+    <text x="760" y="488">是</text>
+    <text x="874" y="424">否</text>
+    <text x="926" y="320">下</text>
+    <text x="926" y="336">一</text>
+    <text x="926" y="352">天</text>
+    <text x="120" y="210" fill="#d64545">略過切分</text>
+  </g>
+</svg><figcaption><strong>流程圖｜時序切分、基準比較與殘差漂移偵測</strong>：對應範例的執行順序：先依時間切分，只用第 1–20 天擬合；左支比較測試期 MAE，右支以訓練期殘差定門檻，逐日判斷並累計 streak，第 28 天才告警。紅色虛線是練習 5 的錯誤做法：用全部資料擬合，門檻跟著漂移一起放寬。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" role="img" aria-labelledby="dg-rgs-title dg-rgs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-rgs-title">連續超限告警的狀態機</title>
+  <desc id="dg-rgs-desc">first_alarm() 用 streak 計數表示狀態。初始為正常（streak 等於 0）。殘差絕對值超過門檻時，依序進入超限 1 天、超限 2 天，第三天仍超限就進入告警。超限 1 天或 2 天時只要有一天回到門檻內，streak 歸零回到正常。告警後由人員檢查設備、維修，再以維修後資料重新訓練基準模型並記錄版本，然後回到正常重新計數。範例實際路徑：第 21 到 25 天留在正常，第 26 天進入超限 1 天，第 27 天超限 2 天，第 28 天告警。若第 27 天回到門檻內，streak 歸零，改在第 30 天才告警。</desc>
+  <defs>
+    <marker id="dg-rgs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="40" cy="170" r="8" fill="currentColor"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="80" y="140" width="170" height="60" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="330" y="140" width="170" height="60" rx="24" stroke="currentColor"/>
+    <rect class="dg-orange" x="580" y="140" width="170" height="60" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-red" x="580" y="320" width="170" height="60" rx="24" stroke="#d64545"/>
+    <rect class="dg-blue" x="300" y="320" width="230" height="60" rx="24" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-rgs-arrow)">
+    <line x1="48" y1="170" x2="78" y2="170"/>
+    <line x1="250" y1="170" x2="328" y2="170"/>
+    <line x1="500" y1="170" x2="578" y2="170"/>
+    <line x1="665" y1="200" x2="665" y2="318"/>
+    <line x1="580" y1="350" x2="532" y2="350"/>
+    <polyline points="300,350 165,350 165,202"/>
+  </g>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#dg-rgs-arrow)">
+    <path d="M415,140 C415,98 190,98 190,138"/>
+    <path d="M665,140 C665,40 140,40 140,138"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="165" y="166" font-weight="700" fill="#2f9e5b">正常</text>
+    <text x="165" y="186" font-size="12">streak = 0</text>
+    <text x="415" y="166" font-weight="700">超限 1 天</text>
+    <text x="415" y="186" font-size="12">streak = 1</text>
+    <text x="665" y="166" font-weight="700" fill="#e07b1f">超限 2 天</text>
+    <text x="665" y="186" font-size="12">streak = 2</text>
+    <text x="665" y="346" font-weight="700" fill="#d64545">告警</text>
+    <text x="665" y="366" font-size="12">streak == NEED（3）</text>
+    <text x="415" y="346" font-weight="700" fill="#3b82f6">維修並重新訓練</text>
+    <text x="415" y="366" font-size="12">記錄新的基準模型版本</text>
+  </g>
+  <g font-size="12" fill="currentColor">
+    <text x="289" y="162" text-anchor="middle">|r| &gt; 門檻</text>
+    <text x="539" y="162" text-anchor="middle">|r| &gt; 門檻</text>
+    <text x="675" y="264">第 3 天仍 |r| &gt; 門檻</text>
+    <text x="556" y="342" text-anchor="middle">檢查</text>
+    <text x="175" y="280">重新開始計數</text>
+    <text x="400" y="34" text-anchor="middle" fill="#2f9e5b">任一天 |r| ≤ 門檻：streak 歸零，回到正常</text>
+  </g>
+  <g font-size="12" fill="currentColor" text-anchor="middle">
+    <text x="450" y="420">範例實際路徑：第 21–25 天留在「正常」→ 第 26 天「超限 1 天」→ 第 27 天「超限 2 天」→ 第 28 天「告警」</text>
+    <text x="450" y="444">若第 27 天回到門檻內：streak 歸零，第 28–30 天重新累計，改在第 30 天才告警（練習 6）</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜連續超限告警的狀態機</strong>：first_alarm() 的 streak 就是狀態：超限 1 天、2 天只是觀察，第 3 天仍超限才告警；任何一天回到門檻內就回到正常。告警後應維修並重新訓練基準模型，對應案例步驟 3、4。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：時序切分、基準比較與殘差漂移偵測</h3><p>用 statistics.linear_regression 擬合外氣溫度與冰水系統日用電。測試期後半段模擬冰機結垢、效率下降，殘差持續超過門檻。門檻取訓練期殘差 RMS 的 3 倍，是常見的起點，需依實際誤報率調整。first_alarm() 以 streak 計數，連續 NEED（預設 3）天超出才回報告警日；中間只要有一天回到門檻內就重新計數。</p><p><a class="button" download href="extensions/python_regression_analysis_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;時序切分、與「沿用昨天」基準比較、殘差漂移偵測與連續超限告警（標準函式庫 statistics）。&quot;&quot;&quot;
 from statistics import fmean, linear_regression
 
 # 每日外氣平均溫度（°C）與冰水系統用電（MWh），前 20 天訓練、後 10 天測試；第 26 天起冰機結垢效率變差
@@ -244,10 +364,21 @@ KWH = [18.2, 19.5, 20.1, 21.6, 21.0, 22.8, 23.9, 23.1, 22.0, 21.3,
        22.4, 24.3, 25.2, 26.1, 25.0, 23.6, 24.6, 25.8, 26.6, 25.7,
        25.0, 26.4, 27.1, 27.8, 26.7, 27.3, 28.9, 29.8, 29.4, 30.4]
 SPLIT = 20
+NEED = 3                                                     # 連續超出門檻幾天才告警
 
 
 def mae(a, b):
     return fmean(abs(x - y) for x, y in zip(a, b))
+
+
+def first_alarm(day_residuals, limit, need=NEED):
+    &quot;&quot;&quot;回傳第一次「連續 need 天超出門檻」的日期；中間只要有一天回到門檻內就重新計數。&quot;&quot;&quot;
+    streak = 0
+    for day, r in day_residuals:
+        streak = streak + 1 if abs(r) &gt; limit else 0
+        if streak == need:
+            return day
+    return None
 
 
 if __name__ == &quot;__main__&quot;:
@@ -260,10 +391,14 @@ if __name__ == &quot;__main__&quot;:
     train_res = [y - (intercept + slope * x) for x, y in zip(TEMP[:SPLIT], KWH[:SPLIT])]
     limit = 3 * (fmean(r * r for r in train_res) ** 0.5)
     print(f&quot;殘差告警門檻 ±{limit:.2f} MWh（訓練期殘差 RMS 的 3 倍）&quot;)
+    day_residuals = []
     for day, (p, a) in enumerate(zip(pred, actual), start=SPLIT + 1):
         r = a - p
+        day_residuals.append((day, r))
         flag = &quot;  ← 超出門檻，檢查設備&quot; if abs(r) &gt; limit else &quot;&quot;
         print(f&quot;  第 {day} 天 預測 {p:5.2f} 實際 {a:5.2f} 殘差 {r:+.2f}{flag}&quot;)
+    alarm = first_alarm(day_residuals, limit)
+    print(f&quot;連續 {NEED} 天超出門檻才告警：&quot;, f&quot;第 {alarm} 天發出告警&quot; if alarm else &quot;測試期內未告警&quot;)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>訓練期模型：MWh = -11.33 + 1.214 × 溫度
 測試期 MAE：迴歸 0.99、沿用昨天 0.91 MWh
 殘差告警門檻 ±0.30 MWh（訓練期殘差 RMS 的 3 倍）
@@ -276,5 +411,6 @@ if __name__ == &quot;__main__&quot;:
   第 27 天 預測 27.29 實際 28.90 殘差 +1.61  ← 超出門檻，檢查設備
   第 28 天 預測 28.02 實際 29.80 殘差 +1.78  ← 超出門檻，檢查設備
   第 29 天 預測 27.41 實際 29.40 殘差 +1.99  ← 超出門檻，檢查設備
-  第 30 天 預測 28.26 實際 30.40 殘差 +2.14  ← 超出門檻，檢查設備</code></pre><h3>工程現場案例：模型輸給「沿用昨天」，原因不是模型太差</h3><p>範例中迴歸模型的測試期 MAE 是 0.99 MWh，反而比沿用昨天的 0.91 MWh 差。單看這個數字，會以為迴歸沒用；但逐日殘差顯示，前 5 天殘差都在 0.3 MWh 以內，第 26 天起突然跳到 1.3 MWh 以上且持續增加，這是設備狀態改變，不是模型失準。</p><p>「沿用昨天」會自動吸收這種漂移，所以誤差較小，但它也因此看不出設備變差。迴歸模型的價值在於提供一條「正常狀態」的基準線：殘差持續偏離時，就是去檢查冰機冷凝器結垢、冷卻水塔或感測器的訊號。</p><ol><li>資料依時間切分，不要隨機抽樣；測試期一定在訓練期之後。</li><li>任何模型都要和沿用昨天、同期平均等簡單基準比較。</li><li>以訓練期殘差設定告警門檻，連續數天超出才告警，降低誤報。</li><li>設備維修或改善後重新訓練基準模型，並記錄版本。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>statistics.linear_regression() 自 Python 3.10 起提供，3.11 起支援 proportional=True（強制通過原點）。需要多變數、信賴區間或模型診斷時，可改用 statsmodels（本頁核對時最新版 0.15.0）或 scikit-learn（1.9.1）。 <a href="https://docs.python.org/3/library/statistics.html#statistics.linear_regression">來源：Python 文件：statistics.linear_regression</a> <a href="https://pypi.org/project/statsmodels/">來源：PyPI：statsmodels</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>只用前 25 天計算測試 MAE（第 21–25 天），迴歸和沿用昨天哪個比較好？</p><details><summary>看解答</summary><p>迴歸的殘差在 0.14–0.26 之間，MAE 約 0.21；沿用昨天在溫度變動的日子誤差較大。漂移發生前，迴歸明顯較好。可修改 actual、pred、naive 的切片範圍驗證。</p></details></li><li><p>為什麼不能把 30 天資料隨機打散後切成訓練與測試？</p><details><summary>看解答</summary><p>時序資料前後相關，隨機切分會讓模型「看過」測試期前後的資料，評估結果過度樂觀，也無法反映部署後只能用過去預測未來的情況。</p></details></li><li><p>殘差門檻為什麼用訓練期殘差 RMS 的 3 倍？</p><details><summary>看解答</summary><p>若殘差大致呈常態分布，超過 3 倍標準差的機率很低（約 0.3%），可以把誤報控制在少數。但實際殘差常有偏態或自相關，需依歷史資料檢視誤報率再調整。</p></details></li><li><p>第 26 天起殘差都是正的，代表用電比預期高還是低？可能的設備原因有哪些？</p><details><summary>看解答</summary><p>殘差 = 實際 − 預測 &gt; 0，代表用電比溫度預期的高。可能原因包括冷凝器結垢、冷卻水塔散熱不良、冷媒不足、冰水出水溫度設定被調低，或電表、溫度感測器異常。</p></details></li></ol></section><!-- extension:end -->
+  第 30 天 預測 28.26 實際 30.40 殘差 +2.14  ← 超出門檻，檢查設備
+連續 3 天超出門檻才告警： 第 28 天發出告警</code></pre><h3>工程現場案例：模型輸給「沿用昨天」，原因不是模型太差</h3><p>範例中迴歸模型的測試期 MAE 是 0.99 MWh，反而比沿用昨天的 0.91 MWh 差。單看這個數字，會以為迴歸沒用；但逐日殘差顯示，前 5 天殘差都在 0.3 MWh 以內，第 26 天起突然跳到 1.3 MWh 以上且持續增加，這是設備狀態改變，不是模型失準。</p><p>「沿用昨天」會自動吸收這種漂移，所以誤差較小，但它也因此看不出設備變差。迴歸模型的價值在於提供一條「正常狀態」的基準線：殘差持續偏離時，就是去檢查冰機冷凝器結垢、冷卻水塔或感測器的訊號。</p><ol><li>資料依時間切分，不要隨機抽樣；測試期一定在訓練期之後。</li><li>任何模型都要和沿用昨天、同期平均等簡單基準比較。</li><li>以訓練期殘差設定告警門檻，連續數天超出才告警，降低誤報。</li><li>設備維修或改善後重新訓練基準模型，並記錄版本。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>statistics.linear_regression() 自 Python 3.10 起提供，3.11 起支援 proportional=True（強制通過原點）。需要多變數、信賴區間或模型診斷時，可改用 statsmodels（本頁核對時最新版 0.15.0）或 scikit-learn（1.9.1）。 <a href="https://docs.python.org/3/library/statistics.html#statistics.linear_regression">來源：Python 文件：statistics.linear_regression</a> <a href="https://pypi.org/project/statsmodels/">來源：PyPI：statsmodels</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>只用前 25 天計算測試 MAE（第 21–25 天），迴歸和沿用昨天哪個比較好？</p><details><summary>看解答</summary><p>迴歸的殘差在 0.14–0.26 之間，MAE 約 0.21；沿用昨天在溫度變動的日子誤差較大。漂移發生前，迴歸明顯較好。可修改 actual、pred、naive 的切片範圍驗證。</p></details></li><li><p>為什麼不能把 30 天資料隨機打散後切成訓練與測試？</p><details><summary>看解答</summary><p>時序資料前後相關，隨機切分會讓模型「看過」測試期前後的資料，評估結果過度樂觀，也無法反映部署後只能用過去預測未來的情況。</p></details></li><li><p>殘差門檻為什麼用訓練期殘差 RMS 的 3 倍？</p><details><summary>看解答</summary><p>若殘差大致呈常態分布，超過 3 倍標準差的機率很低（約 0.3%），可以把誤報控制在少數。但實際殘差常有偏態或自相關，需依歷史資料檢視誤報率再調整。</p></details></li><li><p>第 26 天起殘差都是正的，代表用電比預期高還是低？可能的設備原因有哪些？</p><details><summary>看解答</summary><p>殘差 = 實際 − 預測 &gt; 0，代表用電比溫度預期的高。可能原因包括冷凝器結垢、冷卻水塔散熱不良、冷媒不足、冰水出水溫度設定被調低，或電表、溫度感測器異常。</p></details></li><li><p>如果略過切分，用全部 30 天擬合，再用同樣方法（殘差 RMS 的 3 倍）定門檻，第 26–30 天還會被標出來嗎？</p><details><summary>看解答</summary><p>不會。實際執行結果：模型變成 MWh = −16.08 + 1.387 × 溫度，門檻放寬到 ±1.64 MWh，第 26–30 天的殘差只剩 +0.79～+1.25，全部在門檻內；第 21–25 天的殘差反而變成 −0.26～−0.52。漂移期的資料把斜率拉高、殘差變大，門檻也跟著放寬，等於讓模型把「設備變差」學成「正常」。基準模型只能用確認設備正常的期間訓練。</p></details></li><li><p>假設第 27 天的殘差剛好落在門檻內（其他天不變），first_alarm() 會在哪一天告警？把 NEED 改成 5 或 6 又如何？</p><details><summary>看解答</summary><p>第 27 天讓 streak 歸零，第 28、29、30 天重新累計到 3，改在第 30 天告警。用原始資料時，NEED = 5 在第 30 天告警（第 26–30 天剛好 5 天）；NEED = 6 在測試期內不會告警。NEED 越大誤報越少，但發現問題越慢，要依設備劣化速度與巡檢成本取捨（以上皆已實際執行驗證）。</p></details></li></ol></section><!-- extension:end -->
 </main></body></html>

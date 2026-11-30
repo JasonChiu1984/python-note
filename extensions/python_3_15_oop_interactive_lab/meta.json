@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "min_python": [
   3,
   15
@@ -49,6 +49,24 @@
   {
    "q": "為什麼位址驗證放在 __post_init__，而不是在讀 CSV 的迴圈裡？",
    "a": "<p>放在類別裡，不論物件從 CSV、JSON 或程式碼建立，都會經過同一個驗證；放在迴圈裡，其他建立路徑就可能繞過驗證。</p>"
+  },
+  {
+   "q": "能不能用 dataclasses.replace(sat, addr=70000) 繞過位址驗證？object.__setattr__(sat, \"addr\", 70000) 呢？",
+   "a": "<p>replace() 不行：它會用新的欄位值重新呼叫 __init__，__post_init__ 跟著執行，實際丟出 ValueError: SAT: 位址 70000 超出 0–65535。object.__setattr__() 可以：它直接繞過 frozen dataclass 產生的 __setattr__，執行後 sat.addr 變成 70000，而且不經過驗證（以上皆已用 Python 3.15.2 實際執行驗證）。frozen 是防止「不小心改到」，不是安全機制；程式碼審查時看到 object.__setattr__ 應特別注意。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "點位設定從 CSV 到不可變物件的路徑",
+   "file": "diagram-point-arch.svg",
+   "caption": "所有建立路徑（CSV 匯入、程式碼建立、replace()）都會經過同一個 __post_init__，這就是練習 4 把驗證放在類別裡的原因。RAT 的位址 70000 在這一關被擋下；通過的 Point 不能直接賦值，要改設定只能產生新物件。左下紅字是練習 5：frozen 擋得住誤改，擋不住 object.__setattr__。"
+  },
+  {
+   "kind": "flow",
+   "title": "with_changes() 以 sentinel 區分「不改」與「清除」",
+   "file": "diagram-with-changes-flow.svg",
+   "caption": "判斷條件是 v is not UNSET，不是 v is not None，所以 None 會被放進 changes，代表「清除告警上限」；只有沒傳的參數維持原值。底部是範例三次呼叫的實際結果，對應練習 2。"
   }
  ]
 }

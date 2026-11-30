@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "min_python": [
   3,
   15
@@ -53,6 +53,24 @@
   {
    "q": "Device() 為什麼不能直接建立？",
    "a": "<p>Device 繼承 ABC 且有尚未實作的 @abstractmethod read()，抽象類別不能實例化，會丟出 TypeError。</p>"
+  },
+  {
+   "q": "把 ModbusMixin.describe() 改成直接 return \"Modbus\"（不呼叫 super()），Meter().describe() 會輸出什麼？若另外定義 class Bare(LoggingMixin) 並呼叫 Bare().describe() 呢？",
+   "a": "<p>前者輸出 Log:Modbus。LoggingMixin 仍會呼叫 super()，但 ModbusMixin 沒有往下傳，Device.describe() 與 read() 都不會執行，數值與類別名稱都不見了。後者丟出 AttributeError: 'super' object has no attribute 'describe'，因為 Bare 的 MRO 是 Bare → LoggingMixin → object，super() 之後沒有任何類別定義 describe()。混入類別必須呼叫 super()，而且要排在提供該方法的基底類別前面（以上皆已用 Python 3.15.2 實際執行驗證）。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "設備類別階層、C3 MRO 與 Protocol 結構檢查",
+   "file": "diagram-mro-arch.svg",
+   "caption": "左側圓圈數字是範例印出的實際 MRO，紅框是被 C3 拒絕的 Bad 類別（練習 2）。右側的 ThirdPartySensor 沒有繼承任何類別，只因為有 read() 就通過 Readable 檢查，但 isinstance(s, Device) 是 False，對應案例中「用 Protocol 接受第三方物件」的做法。"
+  },
+  {
+   "kind": "sequence",
+   "title": "Meter().describe() 沿 MRO 的 super() 呼叫序列",
+   "file": "diagram-describe-sequence.svg",
+   "caption": "super() 不是「呼叫父類別」，而是「呼叫 MRO 中的下一個類別」：LoggingMixin 的 super() 指向 ModbusMixin，ModbusMixin 的 super() 指向 Device。回傳時由內往外加上前綴，所以順序與 MRO 相同。紅字是練習 5：任何一層不呼叫 super()，後面的類別都不會執行。"
   }
  ]
 }
