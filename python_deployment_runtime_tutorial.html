@@ -368,21 +368,50 @@ def readiness_report(config: RuntimeConfig, state: RuntimeState) -&gt; tuple[int
 </code></pre></details>
 <details class="example-file"><summary><code>src/deployment_runtime_service/healthcheck.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/deployment_runtime_service/src/deployment_runtime_service/healthcheck.py">在 GitHub 查看此檔案</a></p>
-<pre tabindex="0"><code>"""Container healthcheck command."""
+<pre tabindex="0"><code>"""Container healthcheck command.
+
+Docker runs this as a separate process inside the container, so it must ask
+the running server over HTTP. Building a fresh RuntimeState here would only
+prove that the configuration loads, not that the service process still answers.
+"""
 
 from __future__ import annotations
 
+from urllib.error import URLError
+from urllib.request import urlopen
+
 from .config import ConfigError, load_config
-from .health import RuntimeState, health_report
+
+# Docker HEALTHCHECK exit codes: 0 healthy, 1 unhealthy; 2 is reserved.
+HEALTHY = 0
+UNHEALTHY = 1
+PROBE_TIMEOUT_SECONDS = 2.0  # shorter than HEALTHCHECK --timeout=3s
+WILDCARD_HOSTS = {"0.0.0.0", "::", ""}
+
+
+def probe_url(host: str, port: int) -&gt; str:
+    # A server bound to every interface is reached through loopback.
+    target = "127.0.0.1" if host in WILDCARD_HOSTS else host
+    if ":" in target:
+        target = f"[{target}]"
+    return f"http://{target}:{port}/healthz"
+
+
+def probe(url: str, timeout: float = PROBE_TIMEOUT_SECONDS) -&gt; int:
+    try:
+        with urlopen(url, timeout=timeout) as response:
+            return HEALTHY if response.status == 200 else UNHEALTHY
+    except (URLError, OSError):
+        # Refused, timed out, reset or an HTTP error status: not healthy.
+        return UNHEALTHY
 
 
 def main() -&gt; int:
     try:
         config = load_config()
     except ConfigError:
-        return 2
-    status_code, _payload = health_report(config, RuntimeState.started_now())
-    return 0 if status_code == 200 else 1
+        return UNHEALTHY
+    return probe(probe_url(config.host, config.port))
 
 
 if __name__ == "__main__":
@@ -552,7 +581,8 @@ __version__ = "0.1.0"
 </code></pre></details>
 <details class="example-file"><summary><code>tests/test_runtime_service.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/deployment_runtime_service/tests/test_runtime_service.py">在 GitHub 查看此檔案</a></p>
-<pre tabindex="0"><code>from pathlib import Path
+<pre tabindex="0"><code>from dataclasses import replace
+from pathlib import Path
 import json
 import os
 import queue
@@ -568,6 +598,8 @@ from urllib.request import urlopen
 from deployment_runtime_service.config import ConfigError, load_config
 from deployment_runtime_service.deployment_contract import validate_deployment_files
 from deployment_runtime_service.health import RuntimeState, health_report, readiness_report
+from deployment_runtime_service.healthcheck import HEALTHY, UNHEALTHY, probe, probe_url
+from deployment_runtime_service.server import build_server
 from deployment_runtime_service.logging_utils import log_json, redact
 
 
@@ -646,6 +678,39 @@ class DeploymentContractTests(unittest.TestCase):
         missing = validate_deployment_files(PROJECT_ROOT)
 
         self.assertEqual(missing, {"Dockerfile": [], "compose.yaml": [], ".dockerignore": []})
+
+
+class HealthcheckProbeTests(unittest.TestCase):
+    """The container healthcheck must reach the running process, not rebuild state."""
+
+    def test_wildcard_bind_is_probed_through_loopback(self) -&gt; None:
+        self.assertEqual(probe_url("0.0.0.0", 8080), "http://127.0.0.1:8080/healthz")
+        self.assertEqual(probe_url("::1", 8080), "http://[::1]:8080/healthz")
+
+    def test_no_listener_is_unhealthy(self) -&gt; None:
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        self.assertEqual(probe(probe_url("127.0.0.1", port), timeout=1), UNHEALTHY)
+
+    def test_running_server_is_healthy(self) -&gt; None:
+        config = replace(load_config({"APP_HOST": "127.0.0.1"}), port=0)  # OS picks a free port
+        server = build_server(config, RuntimeState.started_now())
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            self.assertEqual(probe(probe_url("127.0.0.1", port), timeout=2), HEALTHY)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+
+    def test_invalid_config_uses_unhealthy_not_reserved_code(self) -&gt; None:
+        env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT / "src"), APP_PORT="70000")
+        result = subprocess.run([sys.executable, "-m", "deployment_runtime_service.healthcheck"],
+                                env=env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, UNHEALTHY)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX signal delivery required")
@@ -876,7 +941,64 @@ if __name__ == "__main__":
     <text x="600" y="308" fill="#d64545">寬限期滿</text>
     <text x="652" y="262" text-anchor="start">寬限內做完</text>
   </g>
-</svg><figcaption><strong>狀態圖｜服務收到停止訊號後的狀態變化</strong>：有註冊處理器時經過「停止接新工作」再正常結束；join 期限先到時，非 daemon 的 worker 仍會拖住程序，只有在平台寬限內做完才算正常結束，否則被 SIGKILL。沒註冊處理器時，SIGTERM 的預設動作直接終止程序。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：SIGTERM 優雅停機</h3><p>訊號處理器只設定一個 Event，實際的停止邏輯在工作迴圈裡檢查。範例在處理 job-2 時對自己送出 SIGTERM，模擬部署平台的停止要求。Windows 的訊號模型不同，範例在 Windows 上會直接說明並結束。</p><p><a class="button" download href="extensions/python_deployment_runtime_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;優雅停機：收到 SIGTERM 後停止接新工作、完成手上的工作、在期限內結束（標準函式庫）。&quot;&quot;&quot;
+</svg><figcaption><strong>狀態圖｜服務收到停止訊號後的狀態變化</strong>：有註冊處理器時經過「停止接新工作」再正常結束；join 期限先到時，非 daemon 的 worker 仍會拖住程序，只有在平台寬限內做完才算正常結束，否則被 SIGKILL。沒註冊處理器時，SIGTERM 的預設動作直接終止程序。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="dg-dhc-title dg-dhc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dhc-title">容器 HEALTHCHECK 的判斷流程</title>
+  <desc id="dg-dhc-desc">Docker 每 30 秒啟動一個新程序執行 healthcheck.py。先載入設定，設定錯誤就以 1 結束。設定有效時對 127.0.0.1 的 APP_PORT 發出 GET /healthz，逾時 2 秒。2 秒內拿到 200 以 0 結束，Docker 的連續失敗計數歸零；連線被拒、逾時或 HTTP 錯誤以 1 結束。連續 3 次以 1 結束，容器被標成 unhealthy；單機 Docker 只做標記，不會因此重啟。左下對照舊寫法：在檢查程序裡重建 RuntimeState 再呼叫 health_report()，結果恆為 200，服務卡死或已停止也會以 0 結束。</desc>
+  <defs>
+    <marker id="dg-dhc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="24" cy="48" r="8" fill="currentColor"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="50" y="20" width="200" height="56" rx="10" stroke="#3b82f6"/>
+    <polygon class="dg-orange" points="380,10 470,48 380,86 290,48" stroke="#e07b1f"/>
+    <rect class="dg-blue" x="520" y="20" width="250" height="56" rx="10" stroke="#3b82f6"/>
+    <polygon class="dg-orange" points="645,128 745,170 645,212 545,170" stroke="#e07b1f"/>
+    <rect class="dg-green" x="690" y="250" width="190" height="56" rx="10" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="250" y="200" width="250" height="56" rx="10" stroke="#d64545"/>
+    <rect class="dg-red" x="250" y="310" width="250" height="56" rx="10" stroke="#d64545"/>
+    <rect class="dg-red" x="20" y="150" width="200" height="216" rx="10" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dhc-arrow)">
+    <line x1="32" y1="48" x2="48" y2="48"/>
+    <line x1="250" y1="48" x2="288" y2="48"/>
+    <line x1="470" y1="48" x2="518" y2="48"/>
+    <line x1="645" y1="76" x2="645" y2="126"/>
+    <polyline points="745,170 785,170 785,248"/>
+    <line x1="375" y1="86" x2="375" y2="198"/>
+    <polyline points="545,170 525,170 525,228 502,228"/>
+    <line x1="375" y1="256" x2="375" y2="308"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="150" y="44" font-weight="700">Docker HEALTHCHECK</text>
+    <text x="150" y="63" font-size="12">每 30 秒啟動新程序</text>
+    <text x="380" y="44" font-size="12">load_config()</text>
+    <text x="380" y="61" font-size="12">設定有效？</text>
+    <text x="645" y="44" font-weight="700" font-size="12">GET 127.0.0.1:APP_PORT/healthz</text>
+    <text x="645" y="63" font-size="12">urlopen(timeout=2)</text>
+    <text x="645" y="175" font-size="12">2 秒內回 200？</text>
+    <text x="785" y="274" font-weight="700">exit 0（健康）</text>
+    <text x="785" y="293" font-size="12">連續失敗計數歸零</text>
+    <text x="375" y="224" font-weight="700">exit 1（不健康）</text>
+    <text x="375" y="243" font-size="12">拒絕連線、逾時、HTTP 錯誤</text>
+    <text x="375" y="334" font-weight="700">連續 3 次 → unhealthy</text>
+    <text x="375" y="353" font-size="12">單機 Docker 只標記，不會因此重啟</text>
+    <text x="120" y="178" font-weight="700">對照：舊寫法</text>
+    <text x="120" y="208" font-size="12">檢查程序內重建</text>
+    <text x="120" y="226" font-size="12">RuntimeState</text>
+    <text x="120" y="252" font-size="12">health_report() 恆為 200</text>
+    <text x="120" y="290" font-size="12">服務卡死或已停止</text>
+    <text x="120" y="308" font-size="12">仍 exit 0</text>
+    <text x="120" y="342" font-size="12">設定錯誤回保留碼 2</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="480" y="40">是</text>
+    <text x="383" y="140">否：ConfigError</text>
+    <text x="792" y="200">是</text>
+    <text x="507" y="190">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜容器 HEALTHCHECK 的判斷流程</strong>：對應範例專案 healthcheck.py：檢查程序對執行中服務的 /healthz 發請求，2 秒內拿到 200 才回 0；連線被拒、逾時、HTTP 錯誤或設定錯誤都回 1。左下為修正前的寫法，在檢查程序裡重建狀態，恆回報健康。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：SIGTERM 優雅停機</h3><p>訊號處理器只設定一個 Event，實際的停止邏輯在工作迴圈裡檢查。範例在處理 job-2 時對自己送出 SIGTERM，模擬部署平台的停止要求。Windows 的訊號模型不同，範例在 Windows 上會直接說明並結束。</p><p><a class="button" download href="extensions/python_deployment_runtime_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;優雅停機：收到 SIGTERM 後停止接新工作、完成手上的工作、在期限內結束（標準函式庫）。&quot;&quot;&quot;
 import os
 import signal
 import threading
@@ -921,7 +1043,7 @@ if __name__ == &quot;__main__&quot;:
 完成 job-2
 略過尚未開始的 job-3（寫回佇列待下次處理）
 略過尚未開始的 job-4（寫回佇列待下次處理）
-結束狀態： 如期完成</code></pre><h3>工程現場案例：每次滾動更新，總有一批設定寫到一半</h3><p>某設定下發服務在 Kubernetes 上執行。每次滾動更新時，舊 Pod 收到 SIGTERM 後程式沒有處理，30 秒後被強制終止，正在寫入的設備有時只更新了一半。</p><p>加上訊號處理後，收到 SIGTERM 時目前的設備寫完才停止，尚未開始的工作寫回佇列由新 Pod 接手。停機期限要小於平台的 terminationGracePeriodSeconds，並預留處理時間，否則仍會被強制終止。</p><ol><li>在主執行緒註冊 SIGTERM（與 SIGINT）處理器，處理器內只設定旗標。</li><li>工作迴圈在每個工作之間檢查旗標，不中斷進行中的工作。</li><li>未開始的工作寫回持久化佇列，確保不遺失也不重複。</li><li>設定停機期限小於平台寬限時間，並在日誌中記錄停機過程。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 的訊號處理器只會在主執行緒執行；signal.signal() 也只能在主執行緒呼叫。Kubernetes 預設 terminationGracePeriodSeconds 為 30 秒。 <a href="https://docs.python.org/3/library/signal.html#signals-and-threads">來源：Python 文件：signal 與執行緒</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼訊號處理器裡只做 stop.set()，而不直接在處理器中清理資源？</p><details><summary>看解答</summary><p>訊號處理器可能在主執行緒的任何位置被插入執行，在裡面做複雜操作（例如取得鎖、寫檔）容易造成死結或狀態不一致。只設定旗標，由正常的程式流程決定何時停止，是最安全的做法。</p></details></li><li><p>若 job-2 本身需要 60 秒，而平台寬限只有 30 秒，會發生什麼？怎麼處理？</p><details><summary>看解答</summary><p>工作還沒完成就被 SIGKILL 強制終止。長工作要設計成可中斷與可續做：分段提交進度、收到停止訊號時在安全點保存狀態，或調整平台寬限時間。</p></details></li><li><p>容器裡若 Python 不是 PID 1（例如被 shell 包住），會有什麼問題？</p><details><summary>看解答</summary><p>SIGTERM 送給 PID 1 的 shell，shell 預設不轉發給子程序，Python 收不到訊號。應使用 exec 形式的 ENTRYPOINT，或使用 tini 等小型 init 轉發訊號。</p></details></li><li><p>t.join(timeout=5) 逾時後程式就結束了，worker 執行緒還在跑會怎樣？</p><details><summary>看解答</summary><p>若 worker 不是 daemon 執行緒，Python 會等它結束才真正退出，期限形同虛設；若是 daemon，會被直接中斷。期限到時應記錄未完成的工作，並明確決定強制結束的方式。</p></details></li><li><p>把 signal.signal(signal.SIGTERM, on_sigterm) 移到 worker 執行緒裡呼叫，會發生什麼？</p><details><summary>看解答</summary><p>丟出 ValueError：signal only works in main thread of the main interpreter（CPython 3.15.2 實測）。訊號處理器只能在主執行緒註冊，也只會在主執行緒執行。正確做法就是範例的分工：主執行緒註冊處理器並設定 Event，其他執行緒透過 Event 得知要停止。</p></details></li><li><p>部署平台的事件紀錄顯示容器結束碼是 137，另一次是 143。各代表什麼？哪一次比較需要擔心資料寫一半？</p><details><summary>看解答</summary><p>shell 的慣例是 128＋訊號編號。137＝128＋9，程序被 SIGKILL 強制終止，通常是寬限期滿或記憶體超限，程式沒有機會收尾，比較需要檢查資料是否寫一半。143＝128＋15，程序因 SIGTERM 結束，代表沒有註冊處理器（預設動作就是終止），手上的工作同樣被中斷，應補上優雅停機。兩個值都在本機 Linux 以 <code>kill -9</code> 與未處理的 SIGTERM 實測；在 Python 的 subprocess 中看到的則是負值，例如 -15。</p></details></li></ol></section><!-- extension:end -->
+結束狀態： 如期完成</code></pre><h3>工程現場案例：每次滾動更新，總有一批設定寫到一半</h3><p>某設定下發服務在 Kubernetes 上執行。每次滾動更新時，舊 Pod 收到 SIGTERM 後程式沒有處理，30 秒後被強制終止，正在寫入的設備有時只更新了一半。</p><p>加上訊號處理後，收到 SIGTERM 時目前的設備寫完才停止，尚未開始的工作寫回佇列由新 Pod 接手。停機期限要小於平台的 terminationGracePeriodSeconds，並預留處理時間，否則仍會被強制終止。</p><ol><li>在主執行緒註冊 SIGTERM（與 SIGINT）處理器，處理器內只設定旗標。</li><li>工作迴圈在每個工作之間檢查旗標，不中斷進行中的工作。</li><li>未開始的工作寫回持久化佇列，確保不遺失也不重複。</li><li>設定停機期限小於平台寬限時間，並在日誌中記錄停機過程。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 的訊號處理器只會在主執行緒執行；signal.signal() 也只能在主執行緒呼叫。Kubernetes 預設 terminationGracePeriodSeconds 為 30 秒。 <a href="https://docs.python.org/3/library/signal.html#signals-and-threads">來源：Python 文件：signal 與執行緒</a></li><li>2026-11-30 修正範例專案的容器健康檢查：原本的 healthcheck.py 在檢查程序裡重建 RuntimeState 再呼叫 health_report()，結果恆為 200，連接埠上沒有服務時也以 0 結束（本機實測）；設定錯誤時回傳 2，而 Docker 文件把 2 列為保留值、不應使用。現改為對 127.0.0.1 的 APP_PORT 發出 GET /healthz（逾時 2 秒，短於 HEALTHCHECK --timeout=3s），200 才回 0，其餘一律回 1，並新增 4 個測試（CPython 3.13.18／3.14.6／3.15.2 皆通過）。 <a href="https://docs.docker.com/reference/dockerfile/#healthcheck">來源：Docker 文件：Dockerfile reference — HEALTHCHECK</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼訊號處理器裡只做 stop.set()，而不直接在處理器中清理資源？</p><details><summary>看解答</summary><p>訊號處理器可能在主執行緒的任何位置被插入執行，在裡面做複雜操作（例如取得鎖、寫檔）容易造成死結或狀態不一致。只設定旗標，由正常的程式流程決定何時停止，是最安全的做法。</p></details></li><li><p>若 job-2 本身需要 60 秒，而平台寬限只有 30 秒，會發生什麼？怎麼處理？</p><details><summary>看解答</summary><p>工作還沒完成就被 SIGKILL 強制終止。長工作要設計成可中斷與可續做：分段提交進度、收到停止訊號時在安全點保存狀態，或調整平台寬限時間。</p></details></li><li><p>容器裡若 Python 不是 PID 1（例如被 shell 包住），會有什麼問題？</p><details><summary>看解答</summary><p>SIGTERM 送給 PID 1 的 shell，shell 預設不轉發給子程序，Python 收不到訊號。應使用 exec 形式的 ENTRYPOINT，或使用 tini 等小型 init 轉發訊號。</p></details></li><li><p>t.join(timeout=5) 逾時後程式就結束了，worker 執行緒還在跑會怎樣？</p><details><summary>看解答</summary><p>若 worker 不是 daemon 執行緒，Python 會等它結束才真正退出，期限形同虛設；若是 daemon，會被直接中斷。期限到時應記錄未完成的工作，並明確決定強制結束的方式。</p></details></li><li><p>把 signal.signal(signal.SIGTERM, on_sigterm) 移到 worker 執行緒裡呼叫，會發生什麼？</p><details><summary>看解答</summary><p>丟出 ValueError：signal only works in main thread of the main interpreter（CPython 3.15.2 實測）。訊號處理器只能在主執行緒註冊，也只會在主執行緒執行。正確做法就是範例的分工：主執行緒註冊處理器並設定 Event，其他執行緒透過 Event 得知要停止。</p></details></li><li><p>部署平台的事件紀錄顯示容器結束碼是 137，另一次是 143。各代表什麼？哪一次比較需要擔心資料寫一半？</p><details><summary>看解答</summary><p>shell 的慣例是 128＋訊號編號。137＝128＋9，程序被 SIGKILL 強制終止，通常是寬限期滿或記憶體超限，程式沒有機會收尾，比較需要檢查資料是否寫一半。143＝128＋15，程序因 SIGTERM 結束，代表沒有註冊處理器（預設動作就是終止），手上的工作同樣被中斷，應補上優雅停機。兩個值都在本機 Linux 以 <code>kill -9</code> 與未處理的 SIGTERM 實測；在 Python 的 subprocess 中看到的則是負值，例如 -15。</p></details></li><li><p>把服務停掉，只在容器裡執行舊版 healthcheck.py（在檢查程序裡建立 RuntimeState.started_now() 再呼叫 health_report()）。退出碼是多少？新版呢？APP_PORT=70000 時又各是多少？</p><details><summary>看解答</summary><p>舊版在連接埠上沒有任何服務時仍回 <code>0</code>，因為 health_report() 只看傳進去的新狀態，從頭到尾沒有碰到執行中的程序，所以服務卡死或已結束都會被標成 healthy。新版對 <code>http://127.0.0.1:APP_PORT/healthz</code> 發請求，連線被拒回 <code>1</code>。APP_PORT=70000 時，舊版因 ConfigError 回 <code>2</code>，這是 Docker 保留的值；新版回 <code>1</code>。四個值都在本機實測（連接埠 59999 無服務）。另外要知道：單機 Docker 與 Compose 只會把容器標成 unhealthy，restart 政策只看程序結束，不會因 unhealthy 自動重啟；要自動處理需靠編排平台或外部監控。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -933,7 +1055,7 @@ if __name__ == &quot;__main__&quot;:
         ["runtime-edge", "Runtime", "Edge site 需要離線與維護模式", "工業 gateway 部署在現場時，要能在 broker 或 SCADA 暫時離線時保守運作。", "mode=edge offline_buffer=bounded", "site failure mode is explicit."]
       ],
       docker: [
-        ["docker-base", "Docker", "Base image 要鎖定到可維護版本", "使用 Python 3.14 slim 可降低 image 體積，但仍要追蹤安全更新與相容性。", "FROM python:3.14-slim", "runtime baseline is visible."],
+        ["docker-base", "Docker", "Base image 要鎖定到可維護版本", "使用 Python 3.14 slim 可降低 image 體積，但仍要追蹤安全更新與相容性。3.15 已於 2026-10 正式發布，升級 base image 前先確認 CI 在 3.15 通過、相依套件都有 cp315 wheel；正式 promotion 以 image digest 記錄實際用到的 patch 版本。", "FROM python:3.14-slim", "runtime baseline is visible."],
         ["docker-layer", "Docker", "Layer 順序影響 build cache 與風險", "先複製 metadata，再複製 source，可讓 dependency 與 source 變動分開。", "COPY pyproject.toml README.md ./", "image rebuild is predictable."],
         ["docker-nonroot", "Docker", "正式 runtime 不應用 root 執行", "建立 appuser 並切換 USER，可降低 container escape 或誤寫系統路徑的影響。", "USER appuser", "process runs with reduced privilege."],
         ["docker-ignore", "Docker", ".dockerignore 阻止秘密與垃圾進 image", "venv、cache、dist、.env、key、secrets 都不應進入 build context。", ".env\nsecrets\n*.pem", "build context stays clean."]
@@ -945,7 +1067,7 @@ if __name__ == &quot;__main__&quot;:
         ["config-dependency", "Config", "Dependency 狀態要能被 runtime 模擬", "把 dependency health 變成設定或 probe 結果，可測試 degraded readiness。", "DEPENDENCY_STATUS=degraded", "readiness failure is testable."]
       ],
       health: [
-        ["health-liveness", "Health", "/healthz 只表示 process 還活著", "dependency degraded 不一定要讓 liveness 失敗，否則平台可能反覆重啟。", "GET /healthz -> 200", "process health is separated."],
+        ["health-liveness", "Health", "/healthz 只表示 process 還活著", "dependency degraded 不一定要讓 liveness 失敗，否則平台可能反覆重啟。容器 HEALTHCHECK 是另一個程序，必須真的對執行中的服務發 HTTP 請求；只在檢查程序裡重建狀態，服務卡死或沒在聽也會回報健康。連不上或逾時回 1，不用保留的 2。", "urlopen(\"http://127.0.0.1:8080/healthz\", timeout=2)", "exit 0 only when the running process answers 200."],
         ["health-readiness", "Health", "/readyz 決定是否接流量", "dependency down、migration 未完成或 draining 時，readiness 應回 503。", "GET /readyz -> 503", "traffic gate is explicit."],
         ["health-startup", "Health", "Startup gate 避免服務太早接流量", "初始化 schema、cache warmup、protocol reconnect 完成前不應 ready。", "startup_ready=false", "platform waits before routing."],
         ["health-drain", "Health", "進入 draining 後 readiness 不再表示可接流量", "rolling update 收到 SIGTERM 後，先關閉監聽 socket，再於預算內收尾既有請求。部署平台須另行協調先摘流量；本機客戶端不一定觀察得到 readiness 503。", "state.draining = true", "draining is distinct from listener shutdown."]
