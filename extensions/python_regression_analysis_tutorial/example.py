@@ -1,4 +1,5 @@
 """時序切分、與「沿用昨天」基準比較、殘差漂移偵測與連續超限告警（標準函式庫 statistics）。"""
+from math import isfinite
 from statistics import fmean, linear_regression
 
 # 每日外氣平均溫度（°C）與冰水系統用電（MWh），前 20 天訓練、後 10 天測試；第 26 天起冰機結垢效率變差
@@ -18,9 +19,19 @@ def mae(a, b):
 
 def first_alarm(day_residuals, limit, need=NEED):
     """回傳第一次「連續 need 天超出門檻」的日期；中間只要有一天回到門檻內就重新計數。"""
+    if type(need) is not int or need < 1:
+        raise ValueError("need 必須為正整數")
+    if not isfinite(limit) or limit < 0:
+        raise ValueError("limit 必須是有限非負數")
     streak = 0
+    last = None
     for day, r in day_residuals:
-        streak = streak + 1 if abs(r) > limit else 0
+        if type(day) is not int or (last is not None and day <= last):
+            raise ValueError("日序必須嚴格遞增")
+        if last is not None and day != last + 1:
+            streak = 0
+        last = day
+        streak = streak + 1 if r is not None and isfinite(r) and abs(r) > limit else 0
         if streak == need:
             return day
     return None
@@ -40,7 +51,7 @@ if __name__ == "__main__":
     for day, (p, a) in enumerate(zip(pred, actual), start=SPLIT + 1):
         r = a - p
         day_residuals.append((day, r))
-        flag = "  ← 超出門檻，檢查設備" if abs(r) > limit else ""
+        flag = "  ← 單日超限" if abs(r) > limit else ""
         print(f"  第 {day} 天 預測 {p:5.2f} 實際 {a:5.2f} 殘差 {r:+.2f}{flag}")
     alarm = first_alarm(day_residuals, limit)
     print(f"連續 {NEED} 天超出門檻才告警：", f"第 {alarm} 天發出告警" if alarm else "測試期內未告警")

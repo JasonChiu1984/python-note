@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" role="img" aria-labelledby="dg-npm-title dg-npm-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-npm-title">valid 遮罩與冷量加權日平均的流程圖</title>
-  <desc id="dg-npm-desc">對應延伸範例的 __main__。輸入是 24 小時乘 6 台冰機的 flow、t_ret、t_sup、kw 四個陣列，其中第 3 台在 03 到 05 時 kw 為 0，[10, 4] 的回水溫度缺值。先以廣播一次算出整個陣列的冷量 rt，再把 kw 大於 5、rt 為有限值、ΔT 大於 1.0 三個條件取 AND 得到 valid。不成立的 3 筆以 np.where(valid, x, 0) 讓分子與分母同時歸零。成立的資料走兩條路：正確算法是每台冰機的 kW 總和除以冷量總和，全廠加權 0.627 kW/RT；對照算法是對每小時 kW/RT 取 nanmean，得到 0.645，因為低負載時段被給了相同權重。最後 nanargmin(daily) 加 1 得到最有效率的冰機 6。</desc>
+  <desc id="dg-npm-desc">先以相同有效遮罩保留每筆功率與冷量，再加總。冷量必須為正才能相除。無有效冷量保留 NaN，不列排名。</desc>
   <defs>
     <marker id="dg-npm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -32,9 +32,9 @@
     <text x="380" y="50" font-weight="700">廣播算冷量 rt</text>
     <text x="380" y="70" font-size="12">flow × 4.186 × ΔT ÷ 3.517</text>
     <text x="380" y="88" font-size="12">整個陣列一次算完，不寫迴圈</text>
-    <text x="635" y="50" font-weight="700">三個條件取 AND</text>
-    <text x="635" y="70" font-size="12">kw &gt; 5、isfinite(rt)</text>
-    <text x="635" y="88" font-size="12">t_ret − t_sup &gt; 1.0</text>
+    <text x="635" y="50" font-weight="700">有效性與物理條件</text>
+    <text x="635" y="70" font-size="12">kw 有限且 &gt; 5</text>
+    <text x="635" y="88" font-size="12">RT 有限且 &gt; 0，ΔT &gt; 1</text>
     <text x="635" y="191" font-weight="700">valid？</text>
     <text x="380" y="178" font-weight="700">排除 3 筆</text>
     <text x="380" y="196" font-size="12">停機 2 筆＋缺值 1 筆</text>
@@ -45,7 +45,7 @@
     <text x="125" y="306" font-weight="700">對照：平均比值</text>
     <text x="125" y="326" font-size="12">nanmean(kw_per_rt) = 0.645</text>
     <text x="125" y="344" font-size="12">低負載時段權重被放大</text>
-    <text x="380" y="425" font-size="12">daily 取 nanargmin(daily) + 1 → 冰機 6（0.601 kW/RT）最有效率；索引從 0、編號從 1</text>
+    <text x="380" y="425" font-size="12">有有效冷量才排名；本例 → 冰機 6（0.601 kW/RT）最有效率；索引從 0、編號從 1</text>
   </g>
   <g fill="currentColor" font-size="12">
     <text x="516" y="180" text-anchor="middle">否</text>

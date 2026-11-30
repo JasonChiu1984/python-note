@@ -38,8 +38,8 @@
  ],
  "exercises": [
   {
-   "q": "為什麼 kw / rt 外面還要包一層 np.where(rt > 0, rt, np.nan)？",
-   "a": "<p>避免除以零。冷量為 0 或負值（ΔT 異常）時直接除會產生無限大或負的 kW/RT 並觸發警告；先把分母換成 NaN，結果就是 NaN，後續用 nan 系列函式自動略過。</p>"
+   "q": "沒有有效冷量時，為什麼不用 0 kW/RT？",
+   "a": "<p>沒有可用分母不代表效率完美。將輸出先設為 NaN，再由 np.divide 的 where 選擇有效分母；全無有效值時跳過排名。</p>"
   },
   {
    "q": "把 valid 中的 (t_ret - t_sup &gt; 1.0) 拿掉，結果會有什麼變化？",
@@ -51,7 +51,7 @@
   },
   {
    "q": "若想看每台冰機在哪個小時效率最差，要用哪個函式與 axis？",
-   "a": "<p>np.nanargmax(kw_per_rt, axis=0)，沿時間軸（axis=0）找每一欄最大值的索引，得到 6 個小時編號。</p>"
+   "a": "<p>np.nanargmax(kw_per_rt, axis=0)，沿時間軸（axis=0）找每一欄最大值的索引，得到 6 個小時編號。全 NaN 的欄須先排除，否則會拋出 ValueError。</p>"
   },
   {
    "q": "若只把分子套上遮罩、分母仍用整天的冷量，也就是 nansum(where(valid, kw, 0), axis=0) / nansum(rt, axis=0)，排名會怎樣？",
@@ -63,7 +63,7 @@
    "kind": "flow",
    "title": "valid 遮罩與冷量加權",
    "file": "diagram-valid-mask-flow.svg",
-   "caption": "對應範例的 __main__：先用廣播一次算出 24 × 6 的冷量，再把三個條件合成 valid。被排除的 3 格以 np.where(valid, x, 0) 讓分子與分母同時歸零；保留的資料以 Σkw ÷ ΣRT 得到加權結果 0.627，對照的「平均每小時比值」則是 0.645。"
+   "caption": "用同一遮罩保留有效功率及冷量。沒有有效冷量時不除以零，保留 NaN 並不列排名。此合成資料的全廠比值仍為 0.627 kW/RT。"
   },
   {
    "kind": "architecture",
