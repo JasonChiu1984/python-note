@@ -4,7 +4,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dependency_environment_governance.policy import GovernanceError, evaluate_governance, render_report
+from dataclasses import replace
+
+from dependency_environment_governance.policy import (
+    DEFAULT_RUNTIME_POLICY,
+    GovernanceError,
+    check_runtime_policy,
+    evaluate_governance,
+    render_report,
+)
 
 
 FIXTURE = Path(__file__).resolve().parents[1]
@@ -49,3 +57,23 @@ class DependencyEnvironmentGovernanceTests(unittest.TestCase):
             (base / "constraints.txt").write_text("fastapi==0.115.0\npytest==8.3.3\n", encoding="utf-8")
             with self.assertRaises(GovernanceError):
                 evaluate_governance(base)
+
+    def test_default_runtime_policy_matches_tutorial(self) -> None:
+        runtime = evaluate_governance(FIXTURE)["runtime"]
+        self.assertEqual(
+            [runtime["minimum"], runtime["recommended"], runtime["upgrade_target"], runtime["preview"]],
+            ["3.13", "3.14", "3.15", "3.16-dev"],
+        )
+
+    def test_released_version_cannot_stay_in_preview(self) -> None:
+        stale = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15.0b1")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(stale)
+        older = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15-dev")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(older)
+
+    def test_runtime_versions_must_be_ordered(self) -> None:
+        swapped = replace(DEFAULT_RUNTIME_POLICY, recommended_python=(3, 12))
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(swapped)

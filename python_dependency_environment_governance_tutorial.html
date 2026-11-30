@@ -282,16 +282,37 @@ class GovernanceError(ValueError):
 class RuntimePolicy:
     minimum_python: tuple[int, int]
     recommended_python: tuple[int, int]
+    upgrade_target_python: tuple[int, int]
     preview_python: str
     requires_venv: bool
 
 
+# 3.15 is a released version, so it is the upgrade target that must pass CI;
+# only an unreleased minor (marked "-dev") belongs in the non-blocking preview.
 DEFAULT_RUNTIME_POLICY = RuntimePolicy(
-    minimum_python=(3, 11),
+    minimum_python=(3, 13),
     recommended_python=(3, 14),
-    preview_python="3.15.0b1",
+    upgrade_target_python=(3, 15),
+    preview_python="3.16-dev",
     requires_venv=False,
 )
+
+
+def _version_label(version: tuple[int, int]) -&gt; str:
+    return ".".join(map(str, version))
+
+
+def check_runtime_policy(policy: RuntimePolicy) -&gt; None:
+    if not policy.minimum_python &lt;= policy.recommended_python &lt;= policy.upgrade_target_python:
+        raise GovernanceError("Runtime policy must satisfy minimum &lt;= recommended &lt;= upgrade target")
+    match = re.fullmatch(r"3\.(\d+)-dev", policy.preview_python)
+    if not match:
+        raise GovernanceError(f"Preview Python must look like 3.N-dev: {policy.preview_python}")
+    if (3, int(match.group(1))) &lt;= policy.upgrade_target_python:
+        raise GovernanceError(
+            f"Preview {policy.preview_python} is not newer than upgrade target "
+            f"{_version_label(policy.upgrade_target_python)}; move released versions into CI"
+        )
 
 
 def _read_lines(path: Path) -&gt; list[str]:
@@ -323,6 +344,7 @@ def _ensure_pinned(lines: Iterable[str]) -&gt; None:
 
 
 def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_RUNTIME_POLICY) -&gt; dict:
+    check_runtime_policy(runtime_policy)
     requirements = _read_lines(base_dir / "requirements.txt")
     requirements_dev = _read_lines(base_dir / "requirements-dev.txt")
     constraints = _read_lines(base_dir / "constraints.txt")
@@ -354,8 +376,9 @@ def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_
     return {
         "runtime": {
             "current": python_runtime,
-            "minimum": ".".join(map(str, runtime_policy.minimum_python)),
-            "recommended": ".".join(map(str, runtime_policy.recommended_python)),
+            "minimum": _version_label(runtime_policy.minimum_python),
+            "recommended": _version_label(runtime_policy.recommended_python),
+            "upgrade_target": _version_label(runtime_policy.upgrade_target_python),
             "preview": runtime_policy.preview_python,
             "venv_active": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
             "runtime_ok": runtime_ok,
@@ -396,7 +419,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dependency_environment_governance.policy import GovernanceError, evaluate_governance, render_report
+from dataclasses import replace
+
+from dependency_environment_governance.policy import (
+    DEFAULT_RUNTIME_POLICY,
+    GovernanceError,
+    check_runtime_policy,
+    evaluate_governance,
+    render_report,
+)
 
 
 FIXTURE = Path(__file__).resolve().parents[1]
@@ -441,6 +472,26 @@ class DependencyEnvironmentGovernanceTests(unittest.TestCase):
             (base / "constraints.txt").write_text("fastapi==0.115.0\npytest==8.3.3\n", encoding="utf-8")
             with self.assertRaises(GovernanceError):
                 evaluate_governance(base)
+
+    def test_default_runtime_policy_matches_tutorial(self) -&gt; None:
+        runtime = evaluate_governance(FIXTURE)["runtime"]
+        self.assertEqual(
+            [runtime["minimum"], runtime["recommended"], runtime["upgrade_target"], runtime["preview"]],
+            ["3.13", "3.14", "3.15", "3.16-dev"],
+        )
+
+    def test_released_version_cannot_stay_in_preview(self) -&gt; None:
+        stale = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15.0b1")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(stale)
+        older = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15-dev")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(older)
+
+    def test_runtime_versions_must_be_ordered(self) -&gt; None:
+        swapped = replace(DEFAULT_RUNTIME_POLICY, recommended_python=(3, 12))
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(swapped)
 </code></pre></details>
 <!-- /example-source -->
 </div>
@@ -672,13 +723,13 @@ if __name__ == &quot;__main__&quot;:
 第 3 行 pandas: 未附雜湊，無法確認下載內容
 第 4 行 fastapi: 未附雜湊，無法確認下載內容
 第 7 行 Requests: 與第 2 行重複（名稱正規化後相同）
-第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>PyPA 的依賴規格另含 extras、環境標記與直接參照；pip 需求檔還能使用安裝選項，兩者不是同一層語法。 <a href="https://packaging.python.org/en/latest/specifications/dependency-specifiers/">來源：PyPA 依賴規格</a> <a href="https://pip.pypa.io/en/stable/reference/requirements-file-format/">來源：pip 需求檔格式</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？</p><details><summary>看解答</summary><p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p></details></li></ol></section><!-- extension:end -->
+第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>PyPA 的依賴規格另含 extras、環境標記與直接參照；pip 需求檔還能使用安裝選項，兩者不是同一層語法。 <a href="https://packaging.python.org/en/latest/specifications/dependency-specifiers/">來源：PyPA 依賴規格</a> <a href="https://pip.pypa.io/en/stable/reference/requirements-file-format/">來源：pip 需求檔格式</a></li><li>2026-11-30 改寫範例專案 dependency_environment_governance：Python 3.15 已正式發布，RuntimePolicy 原本把 3.15.0b1 當作預覽版本，最低版本仍是 3.11，與頁內「minimum=3.13 recommended=3.14 target=3.15」卡片不一致。改為最低 3.13、推薦 3.14、新增 upgrade_target_python=(3, 15)、預覽 3.16-dev，並新增 check_runtime_policy()：版本順序錯誤、預覽不是 3.N-dev 格式、或預覽不比升級目標新時拋出 GovernanceError。8 個測試在 3.13.14、3.14.6、3.15.2 實際執行皆通過。 <a href="https://docs.python.org/3/whatsnew/3.15.html">來源：What's new in Python 3.15</a> <a href="https://peps.python.org/pep-0602/">來源：PEP 602：年度發布週期</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？</p><details><summary>看解答</summary><p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p></details></li><li><p>把範例專案的 DEFAULT_RUNTIME_POLICY 用 dataclasses.replace() 改成 preview_python="3.15.0b1"，或改成 "3.15-dev"，check_runtime_policy() 分別回報什麼？為什麼兩種都要擋？</p><details><summary>看解答</summary><p>3.15.0b1 得到「Preview Python must look like 3.N-dev: 3.15.0b1」：鎖在某個 beta 編號的預覽欄位，正式版發布後不會自動過期。3.15-dev 得到「Preview 3.15-dev is not newer than upgrade target 3.15; move released versions into CI」：3.15 已是升級目標、必須在 CI 通過，再放在預覽 lane 會讓同一版本的失敗被當成可忽略。兩個訊息皆以 3.15.2 實際執行取得。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
     const lessonGroups = {
       overview: [
-        ["overview-baseline", "Overview", "先固定 Python runtime baseline", "若不先宣告最低與推薦 Python 版本，後面所有依賴驗證都會漂移。", "minimum=3.13 recommended=3.14 target=3.15", "runtime baseline is visible."],
+        ["overview-baseline", "Overview", "先固定 Python runtime baseline", "若不先宣告最低與推薦 Python 版本，後面所有依賴驗證都會漂移。", "minimum=3.13 recommended=3.14 target=3.15 preview=3.16-dev", "runtime baseline is visible."],
         ["overview-venv", "Overview", "venv 是最小隔離邊界", "使用系統 Python 會把全域套件、不同 shell 狀態與歷史遺留污染帶進專案。", "python3 -m venv .venv", "environment isolation is explicit."],
         ["overview-split", "Overview", "prod / dev dependencies 必須分層", "production 安裝與開發工具不應混成同一份需求清單。", "requirements.txt + requirements-dev.txt", "dependency scope is separated."],
         ["overview-evidence", "Overview", "治理也需要交付證據", "每次版本發布應保留 runtime、requirements、constraints 與 smoke evidence。", "governance_report.json", "handoff stays auditable."]
@@ -703,7 +754,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       example: [
         ["example-requirements", "Example", "範例專案用 requirements 三件組示範治理", "透過 prod、dev、constraints 三份文件，把安裝契約說清楚。", "requirements.txt / requirements-dev.txt / constraints.txt", "dependency files stay purposeful."],
-        ["example-policy", "Example", "RuntimePolicy 集中保存版本規則", "不要讓最低/推薦/預覽版本散落在 README、CI 與程式碼多處。", "RuntimePolicy(minimum_python=(3, 11), ...)", "policy stays testable."],
+        ["example-policy", "Example", "RuntimePolicy 集中保存版本規則", "不要讓最低/推薦/升級目標/預覽版本散落在 README、CI 與程式碼多處。版本正式發布後要從預覽移到升級目標，否則 CI 會把必過的版本當成可失敗的試驗。", "RuntimePolicy(minimum_python=(3, 13), recommended_python=(3, 14), upgrade_target_python=(3, 15), preview_python='3.16-dev', ...)", "policy stays testable; check_runtime_policy() rejects a released version left in preview."],
         ["example-evaluate", "Example", "evaluate_governance 做規則檢查", "它負責驗 pinned、dev 引用與 constraints 覆蓋，而不是執行真實安裝。", "evaluate_governance(base_dir)", "governance checks are deterministic."],
         ["example-report", "Example", "render_report 產出交付證據", "發布時可附上 runtime、依賴統計與驗證命令，讓交接更完整。", "render_report(base_dir, output_path)", "release evidence is materialized."],
         ["example-fastapi", "Example", "樣板依賴刻意選常見服務組合", "以 FastAPI、uvicorn、pydantic 當生產依賴，比只用空白示範更接近實務。", "fastapi / uvicorn / pydantic", "teaching stays practical."],

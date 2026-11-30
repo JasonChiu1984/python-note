@@ -1,6 +1,8 @@
 import unittest
 
 from version_readiness.compat import (
+    BLOCKING_CI,
+    PREVIEW_CI,
     FeaturePolicy,
     RuntimeProfile,
     build_readiness_report,
@@ -27,6 +29,23 @@ class RuntimeReadinessTests(unittest.TestCase):
         self.assertEqual(report["runtime"], "3.13.10")
         self.assertEqual(report["features"][0]["action"], "keep fallback")
         self.assertFalse(report["features"][0]["available"])
+
+    def test_315_features_follow_minor_version(self) -> None:
+        on_315 = build_readiness_report(RuntimeProfile(3, 15, 2, "CPython"))
+        on_314 = build_readiness_report(RuntimeProfile(3, 14, 6, "CPython"))
+        names = ("builtin_frozendict", "explicit_lazy_imports")
+        for report, expected in ((on_315, True), (on_314, False)):
+            flags = {f["name"]: f["available"] for f in report["features"]}
+            self.assertEqual([flags[n] for n in names], [expected, expected])
+
+    def test_released_versions_are_not_left_in_preview(self) -> None:
+        self.assertTrue(all(v.endswith("-dev") for v in PREVIEW_CI))
+        self.assertFalse(any(v.endswith("-dev") for v in BLOCKING_CI))
+        self.assertFalse(set(BLOCKING_CI) & {v.removesuffix("-dev") for v in PREVIEW_CI})
+
+    def test_baseline_matches_oldest_blocking_lane(self) -> None:
+        self.assertFalse(build_readiness_report(RuntimeProfile(3, 12, 9, "CPython"))["supported_baseline"])
+        self.assertTrue(build_readiness_report(RuntimeProfile(3, 13, 0, "CPython"))["supported_baseline"])
 
 
 if __name__ == "__main__":

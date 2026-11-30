@@ -31,6 +31,23 @@
      "url": "https://docs.python.org/3/whatsnew/3.12.html"
     }
    ]
+  },
+  {
+   "text": "2026-11-30 改寫範例專案 python_version_readiness：Python 3.15 已正式發布，原本的 python_315_beta 政策與 recommended_ci 中的 3.15-dev 已過時。改為兩項 3.15 正式功能的採用政策（內建 frozendict，PEP 814；explicit lazy imports，PEP 810），必過 lane 為 3.13／3.14／3.15，預發布的 3.16-dev 另列 preview_ci 且不阻擋發布；supported_baseline 與 requires-python 一併改為 3.13，與頁內版本支援政策卡片一致。新增的 3 個測試在 3.13.14、3.14.6、3.15.2 實際執行皆通過。",
+   "sources": [
+    {
+     "title": "What's new in Python 3.15",
+     "url": "https://docs.python.org/3/whatsnew/3.15.html"
+    },
+    {
+     "title": "PEP 814",
+     "url": "https://peps.python.org/pep-0814/"
+    },
+    {
+     "title": "PEP 810",
+     "url": "https://peps.python.org/pep-0810/"
+    }
+   ]
   }
  ],
  "exercises": [
@@ -53,6 +70,10 @@
   {
    "q": "程式用 try: import telnetlib / except ImportError: telnetlib = None 做相容處理，另一處 import datetime 後呼叫 datetime.datetime.utcnow()。scan() 的結果是什麼？",
    "a": "<p>實際只得到一筆：第 2 行的「telnetlib 已於 Python 3.13 移除」。這一筆其實是誤報，程式已經處理模組不存在的情況，但 ast 只看到 import 節點，不知道它被 try／except ImportError 保護。真正會發出 DeprecationWarning 的 datetime.datetime.utcnow() 反而漏報：基底 datetime.datetime 是屬性不是名稱，key 成為 (None, 'utcnow')。改法：import 位在捕捉 ImportError 或 ModuleNotFoundError 的 ast.Try 裡時降為提示；呼叫改比對完整的屬性鏈，或使用 ruff 的 DTZ 規則。案例步驟中的 -W error::DeprecationWarning 測試也能補抓後者。</p>"
+  },
+  {
+   "q": "在 CPython 3.14.6 上對 python_version_readiness 的 build_readiness_report() 傳入 RuntimeProfile(3, 14, 6, 'CPython')：5 項功能中有幾項 available？若有人把 PREVIEW_CI 改成 ('3.15-dev', '3.16-dev')，哪個測試會失敗？",
+   "a": "<p>3 項 available（t-string、deferred annotations、標準庫 zstd），supported_baseline 為 True；builtin_frozendict 與 explicit_lazy_imports 回傳 fallback：「wrap dict in types.MappingProxyType and never mutate the source」與「import inside the function that needs the module」。把 3.15-dev 放回 preview 時，test_released_versions_are_not_left_in_preview 失敗，訊息為 AssertionError: {'3.15'} is not false：3.15 同時出現在必過與預覽兩條 lane，代表已發布版本被當成可失敗的試驗。以上皆以 3.14.6 與 3.15.2 實際執行驗證。</p>"
   }
  ],
  "diagrams": [

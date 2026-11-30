@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-29",
+ "checked": "2026-11-30",
  "intro": "本頁說明依賴與環境治理。本節提供一個 requirements 檔稽核工具：找出未固定版本、未附雜湊、名稱大小寫不同但實際重複的宣告，以及無法重現的 VCS 相依。",
  "example_title": "requirements 稽核",
  "example_desc": "套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。",
@@ -44,6 +44,19 @@
      "url": "https://pip.pypa.io/en/stable/reference/requirements-file-format/"
     }
    ]
+  },
+  {
+   "text": "2026-11-30 改寫範例專案 dependency_environment_governance：Python 3.15 已正式發布，RuntimePolicy 原本把 3.15.0b1 當作預覽版本，最低版本仍是 3.11，與頁內「minimum=3.13 recommended=3.14 target=3.15」卡片不一致。改為最低 3.13、推薦 3.14、新增 upgrade_target_python=(3, 15)、預覽 3.16-dev，並新增 check_runtime_policy()：版本順序錯誤、預覽不是 3.N-dev 格式、或預覽不比升級目標新時拋出 GovernanceError。8 個測試在 3.13.14、3.14.6、3.15.2 實際執行皆通過。",
+   "sources": [
+    {
+     "title": "What's new in Python 3.15",
+     "url": "https://docs.python.org/3/whatsnew/3.15.html"
+    },
+    {
+     "title": "PEP 602：年度發布週期",
+     "url": "https://peps.python.org/pep-0602/"
+    }
+   ]
   }
  ],
  "exercises": [
@@ -66,6 +79,10 @@
   {
    "q": "pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？",
    "a": "<p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p>"
+  },
+  {
+   "q": "把範例專案的 DEFAULT_RUNTIME_POLICY 用 dataclasses.replace() 改成 preview_python=\"3.15.0b1\"，或改成 \"3.15-dev\"，check_runtime_policy() 分別回報什麼？為什麼兩種都要擋？",
+   "a": "<p>3.15.0b1 得到「Preview Python must look like 3.N-dev: 3.15.0b1」：鎖在某個 beta 編號的預覽欄位，正式版發布後不會自動過期。3.15-dev 得到「Preview 3.15-dev is not newer than upgrade target 3.15; move released versions into CI」：3.15 已是升級目標、必須在 CI 通過，再放在預覽 lane 會讓同一版本的失敗被當成可忽略。兩個訊息皆以 3.15.2 實際執行取得。</p>"
   }
  ],
  "diagrams": [

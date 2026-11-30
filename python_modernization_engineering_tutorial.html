@@ -280,6 +280,11 @@ class FeaturePolicy:
         return profile.at_least(*self.min_version)
 
 
+# Released versions are blocking CI lanes; only pre-releases go to preview.
+SUPPORTED_MINIMUM: tuple[int, int] = (3, 13)
+BLOCKING_CI: tuple[str, ...] = ("3.13", "3.14", "3.15")
+PREVIEW_CI: tuple[str, ...] = ("3.16-dev",)
+
 POLICIES: tuple[FeaturePolicy, ...] = (
     FeaturePolicy(
         name="template_string_literals",
@@ -300,10 +305,16 @@ POLICIES: tuple[FeaturePolicy, ...] = (
         fallback="keep optional third-party zstandard adapter",
     ),
     FeaturePolicy(
-        name="python_315_beta",
+        name="builtin_frozendict",
         min_version=(3, 15),
-        production_action="test in CI as allow-failure or prerelease lane",
-        fallback="ship production on latest supported stable Python",
+        production_action="use frozendict for read-only point maps shared across threads",
+        fallback="wrap dict in types.MappingProxyType and never mutate the source",
+    ),
+    FeaturePolicy(
+        name="explicit_lazy_imports",
+        min_version=(3, 15),
+        production_action="mark heavy optional imports lazy; keep import-time side effects out",
+        fallback="import inside the function that needs the module",
     ),
 )
 
@@ -328,8 +339,9 @@ def build_readiness_report(
     return {
         "runtime": runtime.version_label,
         "implementation": runtime.implementation,
-        "supported_baseline": runtime.at_least(3, 11),
-        "recommended_ci": ["3.12", "3.13", "3.14", "3.15-dev"],
+        "supported_baseline": runtime.at_least(*SUPPORTED_MINIMUM),
+        "recommended_ci": list(BLOCKING_CI),
+        "preview_ci": list(PREVIEW_CI),
         "features": features,
     }
 
@@ -348,6 +360,8 @@ __all__ = ["FeaturePolicy", "RuntimeProfile", "build_readiness_report"]
 <pre tabindex="0"><code>import unittest
 
 from version_readiness.compat import (
+    BLOCKING_CI,
+    PREVIEW_CI,
     FeaturePolicy,
     RuntimeProfile,
     build_readiness_report,
@@ -374,6 +388,23 @@ class RuntimeReadinessTests(unittest.TestCase):
         self.assertEqual(report["runtime"], "3.13.10")
         self.assertEqual(report["features"][0]["action"], "keep fallback")
         self.assertFalse(report["features"][0]["available"])
+
+    def test_315_features_follow_minor_version(self) -&gt; None:
+        on_315 = build_readiness_report(RuntimeProfile(3, 15, 2, "CPython"))
+        on_314 = build_readiness_report(RuntimeProfile(3, 14, 6, "CPython"))
+        names = ("builtin_frozendict", "explicit_lazy_imports")
+        for report, expected in ((on_315, True), (on_314, False)):
+            flags = {f["name"]: f["available"] for f in report["features"]}
+            self.assertEqual([flags[n] for n in names], [expected, expected])
+
+    def test_released_versions_are_not_left_in_preview(self) -&gt; None:
+        self.assertTrue(all(v.endswith("-dev") for v in PREVIEW_CI))
+        self.assertFalse(any(v.endswith("-dev") for v in BLOCKING_CI))
+        self.assertFalse(set(BLOCKING_CI) &amp; {v.removesuffix("-dev") for v in PREVIEW_CI})
+
+    def test_baseline_matches_oldest_blocking_lane(self) -&gt; None:
+        self.assertFalse(build_readiness_report(RuntimeProfile(3, 12, 9, "CPython"))["supported_baseline"])
+        self.assertTrue(build_readiness_report(RuntimeProfile(3, 13, 0, "CPython"))["supported_baseline"])
 
 
 if __name__ == "__main__":
@@ -558,7 +589,7 @@ if __name__ == &quot;__main__&quot;:
         print(f&quot;legacy_gateway.py:{line}: {msg}&quot;)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>legacy_gateway.py:2: telnetlib 已於 Python 3.13 移除 → 第三方套件（如 telnetlib3）
 legacy_gateway.py:3: distutils 已於 Python 3.12 移除 → setuptools 或 packaging
-legacy_gateway.py:7: datetime.utcnow() 3.12 起棄用 → datetime.now(timezone.utc)</code></pre><h3>工程現場案例：能源報表伺服器卡在 Python 3.10，因為怕升級</h3><p>某能源報表伺服器仍跑 Python 3.10，而 3.10 已在 2026 年 10 月結束支援。團隊遲遲不升級，因為不知道哪些舊程式會壞。用範例的掃描器跑過全部程式碼後，發現問題集中在 3 個檔案：一個用 telnetlib 讀舊電表、一個用 distutils 比較版本、多處使用 datetime.utcnow()。</p><p>有了清單就能估工：telnetlib 改用第三方套件、版本比較改用 packaging.version、utcnow() 改成帶時區的 datetime.now(timezone.utc)。修完後在 CI 加上新版本的測試矩陣，升級變成一個可規劃的工作。</p><ol><li>對整個程式庫執行掃描器，輸出檔名、行號與替代方案。</li><li>以 python -W error::DeprecationWarning 跑完整測試，抓出執行期才出現的棄用警告。</li><li>在 CI 加入目標版本的測試矩陣，先允許失敗，修完後改為必過。</li><li>相依套件逐一確認支援目標版本，必要時先升級套件。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 594 規劃的「dead batteries」模組（cgi、telnetlib、pipes 等）已於 Python 3.13 全部移除；distutils、imp、asyncore、asynchat 已於 3.12 移除。datetime.utcnow() 與 utcfromtimestamp() 自 3.12 起發出 DeprecationWarning。 <a href="https://peps.python.org/pep-0594/">來源：PEP 594</a> <a href="https://docs.python.org/3/whatsnew/3.12.html">來源：What's new in Python 3.12：Removed</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼用 ast 掃描，而不是直接在新版本上 import 每個模組？</p><details><summary>看解答</summary><p>import 會執行模組頂層程式碼，可能連線設備或寫檔；而且遇到第一個 ImportError 就停止。ast 只剖析語法，安全且能一次列出全部問題。</p></details></li><li><p>程式碼寫成 import datetime as dt; dt.datetime.utcnow()，範例掃得到嗎？</p><details><summary>看解答</summary><p>掃不到。範例只比對 datetime.utcnow() 這種形式（屬性的基底是名為 datetime 的變數）。要涵蓋別名，需要追蹤 import 的對應關係，或改用 ruff 的 DTZ 規則等現成工具。</p></details></li><li><p>datetime.utcnow() 有什麼問題，為什麼被棄用？</p><details><summary>看解答</summary><p>它回傳不帶時區資訊的 naive datetime，看起來像本地時間，與其他時間比較或轉換時容易出錯。datetime.now(timezone.utc) 回傳帶 UTC 時區的 aware datetime，語意明確。</p></details></li><li><p>若要把掃描器加進 CI，失敗條件應該怎麼設？</p><details><summary>看解答</summary><p>對「已在目標版本移除」的項目直接失敗；「已棄用但仍可用」的項目先列為警告並設定修正期限。也可以維護一份允許清單，記錄暫時無法修正的位置與原因。</p></details></li><li><p>程式用 try: import telnetlib / except ImportError: telnetlib = None 做相容處理，另一處 import datetime 後呼叫 datetime.datetime.utcnow()。scan() 的結果是什麼？</p><details><summary>看解答</summary><p>實際只得到一筆：第 2 行的「telnetlib 已於 Python 3.13 移除」。這一筆其實是誤報，程式已經處理模組不存在的情況，但 ast 只看到 import 節點，不知道它被 try／except ImportError 保護。真正會發出 DeprecationWarning 的 datetime.datetime.utcnow() 反而漏報：基底 datetime.datetime 是屬性不是名稱，key 成為 (None, 'utcnow')。改法：import 位在捕捉 ImportError 或 ModuleNotFoundError 的 ast.Try 裡時降為提示；呼叫改比對完整的屬性鏈，或使用 ruff 的 DTZ 規則。案例步驟中的 -W error::DeprecationWarning 測試也能補抓後者。</p></details></li></ol></section><!-- extension:end -->
+legacy_gateway.py:7: datetime.utcnow() 3.12 起棄用 → datetime.now(timezone.utc)</code></pre><h3>工程現場案例：能源報表伺服器卡在 Python 3.10，因為怕升級</h3><p>某能源報表伺服器仍跑 Python 3.10，而 3.10 已在 2026 年 10 月結束支援。團隊遲遲不升級，因為不知道哪些舊程式會壞。用範例的掃描器跑過全部程式碼後，發現問題集中在 3 個檔案：一個用 telnetlib 讀舊電表、一個用 distutils 比較版本、多處使用 datetime.utcnow()。</p><p>有了清單就能估工：telnetlib 改用第三方套件、版本比較改用 packaging.version、utcnow() 改成帶時區的 datetime.now(timezone.utc)。修完後在 CI 加上新版本的測試矩陣，升級變成一個可規劃的工作。</p><ol><li>對整個程式庫執行掃描器，輸出檔名、行號與替代方案。</li><li>以 python -W error::DeprecationWarning 跑完整測試，抓出執行期才出現的棄用警告。</li><li>在 CI 加入目標版本的測試矩陣，先允許失敗，修完後改為必過。</li><li>相依套件逐一確認支援目標版本，必要時先升級套件。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 594 規劃的「dead batteries」模組（cgi、telnetlib、pipes 等）已於 Python 3.13 全部移除；distutils、imp、asyncore、asynchat 已於 3.12 移除。datetime.utcnow() 與 utcfromtimestamp() 自 3.12 起發出 DeprecationWarning。 <a href="https://peps.python.org/pep-0594/">來源：PEP 594</a> <a href="https://docs.python.org/3/whatsnew/3.12.html">來源：What's new in Python 3.12：Removed</a></li><li>2026-11-30 改寫範例專案 python_version_readiness：Python 3.15 已正式發布，原本的 python_315_beta 政策與 recommended_ci 中的 3.15-dev 已過時。改為兩項 3.15 正式功能的採用政策（內建 frozendict，PEP 814；explicit lazy imports，PEP 810），必過 lane 為 3.13／3.14／3.15，預發布的 3.16-dev 另列 preview_ci 且不阻擋發布；supported_baseline 與 requires-python 一併改為 3.13，與頁內版本支援政策卡片一致。新增的 3 個測試在 3.13.14、3.14.6、3.15.2 實際執行皆通過。 <a href="https://docs.python.org/3/whatsnew/3.15.html">來源：What's new in Python 3.15</a> <a href="https://peps.python.org/pep-0814/">來源：PEP 814</a> <a href="https://peps.python.org/pep-0810/">來源：PEP 810</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼用 ast 掃描，而不是直接在新版本上 import 每個模組？</p><details><summary>看解答</summary><p>import 會執行模組頂層程式碼，可能連線設備或寫檔；而且遇到第一個 ImportError 就停止。ast 只剖析語法，安全且能一次列出全部問題。</p></details></li><li><p>程式碼寫成 import datetime as dt; dt.datetime.utcnow()，範例掃得到嗎？</p><details><summary>看解答</summary><p>掃不到。範例只比對 datetime.utcnow() 這種形式（屬性的基底是名為 datetime 的變數）。要涵蓋別名，需要追蹤 import 的對應關係，或改用 ruff 的 DTZ 規則等現成工具。</p></details></li><li><p>datetime.utcnow() 有什麼問題，為什麼被棄用？</p><details><summary>看解答</summary><p>它回傳不帶時區資訊的 naive datetime，看起來像本地時間，與其他時間比較或轉換時容易出錯。datetime.now(timezone.utc) 回傳帶 UTC 時區的 aware datetime，語意明確。</p></details></li><li><p>若要把掃描器加進 CI，失敗條件應該怎麼設？</p><details><summary>看解答</summary><p>對「已在目標版本移除」的項目直接失敗；「已棄用但仍可用」的項目先列為警告並設定修正期限。也可以維護一份允許清單，記錄暫時無法修正的位置與原因。</p></details></li><li><p>程式用 try: import telnetlib / except ImportError: telnetlib = None 做相容處理，另一處 import datetime 後呼叫 datetime.datetime.utcnow()。scan() 的結果是什麼？</p><details><summary>看解答</summary><p>實際只得到一筆：第 2 行的「telnetlib 已於 Python 3.13 移除」。這一筆其實是誤報，程式已經處理模組不存在的情況，但 ast 只看到 import 節點，不知道它被 try／except ImportError 保護。真正會發出 DeprecationWarning 的 datetime.datetime.utcnow() 反而漏報：基底 datetime.datetime 是屬性不是名稱，key 成為 (None, 'utcnow')。改法：import 位在捕捉 ImportError 或 ModuleNotFoundError 的 ast.Try 裡時降為提示；呼叫改比對完整的屬性鏈，或使用 ruff 的 DTZ 規則。案例步驟中的 -W error::DeprecationWarning 測試也能補抓後者。</p></details></li><li><p>在 CPython 3.14.6 上對 python_version_readiness 的 build_readiness_report() 傳入 RuntimeProfile(3, 14, 6, 'CPython')：5 項功能中有幾項 available？若有人把 PREVIEW_CI 改成 ('3.15-dev', '3.16-dev')，哪個測試會失敗？</p><details><summary>看解答</summary><p>3 項 available（t-string、deferred annotations、標準庫 zstd），supported_baseline 為 True；builtin_frozendict 與 explicit_lazy_imports 回傳 fallback：「wrap dict in types.MappingProxyType and never mutate the source」與「import inside the function that needs the module」。把 3.15-dev 放回 preview 時，test_released_versions_are_not_left_in_preview 失敗，訊息為 AssertionError: {'3.15'} is not false：3.15 同時出現在必過與預覽兩條 lane，代表已發布版本被當成可失敗的試驗。以上皆以 3.14.6 與 3.15.2 實際執行驗證。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <button class="back-to-top" type="button" aria-label="回到最上層">↑</button>
@@ -598,8 +629,8 @@ legacy_gateway.py:7: datetime.utcnow() 3.12 起棄用 → datetime.now(timezone.
       sample: [
         { id: "sample-runtime-profile", tag: "sample", title: "RuntimeProfile 集中版本判斷", summary: "範例專案用 RuntimeProfile 封裝 sys.version_info，讓版本判斷可測試、可替換，不散落在各模組。", code: "profile = RuntimeProfile(3, 14, 5, 'CPython')\nassert profile.at_least(3, 14)\nassert profile.version_label == '3.14.5'", output: "version checks are deterministic in tests.", steps: [["集中封裝", "不要到處讀 sys.version_info。"], ["可注入測試", "測 3.13/3.14 不必真的切 runtime。"], ["輸出 label", "release report 可讀。"]] },
         { id: "sample-feature-policy", tag: "sample", title: "FeaturePolicy 讓採用規則資料化", summary: "每個 feature 都有最低版本、production action 與 fallback。這讓 code review 能討論政策，而不是只看 if 判斷。", code: "FeaturePolicy(\n    name='standard_zstd',\n    min_version=(3, 14),\n    production_action='use adapter boundary',\n    fallback='keep gzip adapter',\n)", output: "feature policy is explicit and reviewable.", steps: [["寫最低版本", "明確何時可用。"], ["寫 action", "可用時也要有使用規則。"], ["寫 fallback", "不可用時保持可交付。"]] },
-        { id: "sample-readiness-report", tag: "sample", title: "Readiness report 作為 CI artifact", summary: "CLI 輸出 JSON，讓 CI 可以保存 runtime、implementation、recommended_ci 與 feature readiness。", code: "PYTHONPATH=src python3 -m version_readiness.cli > readiness.json\npython -m json.tool readiness.json", output: "readiness.json can be attached to release artifacts.", steps: [["跑 CLI", "由同一套 policy 產 report。"], ["保存 JSON", "CI 與 release note 可引用。"], ["檢查欄位", "runtime、features、recommended_ci 都要有。"]] },
-        { id: "sample-unittest", tag: "sample", title: "用 unittest 測升級規則", summary: "範例不依賴第三方套件，直接用 unittest 測 version gate、fallback 與 report 欄位，確保乾淨環境也能驗收。", code: "PYTHONPATH=src python3 -m unittest discover -s tests -v", output: "3 tests pass without external dependencies.", steps: [["測 profile", "版本比較與 label。"], ["測 policy", "available/unavailable 兩條路。"], ["測 report", "fallback action 正確輸出。"]] }
+        { id: "sample-readiness-report", tag: "sample", title: "Readiness report 作為 CI artifact", summary: "CLI 輸出 JSON，讓 CI 可以保存 runtime、implementation、recommended_ci（必過的已發布版本）、preview_ci（不阻擋的預發布版本）與 feature readiness。", code: "PYTHONPATH=src python3 -m version_readiness.cli > readiness.json\npython -m json.tool readiness.json", output: "readiness.json can be attached to release artifacts.", steps: [["跑 CLI", "由同一套 policy 產 report。"], ["保存 JSON", "CI 與 release note 可引用。"], ["檢查欄位", "runtime、features、recommended_ci、preview_ci 都要有。"]] },
+        { id: "sample-unittest", tag: "sample", title: "用 unittest 測升級規則", summary: "範例不依賴第三方套件，直接用 unittest 測 version gate、fallback 與 report 欄位，確保乾淨環境也能驗收。", code: "PYTHONPATH=src python3 -m unittest discover -s tests -v", output: "Ran 6 tests ... OK（3.13.14、3.14.6、3.15.2 皆通過）", steps: [["測 profile", "版本比較與 label。"], ["測 policy", "available/unavailable 兩條路。"], ["測 report", "fallback action 正確輸出；3.15 功能只在 3.15 以上標成可用。"], ["測 CI 清單", "已發布版本不可留在 preview lane。"]] }
       ]
     };
 

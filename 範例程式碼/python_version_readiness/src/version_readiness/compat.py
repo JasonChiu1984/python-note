@@ -42,6 +42,11 @@ class FeaturePolicy:
         return profile.at_least(*self.min_version)
 
 
+# Released versions are blocking CI lanes; only pre-releases go to preview.
+SUPPORTED_MINIMUM: tuple[int, int] = (3, 13)
+BLOCKING_CI: tuple[str, ...] = ("3.13", "3.14", "3.15")
+PREVIEW_CI: tuple[str, ...] = ("3.16-dev",)
+
 POLICIES: tuple[FeaturePolicy, ...] = (
     FeaturePolicy(
         name="template_string_literals",
@@ -62,10 +67,16 @@ POLICIES: tuple[FeaturePolicy, ...] = (
         fallback="keep optional third-party zstandard adapter",
     ),
     FeaturePolicy(
-        name="python_315_beta",
+        name="builtin_frozendict",
         min_version=(3, 15),
-        production_action="test in CI as allow-failure or prerelease lane",
-        fallback="ship production on latest supported stable Python",
+        production_action="use frozendict for read-only point maps shared across threads",
+        fallback="wrap dict in types.MappingProxyType and never mutate the source",
+    ),
+    FeaturePolicy(
+        name="explicit_lazy_imports",
+        min_version=(3, 15),
+        production_action="mark heavy optional imports lazy; keep import-time side effects out",
+        fallback="import inside the function that needs the module",
     ),
 )
 
@@ -90,8 +101,9 @@ def build_readiness_report(
     return {
         "runtime": runtime.version_label,
         "implementation": runtime.implementation,
-        "supported_baseline": runtime.at_least(3, 11),
-        "recommended_ci": ["3.12", "3.13", "3.14", "3.15-dev"],
+        "supported_baseline": runtime.at_least(*SUPPORTED_MINIMUM),
+        "recommended_ci": list(BLOCKING_CI),
+        "preview_ci": list(PREVIEW_CI),
         "features": features,
     }
 
