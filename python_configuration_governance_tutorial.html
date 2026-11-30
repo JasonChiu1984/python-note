@@ -518,7 +518,149 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>先排除 drift，再看程式碼</h2><p>大量「只有某環境才壞」的問題，本質上都是設定契約不清楚。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓設定變成可交付、可稽核資產</h2><p>版本發布時，設定證據、secret 邊界與 flag 狀態都應可回溯。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明設定的優先序、必填與 fail-safe 行為。本節實作一個小型設定載入器：三層來源依優先序合併、每個值記錄來源、敏感值在證據中遮蔽，任何錯誤都在啟動時一次列出並拒絕啟動。</p><h3>可實跑範例：多來源設定合併與來源證據</h3><p>優先序為環境變數 > 設定檔 > 預設值。evidence() 輸出每個設定的值與來源，DB_PASSWORD 以 *** 遮蔽，可以直接寫進啟動日誌。未知設定會被當成錯誤，用來抓拼錯的鍵名。</p><p><a class="button" download href="extensions/python_configuration_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多來源設定合併：預設值 &lt; 設定檔 &lt; 環境變數，記錄每個值的來源，必填缺漏或型別錯誤時啟動即失敗（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明設定的優先序、必填與 fail-safe 行為。本節實作一個小型設定載入器：三層來源依優先序合併、每個值記錄來源、敏感值在證據中遮蔽，任何錯誤都在啟動時一次列出並拒絕啟動。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-cga-title dg-cga-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-cga-title">三層設定來源合併成值與來源證據</title>
+  <desc id="dg-cga-desc">左側三層來源由上而下優先序遞減：環境變數提供 DB_PASSWORD 與 MODBUS_PORT 1502；設定檔提供 MODBUS_HOST 192.168.10.20 與 POLL_SECONDS 2；SCHEMA 預設值有 MODBUS_PORT 502、POLL_SECONDS 5.0、WRITE_ENABLED False。load() 對每個鍵依環境變數、設定檔、預設值的順序取第一個有的來源並轉型，產生 values 與 sources。evidence() 把敏感的 DB_PASSWORD 遮成三個星號後寫入啟動日誌。右側表格為範例實際輸出：MODBUS_HOST 來自 file，MODBUS_PORT 1502 來自 env，POLL_SECONDS 2.0 來自 file，DB_PASSWORD 遮蔽且來自 env，WRITE_ENABLED False 來自 default。預設值 502 被環境變數覆蓋，所以沒有出現在結果中。</desc>
+  <defs>
+    <marker id="dg-cga-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="20" y="30" width="270" height="88" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="20" y="148" width="270" height="88" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="20" y="266" width="270" height="88" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="350" y="130" width="160" height="116" rx="6"/>
+    <rect class="dg-box" x="570" y="30" width="310" height="230" rx="6"/>
+    <rect class="dg-box" x="570" y="310" width="310" height="80" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-cga-arrow)">
+    <polyline points="290,74 320,74 320,160 348,160"/>
+    <line x1="290" y1="192" x2="348" y2="192"/>
+    <polyline points="290,310 320,310 320,224 348,224"/>
+    <line x1="510" y1="188" x2="568" y2="188"/>
+    <line x1="725" y1="260" x2="725" y2="308"/>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="34" y="52" font-weight="700" font-size="13">① 環境變數（最優先）</text>
+    <text x="34" y="76">DB_PASSWORD = s3cret</text>
+    <text x="34" y="98">MODBUS_PORT = "1502"</text>
+    <text x="34" y="170" font-weight="700" font-size="13">② 設定檔</text>
+    <text x="34" y="194">MODBUS_HOST = "192.168.10.20"</text>
+    <text x="34" y="216">POLL_SECONDS = "2"</text>
+    <text x="34" y="288" font-weight="700" font-size="13">③ SCHEMA 預設值</text>
+    <text x="34" y="312">MODBUS_PORT 502、POLL_SECONDS 5.0</text>
+    <text x="34" y="334">WRITE_ENABLED False（寫入預設關閉）</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="430" y="160" font-weight="700">load()</text>
+    <text x="430" y="184" font-size="12">每個鍵取第一個</text>
+    <text x="430" y="202" font-size="12">有值的來源並轉型</text>
+    <text x="430" y="226" font-size="12">→ values, sources</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="586" y="54" font-weight="700" font-size="13">evidence() 實際輸出</text>
+    <text x="586" y="82">MODBUS_HOST</text>
+    <text x="586" y="110">MODBUS_PORT</text>
+    <text x="586" y="138">POLL_SECONDS</text>
+    <text x="586" y="166">DB_PASSWORD</text>
+    <text x="586" y="194">WRITE_ENABLED</text>
+    <text x="710" y="82">"192.168.10.20"</text>
+    <text x="710" y="110">1502（int）</text>
+    <text x="710" y="138">2.0（float）</text>
+    <text x="710" y="166" font-weight="700">"***"</text>
+    <text x="710" y="194">false</text>
+    <text x="816" y="82">file</text>
+    <text x="816" y="110">env</text>
+    <text x="816" y="138">file</text>
+    <text x="816" y="166">env</text>
+    <text x="816" y="194">default</text>
+    <text x="586" y="226">預設的 502 被環境變數覆蓋，</text>
+    <text x="586" y="246">不會出現在結果裡。</text>
+    <text x="586" y="334" font-weight="700" font-size="13">啟動日誌</text>
+    <text x="586" y="358">回答「這個值從哪裡來」；</text>
+    <text x="586" y="378">密碼只留來源，不留內容</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="539" y="180">遮蔽</text>
+  </g>
+  <text x="20" y="400" font-size="12" fill="currentColor">同一個鍵只要在較高層出現，就不會再往下找；</text>
+  <text x="20" y="420" font-size="12" fill="currentColor">較高層的值轉型失敗會直接記為錯誤，不會退回較低層（見練習 5）。</text>
+</svg><figcaption><strong>架構圖｜三層設定來源合併成值與來源證據</strong>：左側三層的值就是範例 __main__ 的 file_cfg、env 與 SCHEMA 預設值；右側表格是 evidence() 的實際輸出。架構上，來源、解析、驗證與證據四層分開，對應正文「把來源、解析、驗證與證據分層」。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-cgf-title dg-cgf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-cgf-title">load() 對每個設定鍵的判斷，以及啟動前的總檢查</title>
+  <desc id="dg-cgf-desc">load() 對 SCHEMA 中每個鍵依序檢查環境變數與設定檔。第一個有這個鍵的來源交給 parse() 轉型：成功就記下值與來源；失敗就把錯誤加入 errors，並且不再查較低層。兩層都沒有時，必填鍵記為錯誤，選填鍵使用預設值、來源記為 default。所有鍵處理完後，再找出設定檔中與指定前綴環境變數中不在 SCHEMA 的鍵，當成可能拼錯的未知設定。只要 errors 不是空的，就以 SystemExit 一次列出全部錯誤並拒絕啟動；沒有錯誤才回傳 values 與 sources。範例的錯誤輸入同時觸發三種錯誤：DB_PASSWORD 必填、WRITE_ENABLED 的 maybe 無法解讀為布林值、POLL_SECOND 為未知設定。</desc>
+  <defs>
+    <marker id="dg-cgf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <rect class="dg-box" x="30" y="16" width="300" height="44" rx="6" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke-width="1.5" fill="none">
+    <polygon class="dg-blue" points="180,90 310,128 180,166 50,128" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="180,200 310,238 180,276 50,238" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="180,310 290,346 180,382 70,346" stroke="#3b82f6"/>
+    <rect class="dg-box" x="400" y="104" width="220" height="48" rx="6" stroke="currentColor"/>
+    <rect class="dg-red" x="660" y="104" width="220" height="48" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="400" y="322" width="220" height="48" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="660" y="322" width="220" height="48" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="30" y="430" width="300" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="400" y="430" width="220" height="110" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="660" y="430" width="220" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-cgf-arrow)">
+    <line x1="180" y1="60" x2="180" y2="88"/>
+    <line x1="180" y1="166" x2="180" y2="198"/>
+    <line x1="180" y1="276" x2="180" y2="308"/>
+    <line x1="310" y1="128" x2="398" y2="128"/>
+    <polyline points="310,238 360,238 360,142 398,142"/>
+    <line x1="290" y1="346" x2="398" y2="346"/>
+    <polyline points="180,382 180,404 770,404 770,372"/>
+    <line x1="620" y1="128" x2="658" y2="128"/>
+    <line x1="330" y1="458" x2="398" y2="458"/>
+    <polyline points="180,486 180,572 770,572 770,488"/>
+  </g>
+  <line x1="510" y1="152" x2="510" y2="208" class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" marker-end="url(#dg-cgf-arrow)"/>
+  <rect class="dg-green" x="400" y="210" width="220" height="48" rx="6" stroke="#2f9e5b" stroke-width="1.5" fill="none"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="180" y="35" font-weight="700">for key in SCHEMA</text>
+    <text x="180" y="52" font-size="12">（型別, 必填, 預設, 敏感）</text>
+    <text x="180" y="133" font-weight="700">env 有這個鍵？</text>
+    <text x="180" y="243" font-weight="700">設定檔有這個鍵？</text>
+    <text x="180" y="351" font-weight="700">必填？</text>
+    <text x="510" y="133" font-weight="700">parse(型別, 原始值)</text>
+    <text x="510" y="232" font-weight="700">記下值與來源</text>
+    <text x="510" y="249" font-size="12">sources = env 或 file</text>
+    <text x="770" y="126" font-weight="700" fill="#d64545">errors 加一筆</text>
+    <text x="770" y="143" font-size="12">（不退回較低層）</text>
+    <text x="510" y="344" font-weight="700" fill="#d64545">errors：「… 為必填」</text>
+    <text x="510" y="361" font-size="12">例：DB_PASSWORD</text>
+    <text x="770" y="344" font-weight="700">使用預設值</text>
+    <text x="770" y="361" font-size="12">來源記為 default</text>
+    <text x="180" y="453" font-weight="700">所有鍵跑完：找未知設定</text>
+    <text x="180" y="473" font-size="12">設定檔全部鍵＋四個前綴的環境變數</text>
+    <text x="510" y="453" font-weight="700" fill="#d64545">errors 不是空的</text>
+    <text x="510" y="473" font-size="12">SystemExit 一次列出全部、</text>
+    <text x="510" y="491" font-size="12">拒絕啟動</text>
+    <text x="510" y="515" font-size="12">範例：必填、布林、拼錯</text>
+    <text x="510" y="532" font-size="12">三種錯誤同時出現</text>
+    <text x="770" y="453" font-weight="700">沒有錯誤</text>
+    <text x="770" y="473" font-size="12">回傳 values, sources</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="320" y="120">有</text>
+    <text x="320" y="230">有</text>
+    <text x="300" y="338">是</text>
+    <text x="190" y="190">沒有</text>
+    <text x="190" y="300">沒有</text>
+    <text x="190" y="398">否</text>
+    <text x="640" y="96" fill="#d64545" text-anchor="middle">ValueError</text>
+    <text x="520" y="186" fill="#2f9e5b">成功</text>
+    <text x="340" y="450">有錯誤</text>
+    <text x="476" y="566">沒有任何錯誤</text>
+  </g>
+</svg><figcaption><strong>流程圖｜load() 對每個設定鍵的判斷，以及啟動前的總檢查</strong>：左側三個判斷對應 for src, layer 迴圈的 break 與 for…else；轉型失敗不會退回較低層。最後的未知設定檢查與 SystemExit 讓所有錯誤一次列出，範例的錯誤輸入同時得到三筆。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：多來源設定合併與來源證據</h3><p>優先序為環境變數 > 設定檔 > 預設值。evidence() 輸出每個設定的值與來源，DB_PASSWORD 以 *** 遮蔽，可以直接寫進啟動日誌。未知設定會被當成錯誤，用來抓拼錯的鍵名。</p><p><a class="button" download href="extensions/python_configuration_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多來源設定合併：預設值 &lt; 設定檔 &lt; 環境變數，記錄每個值的來源，必填缺漏或型別錯誤時啟動即失敗（標準函式庫）。&quot;&quot;&quot;
 import json
 
 SCHEMA = {   # 名稱: (型別, 必填, 預設值, 是否敏感)
@@ -579,7 +721,7 @@ if __name__ == &quot;__main__&quot;:
 設定錯誤，拒絕啟動：
   DB_PASSWORD 為必填
   WRITE_ENABLED（env）：無法解讀為布林值：&#x27;maybe&#x27;
-  未知設定 POLL_SECOND（可能是拼錯）</code></pre><h3>工程現場案例：POLL_SECOND 拼錯，輪詢週期悄悄變回預設值</h3><p>某閘道器的設定檔把 POLL_SECONDS 誤寫成 POLL_SECOND。程式只讀取認得的鍵，拼錯的設定被默默忽略，輪詢週期維持預設的 5 秒，而不是預期的 2 秒。需量控制因此反應變慢，排查了好幾天才找到原因。</p><p>範例把未知設定當成錯誤並拒絕啟動，同時把布林值解析失敗、必填缺漏一次列出。啟動日誌中的來源證據也能回答「這個值是從哪裡來的」，排除「以為改了設定檔、其實被環境變數蓋掉」的情況。</p><ol><li>把所有設定寫成單一 schema：名稱、型別、是否必填、預設值、是否敏感。</li><li>載入時一次回報全部錯誤，任何錯誤都拒絕啟動，不要帶著部分錯誤的設定執行。</li><li>啟動日誌輸出每個設定的值（敏感值遮蔽）與來源。</li><li>控制寫入類設定（例如 WRITE_ENABLED）預設為關閉，必須明確開啟。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 3.11 起內建 tomllib 可讀取 TOML 設定檔（唯讀）。需要更完整的驗證與型別轉換時，常用 pydantic-settings；本頁核對時 Pydantic 最新版為 2.14.4。 <a href="https://docs.python.org/3/library/tomllib.html">來源：Python 文件：tomllib</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 env 的 MODBUS_PORT 改成 "abc"，會得到什麼錯誤訊息？</p><details><summary>看解答</summary><p>MODBUS_PORT（env）：invalid literal for int() with base 10: 'abc'，並拒絕啟動。可以把 ValueError 的訊息再包裝成更友善的說明。</p></details></li><li><p>為什麼 parse() 對布林值不用 bool(raw)？</p><details><summary>看解答</summary><p>bool("false") 是 True，因為任何非空字串都是真值。必須明確列出可接受的字串，其他一律報錯。</p></details></li><li><p>未知設定的檢查只看特定前綴的環境變數，為什麼不檢查全部？</p><details><summary>看解答</summary><p>環境變數裡有大量與程式無關的系統變數（PATH、HOME 等），全部檢查會產生大量誤報。只檢查本程式使用的前綴，既能抓到拼錯又不會干擾。</p></details></li><li><p>若要支援「設定檔可以指定另一個設定檔」的 include 功能，有什麼要注意？</p><details><summary>看解答</summary><p>要防止循環 include、限制可讀取的目錄、並在來源證據中記錄實際檔案路徑。功能越多越難追溯，多數情況下用環境別名的多個設定檔就足夠。</p></details></li></ol></section><!-- extension:end -->
+  未知設定 POLL_SECOND（可能是拼錯）</code></pre><h3>工程現場案例：POLL_SECOND 拼錯，輪詢週期悄悄變回預設值</h3><p>某閘道器的設定檔把 POLL_SECONDS 誤寫成 POLL_SECOND。程式只讀取認得的鍵，拼錯的設定被默默忽略，輪詢週期維持預設的 5 秒，而不是預期的 2 秒。需量控制因此反應變慢，排查了好幾天才找到原因。</p><p>範例把未知設定當成錯誤並拒絕啟動，同時把布林值解析失敗、必填缺漏一次列出。啟動日誌中的來源證據也能回答「這個值是從哪裡來的」，排除「以為改了設定檔、其實被環境變數蓋掉」的情況。</p><ol><li>把所有設定寫成單一 schema：名稱、型別、是否必填、預設值、是否敏感。</li><li>載入時一次回報全部錯誤，任何錯誤都拒絕啟動，不要帶著部分錯誤的設定執行。</li><li>啟動日誌輸出每個設定的值（敏感值遮蔽）與來源。</li><li>控制寫入類設定（例如 WRITE_ENABLED）預設為關閉，必須明確開啟。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.11 起內建 tomllib 可讀取 TOML 設定檔（唯讀）。需要更完整的驗證與型別轉換時，常用 pydantic-settings；本頁核對時 Pydantic 最新版為 2.14.4。 <a href="https://docs.python.org/3/library/tomllib.html">來源：Python 文件：tomllib</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 env 的 MODBUS_PORT 改成 "abc"，會得到什麼錯誤訊息？</p><details><summary>看解答</summary><p>MODBUS_PORT（env）：invalid literal for int() with base 10: 'abc'，並拒絕啟動。可以把 ValueError 的訊息再包裝成更友善的說明。</p></details></li><li><p>為什麼 parse() 對布林值不用 bool(raw)？</p><details><summary>看解答</summary><p>bool("false") 是 True，因為任何非空字串都是真值。必須明確列出可接受的字串，其他一律報錯。</p></details></li><li><p>未知設定的檢查只看特定前綴的環境變數，為什麼不檢查全部？</p><details><summary>看解答</summary><p>環境變數裡有大量與程式無關的系統變數（PATH、HOME 等），全部檢查會產生大量誤報。只檢查本程式使用的前綴，既能抓到拼錯又不會干擾。</p></details></li><li><p>若要支援「設定檔可以指定另一個設定檔」的 include 功能，有什麼要注意？</p><details><summary>看解答</summary><p>要防止循環 include、限制可讀取的目錄、並在來源證據中記錄實際檔案路徑。功能越多越難追溯，多數情況下用環境別名的多個設定檔就足夠。</p></details></li><li><p>設定檔寫 MODBUS_PORT = "502"，但環境變數殘留 MODBUS_PORT=abc。load() 會改用設定檔的 502 嗎？</p><details><summary>看解答</summary><p>不會。實際執行得到「設定錯誤，拒絕啟動：MODBUS_PORT（env）：invalid literal for int() with base 10: 'abc'」。迴圈在找到第一個有這個鍵的來源後就 break，轉型失敗只記錯誤，不往下找。這是刻意的 fail-safe：如果默默退回設定檔，操作人員會以為環境變數生效了，問題被藏起來。</p></details></li><li><p>環境變數 WRITE_ENABLED="TRUE "（結尾多一個空白）或 MODBUS_PORT="1502.0" 會怎樣？要放寬嗎？</p><details><summary>看解答</summary><p>兩者都拒絕啟動，實際訊息分別是「WRITE_ENABLED（env）：無法解讀為布林值：'TRUE '」與「MODBUS_PORT（env）：invalid literal for int() with base 10: '1502.0'」。lower() 處理了大小寫，但沒有 strip()。可以在 parse() 開頭對字串做 strip()，因為結尾空白幾乎都是複製貼上造成的；1502.0 則不建議自動轉成 1502，埠號應該就是整數，寫成小數代表設定來源本身有問題。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

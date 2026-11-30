@@ -1,9 +1,9 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁主張把外部 payload 與內部領域狀態分開。本節示範完整的邊界轉換：外部資料用 TypedDict 描述形狀，進入系統時逐欄驗證並收集所有錯誤，通過後才轉成不可變的領域物件。",
  "example_title": "TypedDict 邊界驗證與領域物件轉換",
- "example_desc": "TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍，並把所有錯誤一次回報。bool 是 int 的子類別，要特別排除。",
+ "example_desc": "TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍（scale 還要是有限值，排除 NaN），並把所有錯誤一次回報。bool 是 int 的子類別，要特別排除。",
  "run_note": "只需 Python 3.11 以上（typing.NotRequired），無第三方套件",
  "case": {
   "title": "點位匯入只回報第一個錯誤，修了十次才成功",
@@ -49,6 +49,28 @@
   {
    "q": "為什麼 Point 是 frozen dataclass，而不是直接使用驗證過的 dict？",
    "a": "<p>dict 在任何地方都能被修改，也沒有固定欄位；frozen dataclass 欄位固定、不可修改、型別檢查器可追蹤，確保進入核心邏輯的都是驗證過的資料。</p>"
+  },
+  {
+   "q": "若拿掉 ③ 的 name 檢查與 ⑥ 的 math.isfinite()，{\"name\": 123, \"addr\": 5, \"datatype\": \"int16\"} 與 scale=float(\"nan\") 會怎樣？",
+   "a": "<p>兩筆都會成功建立 Point：Point(name=123, …) 與 Point(…, scale=nan)。dataclass 的型別註記在執行期不檢查，frozen 只防止事後修改，不驗證型別。NaN 的問題更隱蔽：nan == 0 是 False，所以通過「非零」檢查，之後任何讀值乘上 scale 都變成 nan，報表可能顯示空白或被當成缺值。加上檢查後，實際輸出為「name 必須是非空字串，收到 123」與「scale 必須是非零的有限數值，收到 nan」。</p>"
+  },
+  {
+   "q": "scale 收到字串 \"0.1\" 時，math.isfinite(\"0.1\") 會丟出 TypeError 嗎？",
+   "a": "<p>不會執行到。條件用 or 串接且 not isinstance(scale, (int, float)) 放在最前面，字串在第一個條件就成立，後面的 isfinite 被短路略過。實際結果是「scale 必須是非零的有限數值，收到 '0.1'」。如果把 isfinite 放在型別檢查之前，就會在邊界函式內丟出 TypeError，破壞「收集所有錯誤再一次回報」的設計。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "外部 payload 與內部領域物件的邊界",
+   "file": "diagram-boundary-arch.svg",
+   "caption": "對應正文「把外部 payload 和 domain state 分開」：TypedDict 只給型別檢查器看，執行期的保護全靠 to_domain()。closed=True 已用 CPython 3.15.2 實測可用，3.14 會因未知關鍵字參數而 TypeError。"
+  },
+  {
+   "kind": "flow",
+   "title": "to_domain() 的檢查順序",
+   "file": "diagram-to-domain-flow.svg",
+   "caption": "①～⑥ 依程式碼的實際順序排列，任何一項失敗都只記錄，最後一次丟出。右側為範例四筆資料的實際輸出；③ 與 ⑥ 的 isfinite 是本次補上的檢查。"
   }
  ]
 }

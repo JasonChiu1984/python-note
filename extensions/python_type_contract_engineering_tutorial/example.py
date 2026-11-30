@@ -1,4 +1,5 @@
 """外部 payload（TypedDict）→ 驗證 → 內部領域物件（frozen dataclass），並收集所有錯誤一次回報（標準函式庫）。"""
+import math
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict, get_type_hints
 
@@ -30,13 +31,15 @@ def to_domain(raw: dict) -> Point:
     unknown = set(raw) - set(hints)
     if unknown:
         errors.append(f"未知欄位 {sorted(unknown)}")
+    if "name" in raw and (not isinstance(raw["name"], str) or not raw["name"].strip()):
+        errors.append(f"name 必須是非空字串，收到 {raw['name']!r}")
     if "addr" in raw and (not isinstance(raw["addr"], int) or isinstance(raw["addr"], bool) or not 0 <= raw["addr"] <= 65535):
         errors.append(f"addr 必須是 0–65535 的整數，收到 {raw['addr']!r}")
     if "datatype" in raw and raw["datatype"] not in ALLOWED_TYPES:
         errors.append(f"datatype 必須是 {sorted(ALLOWED_TYPES)}，收到 {raw['datatype']!r}")
     scale = raw.get("scale", 1.0)
-    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale == 0:
-        errors.append(f"scale 必須是非零數值，收到 {scale!r}")
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale == 0 or not math.isfinite(scale):
+        errors.append(f"scale 必須是非零的有限數值，收到 {scale!r}")
     if errors:
         raise ValueError("；".join(errors))
     return Point(raw["name"], raw["addr"], raw["datatype"], float(scale))

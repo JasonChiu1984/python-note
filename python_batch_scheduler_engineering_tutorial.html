@@ -453,7 +453,136 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>批次失敗時先看契約，再看人</h2><p>大多數混亂來自缺 lease、checkpoint 或 backfill 邊界。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓批次執行證據進 release note</h2><p>operator 能從更新紀錄知道誰跑了什麼、失敗在哪裡、如何回補。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁提醒「同一天不一定是 24 小時」。本節用 zoneinfo 實際算出夏令時間切換日的日批次視窗長度，並示範以當地日期為批次鍵，讓重跑具備冪等性。</p><h3>可實跑範例：夏令時間與冪等的日批次</h3><p>day_window() 以當地午夜到隔天午夜為一天，透過 UTC 計算實際長度。紐約在 2026 年 3 月 8 日只有 23 小時、11 月 1 日有 25 小時；台北沒有夏令時間，固定 24 小時。Store 以批次鍵去重。</p><p><a class="button" download href="extensions/python_batch_scheduler_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;依「當地日期」切批次視窗：遇到夏令時間切換，一天不一定是 24 小時；批次鍵用當地日期，重跑時冪等（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁提醒「同一天不一定是 24 小時」。本節用 zoneinfo 實際算出夏令時間切換日的日批次視窗長度，並示範以當地日期為批次鍵，讓重跑具備冪等性。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-bsf-title dg-bsf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-bsf-title">一次日批次的執行流程</title>
+  <desc id="dg-bsf-desc">排程器以 UTC 觸發，決定要處理的當地日期，例如紐約 2026 年 11 月 1 日。day_window() 以當地午夜到隔天當地午夜為一天，轉成 UTC 是 11 月 1 日 04:00 到 11 月 2 日 05:00，長度 25 小時，用這個 UTC 範圍查詢資料。接著檢查批次鍵 site-a/daily-kwh/2026-11-01 是否已存在：已存在就略過，這是冪等；不存在就寫入 18240.5 並記錄實際小時數。右側兩個反例：若在當地 02:30 觸發，3 月 8 日不存在、11 月 1 日 01:30 出現兩次；若把 start 轉成 UTC 再加 24 小時，視窗結束在 11 月 1 日 23:00 EST，當天少算 1 小時、隔天多算 1 小時。</desc>
+  <defs>
+    <marker id="dg-bsf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="40" y="20" width="460" height="52" rx="6"/>
+    <rect class="dg-box" x="40" y="108" width="460" height="52" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="40" y="196" width="460" height="92" rx="6" stroke="#3b82f6"/>
+    <polygon class="dg-orange" points="270,326 490,376 270,426 50,376" stroke="#e07b1f"/>
+    <rect class="dg-green" x="40" y="490" width="200" height="72" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="300" y="490" width="200" height="72" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="560" y="20" width="320" height="104" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+    <rect class="dg-red" x="560" y="196" width="320" height="124" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-bsf-arrow)">
+    <line x1="270" y1="72" x2="270" y2="106"/>
+    <line x1="270" y1="160" x2="270" y2="194"/>
+    <line x1="270" y1="288" x2="270" y2="324"/>
+    <polyline points="130,398 130,488"/>
+    <polyline points="410,398 410,488"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#dg-bsf-arrow)">
+    <line x1="558" y1="46" x2="502" y2="46"/>
+    <line x1="558" y1="242" x2="502" y2="242"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="270" y="43" font-weight="700">① 排程器以 UTC 觸發</text>
+    <text x="270" y="62" font-size="12">不用當地 02:30 這類可能不存在或重複的時刻</text>
+    <text x="270" y="131" font-weight="700">② 決定當地日期 d</text>
+    <text x="270" y="150" font-size="12">例：2026-11-01，America/New_York</text>
+    <text x="270" y="219" font-weight="700">③ day_window(d, tz)</text>
+    <text x="270" y="240" font-size="12">start = 11-01 00:00 EDT，end = 11-02 00:00 EST</text>
+    <text x="270" y="259" font-size="12">轉 UTC：11-01 04:00Z → 11-02 05:00Z</text>
+    <text x="270" y="278" font-size="12">長度 25 小時；用這個 UTC 範圍查資料</text>
+    <text x="270" y="370" font-weight="700">④ 批次鍵已存在？</text>
+    <text x="270" y="390" font-size="12">site-a/daily-kwh/2026-11-01</text>
+    <text x="140" y="518" font-weight="700">是：略過</text>
+    <text x="140" y="540" font-size="12">重跑或補跑不重複寫入</text>
+    <text x="400" y="518" font-weight="700">否：寫入 18240.5</text>
+    <text x="400" y="540" font-size="12">同時記錄 hours = 25</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="118" y="450">是</text>
+    <text x="420" y="450">否</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="576" y="44" font-weight="700" font-size="13" fill="#d64545">反例：以當地 02:30 觸發</text>
+    <text x="576" y="68">紐約 3 月 8 日 02:00 直接跳到 03:00，</text>
+    <text x="576" y="88">02:30 不存在；11 月 1 日 01:30 出現兩次。</text>
+    <text x="576" y="108">排程器可能跳過、延後或執行兩次。</text>
+    <text x="576" y="220" font-weight="700" font-size="13" fill="#d64545">反例：start 轉 UTC 再加 24 小時</text>
+    <text x="576" y="244">11-01 04:00Z + 24 h = 11-02 04:00Z</text>
+    <text x="576" y="264">＝ 11-01 23:00 EST，視窗缺最後 1 小時，</text>
+    <text x="576" y="284">那 1 小時被算進隔天。</text>
+    <text x="576" y="306">紐約 3 月 8 日則相反：23 小時的日子多切 1 小時。</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="560" y="372" font-weight="700" font-size="13">實測視窗長度（day_window）</text>
+    <text x="560" y="396">紐約 2026-03-07：24 小時</text>
+    <text x="560" y="418">紐約 2026-03-08：23 小時</text>
+    <text x="560" y="440">紐約 2026-11-01：25 小時</text>
+    <text x="560" y="462">台北 2026-03-08：24 小時（無夏令時間）</text>
+  </g>
+</svg><figcaption><strong>流程圖｜一次日批次的執行流程</strong>：③ 的時間與 25 小時、右下的四個長度都是 day_window() 的實際輸出；④ 對應 Store.run_batch() 的鍵檢查。右側兩個反例分別對應練習 2 與練習 1。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-bsk-title dg-bsk-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-bsk-title">批次鍵的狀態：資料與完成標記要同一交易提交</title>
+  <desc id="dg-bsk-desc">上排是正確做法。批次鍵從「未執行」開始，執行時進入交易，在同一交易中寫入資料與完成標記。COMMIT 成功就進入「已完成」，之後重跑因為鍵已存在而略過。交易中途崩潰會 ROLLBACK，回到「未執行」，重跑會完整再做一次。下排是分開提交的兩個反例：先提交完成標記、寫資料前崩潰，會停在「已標記、無資料」，重跑被略過，當天資料永遠缺；先提交資料、寫標記前崩潰，會停在「有資料、未標記」，重跑會再寫一次，日用電被重複計算。範例的 Store 在記憶體中把判斷與寫入放在同一步，換成資料庫時才會遇到這兩種狀態。</desc>
+  <defs>
+    <marker id="dg-bsk-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="22" cy="110" r="8" fill="currentColor"/>
+  <rect class="dg-box" x="50" y="82" width="170" height="56" rx="24" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="320" y="82" width="250" height="56" rx="24" stroke="#3b82f6"/>
+    <rect class="dg-green" x="690" y="82" width="180" height="56" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="696" y="88" width="168" height="44" rx="19" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="40" y="320" width="260" height="64" rx="24" stroke="#d64545"/>
+    <rect class="dg-orange" x="340" y="320" width="260" height="64" rx="24" stroke="#e07b1f"/>
+  </g>
+  <rect class="dg-box" x="630" y="290" width="250" height="160" rx="6" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-bsk-arrow)">
+    <line x1="30" y1="110" x2="48" y2="110"/>
+    <line x1="220" y1="100" x2="318" y2="100"/>
+    <line x1="570" y1="110" x2="688" y2="110"/>
+    <path d="M745,82 C745,34 815,34 815,80"/>
+  </g>
+  <polyline class="dg-line-red" points="445,82 445,58 135,58 135,80" stroke="#d64545" stroke-width="1.5" fill="none" marker-end="url(#dg-bsk-arrow)"/>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#dg-bsk-arrow)">
+    <line x1="100" y1="138" x2="100" y2="318"/>
+    <polyline points="200,138 200,262 470,262 470,318"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="135" y="115" font-weight="700">未執行</text>
+    <text x="445" y="106" font-weight="700">交易中（BEGIN IMMEDIATE）</text>
+    <text x="445" y="125" font-size="12">寫資料 ＋ 寫完成標記</text>
+    <text x="780" y="106" font-weight="700">已完成</text>
+    <text x="780" y="123" font-size="12">鍵已存在</text>
+    <text x="170" y="346" font-weight="700" fill="#d64545">已標記、無資料</text>
+    <text x="170" y="368" font-size="12">重跑被略過，當天資料永遠缺</text>
+    <text x="470" y="346" font-weight="700" fill="#e07b1f">有資料、未標記</text>
+    <text x="470" y="368" font-size="12">重跑再寫一次，日用電重複</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="269" y="92">執行</text>
+    <text x="629" y="102">COMMIT</text>
+    <text x="780" y="28">重跑：略過（冪等）</text>
+  </g>
+  <text x="290" y="50" font-size="12" text-anchor="middle" fill="#d64545">交易中崩潰 → ROLLBACK，重跑完整再做一次</text>
+  <g font-size="12" fill="#d64545">
+    <text x="120" y="302" fill="currentColor" font-weight="700" font-size="13">分開提交（反例）</text>
+    <text x="110" y="200">先提交標記，</text>
+    <text x="110" y="218">寫資料前崩潰</text>
+    <text x="212" y="254">先提交資料，寫標記前崩潰</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="646" y="314" font-weight="700" font-size="13">範例 Store 與正式環境</text>
+    <text x="646" y="338">Store 在記憶體裡，「檢查鍵」與</text>
+    <text x="646" y="358">「寫入值」是同一步，看不到中間態。</text>
+    <text x="646" y="384">換成資料庫時：批次鍵設唯一索引，</text>
+    <text x="646" y="404">資料與標記同一交易；</text>
+    <text x="646" y="424">無法同庫時，下游以批次鍵去重。</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜批次鍵的狀態：資料與完成標記要同一交易提交</strong>：範例的 Store 在記憶體中，看不到中間狀態；改成資料庫後，只要資料與完成標記分開提交，就可能停在下排兩個狀態（練習 4）。正文的離線實驗以 BEGIN IMMEDIATE、commit()／rollback() 示範同一交易的做法。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：夏令時間與冪等的日批次</h3><p>day_window() 以當地午夜到隔天午夜為一天，透過 UTC 計算實際長度。紐約在 2026 年 3 月 8 日只有 23 小時、11 月 1 日有 25 小時；台北沒有夏令時間，固定 24 小時。Store 以批次鍵去重。</p><p><a class="button" download href="extensions/python_batch_scheduler_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;依「當地日期」切批次視窗：遇到夏令時間切換，一天不一定是 24 小時；批次鍵用當地日期，重跑時冪等（標準函式庫）。&quot;&quot;&quot;
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -493,7 +622,7 @@ America/New_York  2026-11-01 視窗 00:00 EDT → 11-02 00:00 EST，長度 25 �
 Asia/Taipei       2026-03-08 視窗 00:00 CST → 03-09 00:00 CST，長度 24 小時
 site-a/daily-kwh/2026-11-01 寫入 18240.5
 site-a/daily-kwh/2026-11-01 已完成，略過（冪等）
-若以 24 小時累加來切日，11-01 這天會少算 1 小時、隔天多出 1 小時。</code></pre><h3>工程現場案例：美國分公司的日報，每年有兩天數字怪怪的</h3><p>某跨國公司的能源日報以 UTC 時間每 24 小時切一次，再轉成各地日期。美國廠區在夏令時間切換的兩天，日報分別少了 1 小時與多了 1 小時的用電，月報加總雖然正確，日均與尖峰分析卻在那兩天出現異常，每年都要人工解釋一次。</p><p>改成以當地日期切視窗後，3 月 8 日的報表明確標示 23 小時、11 月 1 日標示 25 小時，計算日均時用實際小時數。批次鍵使用「站點／報表類型／當地日期」，排程重跑或補跑時不會重複寫入。</p><ol><li>批次視窗以當地日期定義，計算時轉成 UTC 範圍查詢資料。</li><li>報表同時記錄視窗的實際長度，不假設 24 小時。</li><li>批次鍵包含站點、報表類型與當地日期，寫入前先檢查或使用唯一索引。</li><li>排程器本身用 UTC 觸發，避免夏令時間切換當天的 02:00 不存在或出現兩次。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 APScheduler 最新穩定版為 3.11.3。zoneinfo 自 Python 3.9 起內建；Windows 沒有系統時區資料庫，需安裝 tzdata 套件。 <a href="https://docs.python.org/3/library/zoneinfo.html">來源：Python 文件：zoneinfo</a> <a href="https://pypi.org/project/apscheduler/">來源：PyPI：apscheduler</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若改用「先轉 UTC、加 24 小時、再轉回紐約時間」來算 3 月 8 日的結束時間，會得到什麼？直接寫 start + timedelta(hours=24) 又會得到什麼？</p><details><summary>看解答</summary><p>經 UTC 加 24 小時會得到 3 月 9 日 01:00 EDT，多跨了一小時，視窗錯了。直接 start + timedelta(hours=24) 是牆上時間運算，得到 3 月 9 日 00:00 EDT，剛好正確，但這是巧合而非刻意。日期邊界最清楚的寫法是 datetime.combine(下一天, 00:00, tz)，再用 UTC 相減求實際長度。</p></details></li><li><p>排程設定為每天當地 02:30 執行，紐約 3 月 8 日會發生什麼？</p><details><summary>看解答</summary><p>當天 02:00 直接跳到 03:00，02:30 不存在；不同排程器可能跳過、延後或報錯。11 月 1 日的 01:30 則會出現兩次。這就是建議以 UTC 觸發的原因。</p></details></li><li><p>批次鍵若用 UTC 日期，台北的日報會有什麼問題？</p><details><summary>看解答</summary><p>台北的當地日期 00:00–08:00 對應 UTC 前一天，日報會把兩個當地日期的資料混在同一個鍵下，與使用者認知的「一天」不符。</p></details></li><li><p>Store.run_batch 只檢查鍵是否存在。若第一次執行寫到一半就失敗，重跑時會怎樣？怎麼改？</p><details><summary>看解答</summary><p>若「標記完成」在寫入資料之前，重跑會被誤判為已完成而跳過；若在之後但兩者不在同一交易，可能重複。應把資料寫入與完成標記放在同一個資料庫交易（參考日誌與狀態持久化頁的範例）。</p></details></li></ol></section><!-- extension:end -->
+若以 24 小時累加來切日，11-01 這天會少算 1 小時、隔天多出 1 小時。</code></pre><h3>工程現場案例：美國分公司的日報，每年有兩天數字怪怪的</h3><p>某跨國公司的能源日報以 UTC 時間每 24 小時切一次，再轉成各地日期。美國廠區在夏令時間切換的兩天，日報分別少了 1 小時與多了 1 小時的用電，月報加總雖然正確，日均與尖峰分析卻在那兩天出現異常，每年都要人工解釋一次。</p><p>改成以當地日期切視窗後，3 月 8 日的報表明確標示 23 小時、11 月 1 日標示 25 小時，計算日均時用實際小時數。批次鍵使用「站點／報表類型／當地日期」，排程重跑或補跑時不會重複寫入。</p><ol><li>批次視窗以當地日期定義，計算時轉成 UTC 範圍查詢資料。</li><li>報表同時記錄視窗的實際長度，不假設 24 小時。</li><li>批次鍵包含站點、報表類型與當地日期，寫入前先檢查或使用唯一索引。</li><li>排程器本身用 UTC 觸發，避免夏令時間切換當天的 02:00 不存在或出現兩次。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時 APScheduler 最新穩定版為 3.11.3。zoneinfo 自 Python 3.9 起內建；Windows 沒有系統時區資料庫，需安裝 tzdata 套件。 <a href="https://docs.python.org/3/library/zoneinfo.html">來源：Python 文件：zoneinfo</a> <a href="https://pypi.org/project/apscheduler/">來源：PyPI：apscheduler</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若改用「先轉 UTC、加 24 小時、再轉回紐約時間」來算 3 月 8 日的結束時間，會得到什麼？直接寫 start + timedelta(hours=24) 又會得到什麼？</p><details><summary>看解答</summary><p>經 UTC 加 24 小時會得到 3 月 9 日 01:00 EDT，多跨了一小時，視窗錯了。直接 start + timedelta(hours=24) 是牆上時間運算，得到 3 月 9 日 00:00 EDT，剛好正確，但這是巧合而非刻意。日期邊界最清楚的寫法是 datetime.combine(下一天, 00:00, tz)，再用 UTC 相減求實際長度。</p></details></li><li><p>排程設定為每天當地 02:30 執行，紐約 3 月 8 日會發生什麼？</p><details><summary>看解答</summary><p>當天 02:00 直接跳到 03:00，02:30 不存在；不同排程器可能跳過、延後或報錯。11 月 1 日的 01:30 則會出現兩次。這就是建議以 UTC 觸發的原因。</p></details></li><li><p>批次鍵若用 UTC 日期，台北的日報會有什麼問題？</p><details><summary>看解答</summary><p>台北的當地日期 00:00–08:00 對應 UTC 前一天，日報會把兩個當地日期的資料混在同一個鍵下，與使用者認知的「一天」不符。</p></details></li><li><p>Store.run_batch 只檢查鍵是否存在。若第一次執行寫到一半就失敗，重跑時會怎樣？怎麼改？</p><details><summary>看解答</summary><p>若「標記完成」在寫入資料之前，重跑會被誤判為已完成而跳過；若在之後但兩者不在同一交易，可能重複。應把資料寫入與完成標記放在同一個資料庫交易（參考日誌與狀態持久化頁的範例）。</p></details></li><li><p>南半球的雪梨（Australia/Sydney）在 2026 年哪兩天不是 24 小時？與紐約有什麼不同？</p><details><summary>看解答</summary><p>用 day_window() 實際計算：2026-04-05 夏令時間結束，視窗 00:00 AEDT → 04-06 00:00 AEST，長度 25 小時；2026-10-04 夏令時間開始，00:00 AEST → 10-05 00:00 AEDT，長度 23 小時。南半球的夏令時間跨年，所以「短的一天」在 10 月、「長的一天」在 4 月，與紐約（3 月 23 小時、11 月 25 小時）相反。不要把切換月份寫死在程式裡，一律交給 zoneinfo 計算。</p></details></li><li><p>同一份程式要產生倫敦廠區（Europe/London）2026 年的日報，哪兩天需要特別標示？</p><details><summary>看解答</summary><p>實際執行 day_window()：2026-03-29 為 00:00 GMT → 03-30 00:00 BST，23 小時；2026-10-25 為 00:00 BST → 10-26 00:00 GMT，25 小時。歐洲與美國的切換日不同（紐約是 3 月 8 日與 11 月 1 日），跨國報表在這幾週會出現「同一週各地天數長度不同」的情況，日均要以各自的實際小時數計算。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

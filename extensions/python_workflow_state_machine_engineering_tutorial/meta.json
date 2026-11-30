@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁介紹轉移表與補償。本節以 BAS 常見的批次操作為例：一次調整多台冰機的設定點，其中一台離線時，已改過的設備要依相反順序回復，最後狀態要能從日誌完整還原。",
  "example_title": "多設備設定點變更與補償",
  "example_desc": "TRANSITIONS 是唯一允許的狀態轉移；任何不在表內的事件都會被拒絕。寫入前記錄每台設備的舊值，失敗時依相反順序回寫，這就是 Saga 模式的補償。",
@@ -45,6 +45,28 @@
   {
    "q": "把狀態從字串改成 Enum 有什麼好處？",
    "a": "<p>拼錯狀態名稱會在載入時就報錯，而不是在執行到那一行才發現；IDE 與型別檢查器也能協助補全與檢查轉移表的鍵。</p>"
+  },
+  {
+   "q": "把離線設備改成 CH-02（第二台），日誌會出現哪幾行補償？CH-03 會被寫入嗎？",
+   "a": "<p>實際執行結果：CH-01 7.0 → 7.5 之後，CH-02 寫入逾時，applying --failed--&gt; compensating，接著只有一行「補償 CH-01 → 回復 7.0」，然後 rolled_back。迴圈在失敗時就 return，CH-03 不會被寫入；三台最後都是 7.0。補償的範圍只取決於 applied，而不是整份計畫。</p>"
+  },
+  {
+   "q": "一個已經 done 的 Workflow 再呼叫 fire(\"approve\") 會怎樣？如果要讓同一批變更重跑，應該怎麼做？",
+   "a": "<p>會丟出 ValueError：「狀態 done 不接受事件 approve」，state 仍是 done、log 不增加。終點狀態不應該再被重新啟用，重跑要建立新的 Workflow（新的執行編號），並在日誌中連結到前一次執行，才能分辨兩次各改了什麼。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "state",
+   "title": "Workflow 的轉移表 TRANSITIONS",
+   "file": "diagram-transition-state.svg",
+   "caption": "五條箭頭就是 TRANSITIONS 的五筆資料；表外的組合一律由 fire() 拒絕，且在修改 state 與 log 之前就丟出 ValueError。下方兩組結果取自範例的實際輸出。"
+  },
+  {
+   "kind": "sequence",
+   "title": "CH-03 離線時的寫入與補償順序",
+   "file": "diagram-compensation-sequence.svg",
+   "caption": "對應 run() 的迴圈：每台先記 (設備, 舊值) 再寫入，失敗時走 reversed(applied)。範例用 offline 旗標模擬逾時；實際寫入要設定逾時，且補償寫入本身也可能失敗（見現場案例第 4 步）。"
   }
  ]
 }
