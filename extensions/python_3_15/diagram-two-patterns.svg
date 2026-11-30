@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 410" role="img" aria-labelledby="dg-ftp-title dg-ftp-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-ftp-title">兩種執行緒安全寫法的資料流</title>
+  <desc id="dg-ftp-desc">左半是寫法一：主執行緒用 ThreadPoolExecutor 的 map() 把 0 到 20 萬切成四段，每個 worker 只加總自己那 5 萬個數並回傳部分和，主執行緒再把四個部分和相加，得到 19,999,900,000，與單執行緒結果相同；過程中沒有共享的可變狀態，所以不需要鎖。右半是寫法二：四條 threading.Thread 各執行 5 萬次 total += 1，每次都要先取得同一把 threading.Lock，所以共享的 total 最後是 200,000。紅色虛線是練習 1：拿掉鎖後讀、改、寫三步會交錯，在 free-threaded 建置上常少算。</desc>
+  <defs>
+    <marker id="dg-ftp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="dg-ftp-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d64545"/>
+    </marker>
+  </defs>
+  <g fill="currentColor" font-weight="700" text-anchor="middle">
+    <text x="205" y="24">寫法一：分割—處理—合併</text>
+    <text x="615" y="24">寫法二：共享計數器加鎖</text>
+  </g>
+  <line x1="410" y1="10" x2="410" y2="400" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.5"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="95" y="44" width="220" height="48" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="14" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="112" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="210" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="308" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-green" x="85" y="270" width="240" height="60" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="465" y="44" width="300" height="58" rx="6"/>
+    <rect class="dg-box dg-orange" x="535" y="160" width="160" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box dg-blue" x="515" y="270" width="200" height="60" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ftp-arrow)">
+    <line x1="180" y1="92" x2="62" y2="148"/>
+    <line x1="195" y1="92" x2="156" y2="148"/>
+    <line x1="215" y1="92" x2="254" y2="148"/>
+    <line x1="230" y1="92" x2="350" y2="148"/>
+    <line x1="58" y1="208" x2="160" y2="268"/>
+    <line x1="156" y1="208" x2="190" y2="268"/>
+    <line x1="254" y1="208" x2="220" y2="268"/>
+    <line x1="352" y1="208" x2="250" y2="268"/>
+    <line x1="615" y1="102" x2="615" y2="158"/>
+    <line x1="615" y1="210" x2="615" y2="268"/>
+  </g>
+  <polyline class="dg-line-red" points="765,73 790,73 790,300 717,300" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-ftp-arrow-red)"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="205" y="66" font-weight="700">主執行緒</text>
+    <text x="205" y="83" font-size="12" font-family="ui-monospace, monospace">pool.map(partial_sum, …)</text>
+    <text x="58" y="174" font-weight="700">worker 1</text>
+    <text x="58" y="194" font-size="12">0–5 萬</text>
+    <text x="156" y="174" font-weight="700">worker 2</text>
+    <text x="156" y="194" font-size="12">5–10 萬</text>
+    <text x="254" y="174" font-weight="700">worker 3</text>
+    <text x="254" y="194" font-size="12">10–15 萬</text>
+    <text x="352" y="174" font-weight="700">worker 4</text>
+    <text x="352" y="194" font-size="12">15–20 萬</text>
+    <text x="205" y="294" font-weight="700">主執行緒 sum(parts)</text>
+    <text x="205" y="314" font-size="12" font-family="ui-monospace, monospace">19999900000（與單執行緒相同）</text>
+    <text x="615" y="68" font-weight="700">4 條 threading.Thread</text>
+    <text x="615" y="88" font-size="12">各做 50,000 次 total += 1</text>
+    <text x="615" y="182" font-weight="700" font-family="ui-monospace, monospace" font-size="12">threading.Lock</text>
+    <text x="615" y="199" font-size="12">一次只放一條進入</text>
+    <text x="615" y="294" font-weight="700">共享 total（nonlocal）</text>
+    <text x="615" y="314" font-size="12">結果 200,000</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="100" y="124" text-anchor="end">各取一段</text>
+    <text x="14" y="252">回傳部分和</text>
+    <text x="625" y="136">with lock:</text>
+    <text x="625" y="244">+= 1</text>
+    <text x="205" y="364" text-anchor="middle">沒有共享的可變狀態，不需要鎖</text>
+    <text x="615" y="364" text-anchor="middle">鎖保護「讀—改—寫」三步不被打斷</text>
+    <text x="615" y="392" text-anchor="middle" fill="#d64545">紅虛線＝練習 1：拿掉鎖，free-threaded 上常少算</text>
+  </g>
+</svg>
