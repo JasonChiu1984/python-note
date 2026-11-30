@@ -48,6 +48,24 @@
   {
    "q": "drop_duplicates('point', keep='first') 真的是正確的處理嗎？",
    "a": "<p>不一定。範例為了示範後續步驟直接保留第一筆，但實際上 KW 對應兩台空調箱代表點位命名有問題，正確做法是修正點位表（例如改成 AHU1_KW、AHU2_KW），而不是任意丟掉一筆。</p>"
+  },
+  {
+   "q": "在範例的 merge_asof 加上 tolerance=pd.Timedelta('5s')，三筆 SAT 讀值各配到什麼？這個 NaN 該怎麼解讀？",
+   "a": "<p>實際執行結果：08:00:03 配 22.0、08:00:07 為 NaN、08:00:12 配 23.0。07 秒那筆離上一筆設定點（08:00:00）已 7 秒，超過 5 秒上限。設定點只在變更時寫一筆的系統，tolerance 會把「設定沒變」誤判成「沒有資料」；它適合用在定期回報的訊號，例如每 5 秒輪詢一次的設定點紀錄，用來抓出輪詢中斷。改成 direction='nearest' 則 07 秒會配到 3 秒後才生效的 23.0，兩種改法都不是單純「更嚴格」。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "合併點位表的兩道防線",
+   "file": "diagram-merge-guard-flow.svg",
+   "caption": "對應範例的 __main__：validate='many_to_one' 在右表鍵重複時直接丟 MergeError；修正點位表後再左合併，並比對合併前後都是 5 筆才出報表。範例用 drop_duplicates 只是為了示範後續步驟，正式做法是修正點位命名。"
+  },
+  {
+   "kind": "sequence",
+   "title": "merge_asof 往回找已生效的設定點",
+   "file": "diagram-merge-asof-timeline.svg",
+   "caption": "direction='backward' 讓 :03 與 :07 配到 08:00:00 起生效的 22.0，:12 配到 23.0。下方兩框是常見變化：加上 tolerance 會讓距離太遠的讀值得到 NaN；改用 nearest 則會配到尚未生效的設定點。"
   }
  ]
 }

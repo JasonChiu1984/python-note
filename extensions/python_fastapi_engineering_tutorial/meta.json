@@ -53,6 +53,24 @@
   {
    "q": "Problem Details 的 type 欄位應該填什麼？",
    "a": "<p>指向說明該錯誤類型的 URI，最好是可開啟的文件頁面，說明原因與處理方式。同一類錯誤使用固定的 type，用戶端可依此分類處理。</p>"
+  },
+  {
+   "q": "範例的 with 區塊結束後，再用一個不帶 with 的新 TestClient(app) 呼叫 /healthz，會得到什麼？這對正式部署有什麼意義？",
+   "a": "<p>實際執行得到 503 與 {\"status\": \"degraded\"}。app 是模組層級的同一個物件，shutdown 把 app.state.pool[\"connected\"] 改成 False 後狀態留在 app.state；新的 TestClient 不用 with 就不會再跑 startup。正式部署時，這正是停機期間該有的行為：readiness 先回 503，負載平衡器把節點移出，再釋放連線。反過來，測試之間共用同一個 app 時要注意狀態會殘留，每個測試都用 with 進入，或在 fixture 中重建狀態。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "lifespan 包住整段測試",
+   "file": "diagram-lifespan-sequence.svg",
+   "caption": "對應範例的 __main__：with 進入時 startup 建立 pool，離開時 shutdown 把 connected 改成 False。最後兩條紅線是練習題的情境：app.state 是同一個物件，shutdown 之後再查 /healthz 會回 503 degraded。"
+  },
+  {
+   "kind": "flow",
+   "title": "設備讀值請求的錯誤分流",
+   "file": "diagram-error-routing-flow.svg",
+   "caption": "對應範例的 value() 與 offline_handler()：設備離線是可預期的失敗，轉成 503、problem+json 與 Retry-After；沒有註冊處理器的例外才是 500。兩者分開，前端訊息與監控統計才不會混在一起。"
   }
  ]
 }
