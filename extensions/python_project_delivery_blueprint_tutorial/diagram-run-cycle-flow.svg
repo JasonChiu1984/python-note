@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 570" role="img" aria-labelledby="dg-prc-title dg-prc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-prc-title">範例專案 run_cycle() 對每筆快照的判斷順序</title>
+  <desc id="dg-prc-desc">run_cycle 先取前 max_batch_size 筆進入本輪，其餘放進 report.deferred 交還呼叫端下一輪重送，不再默默截掉。每筆快照先查 message_id 是否已處理，是就 duplicate_count 加一並跳過。接著判斷讀值是否可信：status 必須是 ok 或 warning，溫度必須是有限數字；否則標記 fail-safe，原因為 status:值 或 invalid_reading，事件種類為 device.snapshot.fail_safe，照樣發送。可信讀值再比較是否大於等於 temperature_alarm_c，是就記為 high_temperature 告警，事件仍為 accepted 且 alarm 為 true。最後呼叫 outbox.publish；發送拋出例外時不記錄 message_id，下一輪重送不會被當成重複。發送成功才記錄 message_id 並把 processed_count 加一。</desc>
+  <defs>
+    <marker id="dg-prc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="360" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="250,96 400,132 250,168 100,132" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,198 410,240 250,282 90,240" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,312 400,348 250,384 100,348" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="414" width="360" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="70" y="500" width="360" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="510" y="16" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="510" y="107" width="370" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-red" x="510" y="215" width="370" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="510" y="323" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="510" y="414" width="370" height="50" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-prc-arrow)">
+    <line x1="250" y1="66" x2="250" y2="94"/>
+    <line x1="250" y1="168" x2="250" y2="196"/>
+    <line x1="250" y1="282" x2="250" y2="310"/>
+    <line x1="250" y1="384" x2="250" y2="412"/>
+    <line x1="250" y1="464" x2="250" y2="498"/>
+    <line x1="430" y1="41" x2="508" y2="41"/>
+    <line x1="400" y1="132" x2="508" y2="132"/>
+    <line x1="410" y1="240" x2="508" y2="240"/>
+    <line x1="400" y1="348" x2="508" y2="348"/>
+    <line x1="430" y1="439" x2="508" y2="439"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="250" y="37" font-weight="700">run_cycle(snapshots)</text>
+    <text x="250" y="56" font-size="12">前 max_batch_size 筆進本輪</text>
+    <text x="250" y="137" font-weight="700">message_id 已處理？</text>
+    <text x="250" y="236" font-weight="700">讀值可信？</text>
+    <text x="250" y="254" font-size="12">status ok／warning 且溫度有限</text>
+    <text x="250" y="353" font-weight="700">≥ temperature_alarm_c？</text>
+    <text x="250" y="435" font-weight="700">outbox.publish(event)</text>
+    <text x="250" y="454" font-size="12">三種結果都會發送事件</text>
+    <text x="250" y="521" font-weight="700" fill="#2f9e5b">記錄 message_id</text>
+    <text x="250" y="540" font-size="12">processed_count += 1（發送成功之後）</text>
+    <text x="695" y="37" font-weight="700" fill="#e07b1f">其餘放進 report.deferred</text>
+    <text x="695" y="56" font-size="12">呼叫端下一輪重送；舊版直接截掉、不留紀錄</text>
+    <text x="695" y="128" font-weight="700">duplicate_count += 1，跳過</text>
+    <text x="695" y="147" font-size="12">不再發送，不影響告警計數</text>
+    <text x="695" y="236" font-weight="700" fill="#d64545">fail-safe：status:值 或 invalid_reading</text>
+    <text x="695" y="255" font-size="12">事件 device.snapshot.fail_safe，不當成正常值</text>
+    <text x="695" y="344" font-weight="700" fill="#e07b1f">告警：high_temperature</text>
+    <text x="695" y="363" font-size="12">事件仍為 accepted，alarm = true</text>
+    <text x="695" y="435" font-weight="700" fill="#d64545">拋出例外：不記錄 message_id</text>
+    <text x="695" y="454" font-size="12">下一輪重送照常處理，不會被當成重複</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="438" y="34">超出</text>
+    <text x="408" y="124">是</text>
+    <text x="260" y="188">否</text>
+    <text x="418" y="232">否</text>
+    <text x="260" y="302">是</text>
+    <text x="408" y="340">是</text>
+    <text x="260" y="404">否</text>
+    <text x="438" y="432">失敗</text>
+    <text x="260" y="490">成功</text>
+  </g>
+</svg>

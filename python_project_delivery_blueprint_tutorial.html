@@ -208,10 +208,10 @@ PYTHONPATH=src python3 scripts/run_project_delivery_smoke.py</pre></div>
             <tr><th>設定</th><th>用途</th><th>失敗時策略</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>site_name</code></td><td>標記交付對象與更新範圍</td><td>空值直接拒絕啟動</td></tr>
+            <tr><td><code>site_name</code></td><td>標記交付對象與更新範圍</td><td>空值直接拒絕啟動；拼錯的設定鍵也拒絕，避免悄悄改用預設值</td></tr>
             <tr><td><code>poll_interval_seconds</code></td><td>控制採集週期</td><td>小於 1 秒視為配置錯誤</td></tr>
-            <tr><td><code>temperature_alarm_c</code></td><td>定義告警門檻</td><td>使用保守預設 45°C</td></tr>
-            <tr><td><code>max_batch_size</code></td><td>控制單輪輸出量</td><td>避免一次吞入過多資料</td></tr>
+            <tr><td><code>temperature_alarm_c</code></td><td>定義告警門檻</td><td>預設 45°C；非數字、<code>nan</code>、<code>inf</code> 拒絕啟動（NaN 與任何讀值比較都是 False，告警會永遠不觸發）</td></tr>
+            <tr><td><code>max_batch_size</code></td><td>控制單輪輸出量</td><td>超出的快照放進 <code>report.deferred</code> 留給下一輪，不默默丟棄</td></tr>
           </tbody>
         </table>
         </div>
@@ -244,8 +244,8 @@ PYTHONPATH=src python3 scripts/run_project_delivery_smoke.py</pre></div>
             <ol>
               <li>載入設定並驗證。</li>
               <li>讀取 snapshot，檢查資料是否重複。</li>
-              <li>判斷 alarm、健康狀態與 fail-safe 訊號。</li>
-              <li>寫入 outbox event 與 release evidence。</li>
+              <li>判斷 alarm、健康狀態與 fail-safe 訊號：設備回報 <code>fault</code>／離線，或溫度是 NaN，都走 fail-safe，不當成正常值。</li>
+              <li>寫入 outbox event；發送成功後才把 message id 記為已處理，最後產出 release evidence。</li>
             </ol>
           </article>
         </div>
@@ -279,6 +279,8 @@ PYTHONPATH=src python3 scripts/run_project_delivery_smoke.py</code></pre>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/project_delivery_blueprint/scripts/run_project_delivery_smoke.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import json
+
 from project_delivery_blueprint.config import ServiceConfig
 from project_delivery_blueprint.domain import Snapshot
 from project_delivery_blueprint.service import DeliveryCoordinator, MemoryOutbox, build_release_evidence
@@ -309,7 +311,10 @@ def main() -&gt; None:
     assert report.alarm_count == 1
     assert outbox.events[0]["kind"] == "device.snapshot.accepted"
     assert evidence["release_gate"] == "pass"
+    assert evidence["fail_safe_reasons"] == [["oven-02", "high_temperature"]]
+    assert evidence["deferred_count"] == 0
     print("project delivery smoke passed: config + dedup + alarm + release evidence")
+    print(json.dumps(evidence, ensure_ascii=False, sort_keys=True))
 
 
 if __name__ == "__main__":
@@ -319,8 +324,21 @@ if __name__ == "__main__":
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/project_delivery_blueprint/src/project_delivery_blueprint/config.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Mapping
+
+KNOWN_KEYS = frozenset(
+    {"site_name", "poll_interval_seconds", "temperature_alarm_c", "max_batch_size"}
+)
+
+
+def _int(values: Mapping[str, str], key: str, default: str) -&gt; int:
+    raw = values.get(key, default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be an integer, got {raw!r}") from None
 
 
 @dataclass(frozen=True)
@@ -332,16 +350,29 @@ class ServiceConfig:
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, str]) -&gt; "ServiceConfig":
+        unknown = sorted(set(values) - KNOWN_KEYS)
+        if unknown:
+            # 拼錯的鍵（例如 temperature_alarm）若被忽略，就會悄悄改用預設門檻。
+            raise ValueError(f"unknown config keys: {', '.join(unknown)}")
+
         site_name = values.get("site_name", "").strip()
         if not site_name:
             raise ValueError("site_name is required")
 
-        poll_interval = int(values.get("poll_interval_seconds", "15"))
+        poll_interval = _int(values, "poll_interval_seconds", "15")
         if poll_interval &lt; 1:
             raise ValueError("poll_interval_seconds must be &gt;= 1")
 
-        alarm_c = float(values.get("temperature_alarm_c", "45.0"))
-        max_batch_size = int(values.get("max_batch_size", "50"))
+        raw_alarm = values.get("temperature_alarm_c", "45.0")
+        try:
+            alarm_c = float(raw_alarm)
+        except (TypeError, ValueError):
+            raise ValueError(f"temperature_alarm_c must be a number, got {raw_alarm!r}") from None
+        if not math.isfinite(alarm_c):
+            # float("nan") 合法，但任何 x &gt;= nan 都是 False：告警永遠不會觸發。
+            raise ValueError("temperature_alarm_c must be finite")
+
+        max_batch_size = _int(values, "max_batch_size", "50")
         if max_batch_size &lt; 1:
             raise ValueError("max_batch_size must be &gt;= 1")
 
@@ -357,6 +388,9 @@ class ServiceConfig:
 <pre tabindex="0"><code>from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+# 設備自報的狀態。ok／warning 代表讀值可信；fault／offline 與任何未知字串都走 fail-safe。
+TRUSTED_STATUSES = frozenset({"ok", "warning"})
 
 
 @dataclass(frozen=True)
@@ -374,16 +408,24 @@ class CycleReport:
     duplicate_count: int
     alarm_count: int
     fail_safe_devices: tuple[str, ...] = field(default_factory=tuple)
+    # 超過 max_batch_size 的快照不丟棄，留給下一輪；呼叫端必須重送。
+    deferred: tuple[Snapshot, ...] = field(default_factory=tuple)
+    # (device_id, reason)，reason 為 high_temperature、invalid_reading 或 status:&lt;值&gt;。
+    fail_safe_reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+
+    @property
+    def deferred_count(self) -&gt; int:
+        return len(self.deferred)
 </code></pre></details>
 <details class="example-file"><summary><code>src/project_delivery_blueprint/service.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/project_delivery_blueprint/src/project_delivery_blueprint/service.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
-from dataclasses import asdict
+import math
 from typing import Iterable
 
 from .config import ServiceConfig
-from .domain import CycleReport, Snapshot
+from .domain import TRUSTED_STATUSES, CycleReport, Snapshot
 
 
 class MemoryOutbox:
@@ -392,6 +434,19 @@ class MemoryOutbox:
 
     def publish(self, payload: dict[str, object]) -&gt; None:
         self.events.append(payload)
+
+
+def classify(snapshot: Snapshot, alarm_c: float) -&gt; str | None:
+    """回傳 fail-safe 原因；讀值可信且未超溫時回傳 None。"""
+    if snapshot.status not in TRUSTED_STATUSES:
+        return f"status:{snapshot.status}"
+    value = snapshot.temperature_c
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        # NaN 與任何門檻比較都是 False，不先擋下就會被當成「正常」。
+        return "invalid_reading"
+    if value &gt;= alarm_c:
+        return "high_temperature"
+    return None
 
 
 class DeliveryCoordinator:
@@ -404,49 +459,67 @@ class DeliveryCoordinator:
         processed_count = 0
         duplicate_count = 0
         alarm_count = 0
-        fail_safe_devices: list[str] = []
+        reasons: list[tuple[str, str]] = []
 
-        for snapshot in list(snapshots)[: self.config.max_batch_size]:
+        items = list(snapshots)
+        batch = items[: self.config.max_batch_size]
+        deferred = tuple(items[self.config.max_batch_size :])
+
+        for snapshot in batch:
             if snapshot.message_id in self._processed_ids:
                 duplicate_count += 1
                 continue
-            self._processed_ids.add(snapshot.message_id)
-            processed_count += 1
 
-            in_alarm = snapshot.temperature_c &gt;= self.config.temperature_alarm_c
-            if in_alarm:
-                alarm_count += 1
-                fail_safe_devices.append(snapshot.device_id)
-
+            reason = classify(snapshot, self.config.temperature_alarm_c)
+            trusted = reason in (None, "high_temperature")
             self.outbox.publish(
                 {
-                    "kind": "device.snapshot.accepted",
+                    "kind": "device.snapshot.accepted" if trusted else "device.snapshot.fail_safe",
                     "site_name": self.config.site_name,
                     "device_id": snapshot.device_id,
                     "message_id": snapshot.message_id,
                     "temperature_c": snapshot.temperature_c,
                     "status": snapshot.status,
-                    "alarm": in_alarm,
+                    "alarm": reason == "high_temperature",
+                    "fail_safe_reason": reason,
                 }
             )
+            # publish 成功後才記錄已處理；publish 拋例外時，下一輪重送不會被誤判為重複。
+            self._processed_ids.add(snapshot.message_id)
+            processed_count += 1
+            if reason == "high_temperature":
+                alarm_count += 1
+            if reason is not None:
+                reasons.append((snapshot.device_id, reason))
 
         return CycleReport(
             site_name=self.config.site_name,
             processed_count=processed_count,
             duplicate_count=duplicate_count,
             alarm_count=alarm_count,
-            fail_safe_devices=tuple(fail_safe_devices),
+            fail_safe_devices=tuple(dict.fromkeys(device for device, _ in reasons)),
+            deferred=deferred,
+            fail_safe_reasons=tuple(reasons),
         )
 
 
 def build_release_evidence(report: CycleReport) -&gt; dict[str, object]:
-    evidence = asdict(report)
+    evidence: dict[str, object] = {
+        "site_name": report.site_name,
+        "processed_count": report.processed_count,
+        "duplicate_count": report.duplicate_count,
+        "alarm_count": report.alarm_count,
+        "deferred_count": report.deferred_count,
+        "fail_safe_devices": list(report.fail_safe_devices),
+        "fail_safe_reasons": [list(item) for item in report.fail_safe_reasons],
+    }
     evidence["release_gate"] = "pass" if report.processed_count &gt;= 1 else "hold"
-    evidence["operator_action"] = (
-        "notify_and_hold_high_temperature_devices"
-        if report.fail_safe_devices
-        else "continue_monitoring"
-    )
+    if report.fail_safe_devices:
+        evidence["operator_action"] = "notify_and_hold_fail_safe_devices"
+    elif report.deferred_count:
+        evidence["operator_action"] = "resend_deferred_snapshots"
+    else:
+        evidence["operator_action"] = "continue_monitoring"
     return evidence
 </code></pre></details>
 <details class="example-file"><summary><code>src/project_delivery_blueprint/__init__.py</code></summary>
@@ -475,37 +548,99 @@ from project_delivery_blueprint.domain import Snapshot
 from project_delivery_blueprint.service import DeliveryCoordinator, MemoryOutbox, build_release_evidence
 
 
-class ProjectDeliveryBlueprintTest(unittest.TestCase):
+def snap(device: str, mid: str, temp: float, status: str = "ok") -&gt; Snapshot:
+    return Snapshot(device_id=device, message_id=mid, temperature_c=temp, status=status)
+
+
+class FlakyOutbox(MemoryOutbox):
+    def __init__(self, failures: int) -&gt; None:
+        super().__init__()
+        self.failures = failures
+
+    def publish(self, payload: dict[str, object]) -&gt; None:
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("broker unavailable")
+        super().publish(payload)
+
+
+class ConfigTest(unittest.TestCase):
     def test_config_requires_site_name(self) -&gt; None:
         with self.assertRaises(ValueError):
             ServiceConfig.from_mapping({})
 
+    def test_non_finite_alarm_threshold_is_rejected(self) -&gt; None:
+        for raw in ("nan", "inf", "-inf"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "finite"):
+                ServiceConfig.from_mapping({"site_name": "plant-a", "temperature_alarm_c": raw})
+
+    def test_misspelled_key_is_rejected_instead_of_using_default(self) -&gt; None:
+        with self.assertRaisesRegex(ValueError, "temperature_alarm"):
+            ServiceConfig.from_mapping({"site_name": "plant-a", "temperature_alarm": "40"})
+
+    def test_bad_integer_names_the_key(self) -&gt; None:
+        with self.assertRaisesRegex(ValueError, "poll_interval_seconds"):
+            ServiceConfig.from_mapping({"site_name": "plant-a", "poll_interval_seconds": "15s"})
+
+
+class CycleTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.outbox = MemoryOutbox()
+        config = ServiceConfig.from_mapping({"site_name": "plant-a", "temperature_alarm_c": "40.0"})
+        self.service = DeliveryCoordinator(config=config, outbox=self.outbox)
+
     def test_duplicate_snapshot_is_skipped(self) -&gt; None:
-        config = ServiceConfig.from_mapping({"site_name": "plant-a"})
-        outbox = MemoryOutbox()
-        service = DeliveryCoordinator(config=config, outbox=outbox)
-        snapshots = [
-            Snapshot(device_id="ahu-01", message_id="m-1", temperature_c=36.2, status="ok"),
-            Snapshot(device_id="ahu-01", message_id="m-1", temperature_c=36.2, status="ok"),
-        ]
-        report = service.run_cycle(snapshots)
+        report = self.service.run_cycle([snap("ahu-01", "m-1", 36.2), snap("ahu-01", "m-1", 36.2)])
         self.assertEqual(report.processed_count, 1)
         self.assertEqual(report.duplicate_count, 1)
-        self.assertEqual(len(outbox.events), 1)
+        self.assertEqual(len(self.outbox.events), 1)
 
     def test_alarm_snapshot_emits_fail_safe_evidence(self) -&gt; None:
-        config = ServiceConfig.from_mapping(
-            {"site_name": "plant-a", "temperature_alarm_c": "40.0"}
-        )
-        outbox = MemoryOutbox()
-        service = DeliveryCoordinator(config=config, outbox=outbox)
-        report = service.run_cycle(
-            [Snapshot(device_id="boiler-01", message_id="m-2", temperature_c=48.5, status="warning")]
-        )
+        report = self.service.run_cycle([snap("boiler-01", "m-2", 48.5, "warning")])
         evidence = build_release_evidence(report)
         self.assertEqual(report.alarm_count, 1)
-        self.assertIn("boiler-01", report.fail_safe_devices)
-        self.assertEqual(evidence["operator_action"], "notify_and_hold_high_temperature_devices")
+        self.assertEqual(report.fail_safe_reasons, (("boiler-01", "high_temperature"),))
+        self.assertEqual(evidence["operator_action"], "notify_and_hold_fail_safe_devices")
+
+    def test_untrusted_reading_goes_fail_safe_not_normal(self) -&gt; None:
+        report = self.service.run_cycle(
+            [snap("ahu-01", "m-3", float("nan")), snap("ahu-02", "m-4", 30.0, "comm_loss")]
+        )
+        self.assertEqual(report.alarm_count, 0)
+        self.assertEqual(
+            report.fail_safe_reasons,
+            (("ahu-01", "invalid_reading"), ("ahu-02", "status:comm_loss")),
+        )
+        self.assertEqual([e["kind"] for e in self.outbox.events], ["device.snapshot.fail_safe"] * 2)
+        self.assertNotEqual(build_release_evidence(report)["operator_action"], "continue_monitoring")
+
+    def test_same_device_listed_once(self) -&gt; None:
+        report = self.service.run_cycle([snap("oven-02", "m-5", 50.0), snap("oven-02", "m-6", 51.0)])
+        self.assertEqual(report.alarm_count, 2)
+        self.assertEqual(report.fail_safe_devices, ("oven-02",))
+
+    def test_overflow_is_deferred_and_processed_next_cycle(self) -&gt; None:
+        config = ServiceConfig.from_mapping({"site_name": "plant-a", "max_batch_size": "2"})
+        service = DeliveryCoordinator(config=config, outbox=self.outbox)
+        first = service.run_cycle([snap("ahu-01", f"m-{i}", 30.0) for i in range(5)])
+        self.assertEqual((first.processed_count, first.deferred_count), (2, 3))
+        self.assertEqual(build_release_evidence(first)["operator_action"], "resend_deferred_snapshots")
+        second = service.run_cycle(first.deferred)
+        self.assertEqual((second.processed_count, second.deferred_count), (2, 1))
+        third = service.run_cycle(second.deferred)
+        self.assertEqual((third.processed_count, third.deferred_count), (1, 0))
+        self.assertEqual(len(self.outbox.events), 5)
+
+    def test_failed_publish_is_retried_not_counted_as_duplicate(self) -&gt; None:
+        outbox = FlakyOutbox(failures=1)
+        service = DeliveryCoordinator(
+            config=ServiceConfig.from_mapping({"site_name": "plant-a"}), outbox=outbox
+        )
+        with self.assertRaises(ConnectionError):
+            service.run_cycle([snap("ahu-01", "m-7", 30.0)])
+        retry = service.run_cycle([snap("ahu-01", "m-7", 30.0)])
+        self.assertEqual((retry.processed_count, retry.duplicate_count), (1, 0))
+        self.assertEqual(len(outbox.events), 1)
 
 
 if __name__ == "__main__":
@@ -525,7 +660,7 @@ if __name__ == "__main__":
           </thead>
           <tbody>
             <tr><td><code>py_compile</code></td><td>先擋住基本語法錯誤</td><td>全部通過</td></tr>
-            <tr><td><code>unittest discover</code></td><td>驗證去重、告警、配置保護</td><td>測試全綠</td></tr>
+            <tr><td><code>unittest discover</code></td><td>驗證去重、告警、配置保護、不可信讀值、批次延後與發送失敗重試（10 項）</td><td>測試全綠</td></tr>
             <tr><td><code>run_project_delivery_smoke.py</code></td><td>模擬整條交付流</td><td>輸出 success 訊息與 evidence</td></tr>
             <tr><td>HTML parse</td><td>確認首頁與教程腳本未壞</td><td>可解析</td></tr>
           </tbody>
@@ -547,9 +682,11 @@ node -e "const fs=require('fs'); for (const f of ['python_project_delivery_bluep
             <tr><th>問題</th><th>原因</th><th>處理方式</th></tr>
           </thead>
           <tbody>
-            <tr><td>資料重複進入下游</td><td>沒有 message id 去重</td><td>在核心服務保留 processed id 集合</td></tr>
+            <tr><td>資料重複進入下游</td><td>沒有 message id 去重</td><td>在核心服務保留 processed id 集合，且只在 outbox 發送成功後才記錄</td></tr>
             <tr><td>告警條件不一致</td><td>門檻散落在多處</td><td>集中放在 <code>ServiceConfig</code></td></tr>
             <tr><td>有 smoke，沒 release evidence</td><td>只驗功能，沒輸出交付摘要</td><td>固定產出 evidence dict 或 JSON</td></tr>
+            <tr><td>重試後事件仍然少一筆</td><td>先記錄已處理再發送，發送失敗後重送被當成重複</td><td>發送成功後才記錄 message id；用會失敗一次的 outbox 寫測試</td></tr>
+            <tr><td>告警數量對不上設備數</td><td>超出批次上限的快照被截掉，或同一設備重複列出</td><td>回報 <code>deferred_count</code> 並重送；<code>fail_safe_devices</code> 去重、原因留在 <code>fail_safe_reasons</code></td></tr>
             <tr><td>章節很多，但團隊仍不會交接</td><td>少了 runbook 與責任邊界</td><td>把 operator action 與 failure mode 寫入 README / 教材</td></tr>
           </tbody>
         </table>
@@ -729,7 +866,73 @@ python python_delivery_evidence_capstone_lab.py --changed-fixture</code></pre>
     <text x="562" y="200">失敗</text>
     <text x="828" y="230">執行時注入</text>
   </g>
-</svg><figcaption><strong>架構圖｜交付管線：結構檢查與秘密掃描都過才打包</strong>：check() 只檢查 .py 中的寫死秘密，所以正式交付另加專用秘密掃描，涵蓋 .env、設定檔與 git 歷史；兩項都過才打包。密碼由環境變數或秘密管理服務在執行時注入，對應修正後的 os.environ["BMS_DB_PASSWORD"]（練習 3）。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：交付前結構契約檢查</h3><p>check() 只做最基本、最常被遺漏的檢查，失敗項目全部列出。秘密偵測只用簡單的正規表示式，會有漏判與誤判；正式專案請搭配 gitleaks 等專用工具。檔案建立在暫存目錄。</p><p><a class="button" download href="extensions/python_project_delivery_blueprint_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;交付前自動檢查專案結構契約：必要檔案、版本號一致、測試存在、沒有遺留秘密（標準函式庫）。&quot;&quot;&quot;
+</svg><figcaption><strong>架構圖｜交付管線：結構檢查與秘密掃描都過才打包</strong>：check() 只檢查 .py 中的寫死秘密，所以正式交付另加專用秘密掃描，涵蓋 .env、設定檔與 git 歷史；兩項都過才打包。密碼由環境變數或秘密管理服務在執行時注入，對應修正後的 os.environ["BMS_DB_PASSWORD"]（練習 3）。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 570" role="img" aria-labelledby="dg-prc-title dg-prc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-prc-title">範例專案 run_cycle() 對每筆快照的判斷順序</title>
+  <desc id="dg-prc-desc">run_cycle 先取前 max_batch_size 筆進入本輪，其餘放進 report.deferred 交還呼叫端下一輪重送，不再默默截掉。每筆快照先查 message_id 是否已處理，是就 duplicate_count 加一並跳過。接著判斷讀值是否可信：status 必須是 ok 或 warning，溫度必須是有限數字；否則標記 fail-safe，原因為 status:值 或 invalid_reading，事件種類為 device.snapshot.fail_safe，照樣發送。可信讀值再比較是否大於等於 temperature_alarm_c，是就記為 high_temperature 告警，事件仍為 accepted 且 alarm 為 true。最後呼叫 outbox.publish；發送拋出例外時不記錄 message_id，下一輪重送不會被當成重複。發送成功才記錄 message_id 並把 processed_count 加一。</desc>
+  <defs>
+    <marker id="dg-prc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="360" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="250,96 400,132 250,168 100,132" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,198 410,240 250,282 90,240" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,312 400,348 250,384 100,348" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="414" width="360" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="70" y="500" width="360" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="510" y="16" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="510" y="107" width="370" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-red" x="510" y="215" width="370" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="510" y="323" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="510" y="414" width="370" height="50" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-prc-arrow)">
+    <line x1="250" y1="66" x2="250" y2="94"/>
+    <line x1="250" y1="168" x2="250" y2="196"/>
+    <line x1="250" y1="282" x2="250" y2="310"/>
+    <line x1="250" y1="384" x2="250" y2="412"/>
+    <line x1="250" y1="464" x2="250" y2="498"/>
+    <line x1="430" y1="41" x2="508" y2="41"/>
+    <line x1="400" y1="132" x2="508" y2="132"/>
+    <line x1="410" y1="240" x2="508" y2="240"/>
+    <line x1="400" y1="348" x2="508" y2="348"/>
+    <line x1="430" y1="439" x2="508" y2="439"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="250" y="37" font-weight="700">run_cycle(snapshots)</text>
+    <text x="250" y="56" font-size="12">前 max_batch_size 筆進本輪</text>
+    <text x="250" y="137" font-weight="700">message_id 已處理？</text>
+    <text x="250" y="236" font-weight="700">讀值可信？</text>
+    <text x="250" y="254" font-size="12">status ok／warning 且溫度有限</text>
+    <text x="250" y="353" font-weight="700">≥ temperature_alarm_c？</text>
+    <text x="250" y="435" font-weight="700">outbox.publish(event)</text>
+    <text x="250" y="454" font-size="12">三種結果都會發送事件</text>
+    <text x="250" y="521" font-weight="700" fill="#2f9e5b">記錄 message_id</text>
+    <text x="250" y="540" font-size="12">processed_count += 1（發送成功之後）</text>
+    <text x="695" y="37" font-weight="700" fill="#e07b1f">其餘放進 report.deferred</text>
+    <text x="695" y="56" font-size="12">呼叫端下一輪重送；舊版直接截掉、不留紀錄</text>
+    <text x="695" y="128" font-weight="700">duplicate_count += 1，跳過</text>
+    <text x="695" y="147" font-size="12">不再發送，不影響告警計數</text>
+    <text x="695" y="236" font-weight="700" fill="#d64545">fail-safe：status:值 或 invalid_reading</text>
+    <text x="695" y="255" font-size="12">事件 device.snapshot.fail_safe，不當成正常值</text>
+    <text x="695" y="344" font-weight="700" fill="#e07b1f">告警：high_temperature</text>
+    <text x="695" y="363" font-size="12">事件仍為 accepted，alarm = true</text>
+    <text x="695" y="435" font-weight="700" fill="#d64545">拋出例外：不記錄 message_id</text>
+    <text x="695" y="454" font-size="12">下一輪重送照常處理，不會被當成重複</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="438" y="34">超出</text>
+    <text x="408" y="124">是</text>
+    <text x="260" y="188">否</text>
+    <text x="418" y="232">否</text>
+    <text x="260" y="302">是</text>
+    <text x="408" y="340">是</text>
+    <text x="260" y="404">否</text>
+    <text x="438" y="432">失敗</text>
+    <text x="260" y="490">成功</text>
+  </g>
+</svg><figcaption><strong>流程圖｜範例專案 run_cycle() 對每筆快照的判斷順序</strong>：對應深度改寫後的 範例程式碼/project_delivery_blueprint/src/project_delivery_blueprint/service.py。右側三個彩色框是改寫要補的缺口：超出批次上限的快照留給下一輪（練習 6）、不可信讀值走 fail-safe，以及發送失敗時不記錄 message_id（練習 7）。fail-safe 與告警兩種結果都會繼續往下發送事件。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：交付前結構契約檢查</h3><p>check() 只做最基本、最常被遺漏的檢查，失敗項目全部列出。秘密偵測只用簡單的正規表示式，會有漏判與誤判；正式專案請搭配 gitleaks 等專用工具。檔案建立在暫存目錄。</p><p><a class="button" download href="extensions/python_project_delivery_blueprint_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;交付前自動檢查專案結構契約：必要檔案、版本號一致、測試存在、沒有遺留秘密（標準函式庫）。&quot;&quot;&quot;
 import re
 import tempfile
 from pathlib import Path
@@ -775,7 +978,7 @@ if __name__ == &quot;__main__&quot;:
   - 缺少 tests/test_report.py
   - CHANGELOG 沒有 1.2.0 的條目
   - 疑似寫死秘密：src/bmsreport/__init__.py:1
-修正後：可以交付</code></pre><h3>工程現場案例：交付給業主的版本，原始碼裡有資料庫密碼</h3><p>某專案交付時把整個資料夾壓縮給業主，事後才發現 __init__.py 裡有測試用的資料庫密碼，而且和正式環境相同。另外 pyproject 寫 1.2.0、CHANGELOG 最新卻是 1.1.0，業主無法判斷這次改了什麼。</p><p>範例把這些檢查變成交付前必跑的腳本：第一次列出 3 個問題，修正後（加上測試、更新 CHANGELOG、密碼改由環境變數讀取）顯示可以交付。檢查清單會隨專案成長，重點是每一項都能自動判斷。</p><ol><li>把交付物清單寫成 REQUIRED，與合約或驗收文件對齊。</li><li>版本號只在 pyproject 維護，CHANGELOG 必須有對應條目。</li><li>秘密一律由環境變數或秘密管理服務提供，並在 CI 執行秘密掃描。</li><li>檢查腳本加進 CI 的 release 工作，失敗就不能打包。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>pyproject.toml 的 [project] 欄位依 PEP 621 定義，現行規格由 Python Packaging User Guide 維護。本頁核對時 uv 最新版為 0.13.10、pytest 9.2.0。 <a href="https://packaging.python.org/en/latest/specifications/pyproject-toml/">來源：pyproject.toml 規格</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>版本號用正規表示式從 pyproject 讀取，有什麼風險？有更好的方法嗎？</p><details><summary>看解答</summary><p>若 version 寫在其他區段或格式稍有不同，正規表示式可能讀錯。Python 3.11 起內建 tomllib，可以正確剖析 TOML：tomllib.loads(text)['project']['version']。</p></details></li><li><p>SECRET 正規表示式為什麼要求引號內至少 6 個字元？</p><details><summary>看解答</summary><p>避免把 password = ""、token = "x" 這類空值或範例誤判為秘密。這是在誤判與漏判之間取捨，所以正式專案要搭配專用工具。</p></details></li><li><p>修正後的程式改成 os.environ['BMS_DB_PASSWORD']，若環境變數沒設會怎樣？這是好事嗎？</p><details><summary>看解答</summary><p>會在啟動時丟出 KeyError。這是好事：設定缺漏在啟動時就被發現，而不是執行到連線資料庫時才失敗，也不會悄悄用空密碼連線。</p></details></li><li><p>除了範例的四項，你會再加哪些交付前檢查？</p><details><summary>看解答</summary><p>例如：所有測試通過、授權檔案存在、相依套件版本已鎖定（uv.lock）、文件中的版本號一致、建置產物可以在乾淨環境安裝。每一項都應能自動判斷。</p></details></li><li><p>pyproject.toml 寫成 version = '1.3.0'（單引號，TOML 合法），CHANGELOG 最新仍是 1.2.0；密碼放在 .env（BMS_DB_PASSWORD="Bms#2026!"）與 config/site.ini（password = Bms#2026!）。其他必要檔案都存在時，check() 回傳什麼？</p><details><summary>看解答</summary><p>實際回傳 (None, [])，也就是判定可以交付，三個問題一個都沒抓到。正規表示式只認雙引號，version 為 None 時 CHANGELOG 比對整段跳過，也不算問題；rglob 只看 .py，.env 與 .ini 都沒掃，而且 .ini 的值沒有引號，即使掃了也不符合 SECRET。把版本改回雙引號後，才得到「CHANGELOG 沒有 1.3.0 的條目」。改法：讀不到版本就直接列為問題，並改用 tomllib 解析；秘密掃描交給專用工具，涵蓋所有文字檔與 git 歷史；同時確認 .env 列在 .gitignore，不會進入交付包。</p></details></li></ol></section><!-- extension:end -->
+修正後：可以交付</code></pre><h3>工程現場案例：交付給業主的版本，原始碼裡有資料庫密碼</h3><p>某專案交付時把整個資料夾壓縮給業主，事後才發現 __init__.py 裡有測試用的資料庫密碼，而且和正式環境相同。另外 pyproject 寫 1.2.0、CHANGELOG 最新卻是 1.1.0，業主無法判斷這次改了什麼。</p><p>範例把這些檢查變成交付前必跑的腳本：第一次列出 3 個問題，修正後（加上測試、更新 CHANGELOG、密碼改由環境變數讀取）顯示可以交付。檢查清單會隨專案成長，重點是每一項都能自動判斷。</p><ol><li>把交付物清單寫成 REQUIRED，與合約或驗收文件對齊。</li><li>版本號只在 pyproject 維護，CHANGELOG 必須有對應條目。</li><li>秘密一律由環境變數或秘密管理服務提供，並在 CI 執行秘密掃描。</li><li>檢查腳本加進 CI 的 release 工作，失敗就不能打包。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>pyproject.toml 的 [project] 欄位依 PEP 621 定義，現行規格由 Python Packaging User Guide 維護。本頁核對時 uv 最新版為 0.13.10、pytest 9.2.0。 <a href="https://packaging.python.org/en/latest/specifications/pyproject-toml/">來源：pyproject.toml 規格</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>2026-11-30 核對範例專案（PYTHONPATH=src，unittest 10 項在 CPython 3.13.18、3.14.10、3.15.2 皆通過）：temperature_alarm_c 為 nan／inf 或設定鍵拼錯時拒絕啟動；設備回報 fault／離線或溫度為 NaN 時事件為 device.snapshot.fail_safe；超過 max_batch_size 的快照放進 report.deferred；outbox 發送成功後才記錄 message_id。operator_action 由 notify_and_hold_high_temperature_devices 改名為 notify_and_hold_fail_safe_devices，並新增 resend_deferred_snapshots。math.isfinite() 的行為見官方文件。 <a href="https://docs.python.org/3/library/math.html#math.isfinite">來源：Python 文件：math.isfinite</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>版本號用正規表示式從 pyproject 讀取，有什麼風險？有更好的方法嗎？</p><details><summary>看解答</summary><p>若 version 寫在其他區段或格式稍有不同，正規表示式可能讀錯。Python 3.11 起內建 tomllib，可以正確剖析 TOML：tomllib.loads(text)['project']['version']。</p></details></li><li><p>SECRET 正規表示式為什麼要求引號內至少 6 個字元？</p><details><summary>看解答</summary><p>避免把 password = ""、token = "x" 這類空值或範例誤判為秘密。這是在誤判與漏判之間取捨，所以正式專案要搭配專用工具。</p></details></li><li><p>修正後的程式改成 os.environ['BMS_DB_PASSWORD']，若環境變數沒設會怎樣？這是好事嗎？</p><details><summary>看解答</summary><p>會在啟動時丟出 KeyError。這是好事：設定缺漏在啟動時就被發現，而不是執行到連線資料庫時才失敗，也不會悄悄用空密碼連線。</p></details></li><li><p>除了範例的四項，你會再加哪些交付前檢查？</p><details><summary>看解答</summary><p>例如：所有測試通過、授權檔案存在、相依套件版本已鎖定（uv.lock）、文件中的版本號一致、建置產物可以在乾淨環境安裝。每一項都應能自動判斷。</p></details></li><li><p>pyproject.toml 寫成 version = '1.3.0'（單引號，TOML 合法），CHANGELOG 最新仍是 1.2.0；密碼放在 .env（BMS_DB_PASSWORD="Bms#2026!"）與 config/site.ini（password = Bms#2026!）。其他必要檔案都存在時，check() 回傳什麼？</p><details><summary>看解答</summary><p>實際回傳 (None, [])，也就是判定可以交付，三個問題一個都沒抓到。正規表示式只認雙引號，version 為 None 時 CHANGELOG 比對整段跳過，也不算問題；rglob 只看 .py，.env 與 .ini 都沒掃，而且 .ini 的值沒有引號，即使掃了也不符合 SECRET。把版本改回雙引號後，才得到「CHANGELOG 沒有 1.3.0 的條目」。改法：讀不到版本就直接列為問題，並改用 tomllib 解析；秘密掃描交給專用工具，涵蓋所有文字檔與 git 歷史；同時確認 .env 列在 .gitignore，不會進入交付包。</p></details></li><li><p>改寫前的範例專案設定 max_batch_size = "2"，一輪送進 5 筆不重複、溫度正常的快照。report 與 evidence 會是什麼？改寫後呢？</p><details><summary>看解答</summary><p>改寫前：processed_count 2、duplicate_count 0，evidence 為 release_gate pass、operator_action continue_monitoring。其餘 3 筆被 list(snapshots)[:max_batch_size] 截掉，報告裡完全沒有痕跡，下游少了 3 筆也查不到原因。</p><p>改寫後：第一輪 processed 2、deferred_count 3，operator_action 為 resend_deferred_snapshots；把 report.deferred 再送兩輪，依序得到 (2, 1) 與 (1, 0)，outbox 共 5 筆事件（皆已實際執行驗證）。批次上限是為了限流，不是為了丟資料。</p></details></li><li><p>outbox.publish() 第一次呼叫拋出 ConnectionError，呼叫端隔一輪重送同一筆快照（message_id m-7）。改寫前後各得到什麼？</p><details><summary>看解答</summary><p>改寫前先把 message_id 加進 _processed_ids 才發送，所以重送時被當成重複：processed_count 0、duplicate_count 1，這筆事件永遠不會進下游。改寫後發送成功才記錄 message_id，重送得到 processed_count 1、duplicate_count 0，outbox 恰好 1 筆（已實際執行驗證，見 test_failed_publish_is_retried_not_counted_as_duplicate）。冪等的「已處理」必須在副作用完成之後才成立；若下游可能已收到但回應遺失，則要靠下游以 message_id 去重。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -802,7 +1005,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       exampleLessons: [
         ["資料去重", "用 message id 阻止重複事件重送污染下游。"] ,
-        ["Fail-safe 告警", "溫度超門檻時要標記 alarm，而不是僅記 log。"] ,
+        ["Fail-safe 告警", "溫度超門檻要標記 alarm；讀值是 NaN、設備回報 fault 或離線時也要走 fail-safe，而不是當成正常值。"] ,
         ["發布證據", "每一輪執行都留下 summary，支援更新紀錄與 release note。"] ,
       ],
       verificationLessons: [

@@ -24,6 +24,8 @@ testing_quality_gate/
 2. `unittest.TestLoader.discover()` 尋找測試，用 `TextTestRunner` 執行後檢查結果。這個範例要求收集到的案例全部通過：0 項、跳過、預期失敗或非預期結果，都不能發行。
 3. `demo.py` 作為 release smoke，證明主要入口可啟動。
 
+訂單規則重點：同一個 idempotency key 帶相同客戶與品項重送時回傳原訂單；換了客戶或品項就拋出 `IdempotencyConflictError`，不會悄悄回傳別人的訂單。目前共 10 項測試（訂單 7 項、gate 3 項）。
+
 ## Verification
 
 ```bash
@@ -41,6 +43,8 @@ python3 scripts/run_quality_gate.py
 | `ModuleNotFoundError` | 確認從本資料夾執行，或設定 `PYTHONPATH=src` |
 | gate 失敗 | 先看 stdout/stderr 中是哪個步驟失敗：compile 或 unittest |
 | 測試不穩定 | 檢查是否引入真實時間、共享全域狀態或工作目錄污染 |
+| `IdempotencyConflictError` | 同一個 idempotency key 被不同客戶或不同品項重用；請求端應產生新 key，而不是期待拿回舊訂單 |
+| 數量或金額型別被拒 | `quantity`、`unit_price_cents` 必須是正整數；`True`（bool 是 int 子類別）、`1.5`、`12.5`、`inf` 都會被拒 |
 
 ## Best Practices
 
