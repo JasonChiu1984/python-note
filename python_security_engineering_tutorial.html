@@ -233,11 +233,27 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-SENSITIVE_KEYS = {"password", "token", "secret", "authorization"}
+# Matched as substrings of the normalised key, so access_token, X-Api-Key and
+# client_secret are covered too. A false positive (token_count) only hides a
+# value; a false negative leaks one.
+SENSITIVE_MARKERS = ("password", "passwd", "token", "secret", "authorization", "api_key", "apikey", "cookie")
+
+
+def _is_sensitive(key: object) -&gt; bool:
+    normalised = str(key).lower().replace("-", "_")
+    return any(marker in normalised for marker in SENSITIVE_MARKERS)
+
+
+def _redact_value(value: Any) -&gt; Any:
+    if isinstance(value, dict):
+        return redact(value)
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item) for item in value]
+    return value
 
 
 def redact(fields: dict[str, Any]) -&gt; dict[str, Any]:
-    return {key: ("***" if key.lower() in SENSITIVE_KEYS else value) for key, value in fields.items()}
+    return {key: ("***" if _is_sensitive(key) else _redact_value(value)) for key, value in fields.items()}
 
 
 @dataclass
@@ -259,46 +275,88 @@ import hmac
 import os
 
 
+ALGORITHM = "pbkdf2_sha256"
+# Teaching values only; choose production parameters from current guidance
+# (for example OWASP Password Storage) and measured login capacity.
+MIN_ITERATIONS = 100_000
+# Upper bound for iterations read back from a stored hash, so a corrupted or
+# planted record cannot make one login attempt burn minutes of CPU.
+MAX_ITERATIONS = 5_000_000
+MIN_SALT_BYTES = 16
+
+
 class PasswordHasher:
     def __init__(self, iterations: int = 200_000) -&gt; None:
-        if iterations &lt; 100_000:
-            raise ValueError("iterations must be at least 100000")
+        if not MIN_ITERATIONS &lt;= iterations &lt;= MAX_ITERATIONS:
+            raise ValueError(f"iterations must be between {MIN_ITERATIONS} and {MAX_ITERATIONS}")
         self.iterations = iterations
 
     def hash_password(self, password: str, *, salt: bytes | None = None) -&gt; str:
         if len(password) &lt; 12:
             raise ValueError("password must be at least 12 characters")
-        salt = salt or os.urandom(16)
+        if salt is None:
+            salt = os.urandom(MIN_SALT_BYTES)
+        elif len(salt) &lt; MIN_SALT_BYTES:
+            raise ValueError(f"salt must be at least {MIN_SALT_BYTES} bytes")
         digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, self.iterations)
         return ".".join(
             [
-                "pbkdf2_sha256",
+                ALGORITHM,
                 str(self.iterations),
                 base64.urlsafe_b64encode(salt).decode("ascii"),
                 base64.urlsafe_b64encode(digest).decode("ascii"),
             ]
         )
 
-    def verify(self, password: str, encoded_hash: str) -&gt; bool:
+    @staticmethod
+    def _parse(encoded_hash: str) -&gt; tuple[int, bytes, bytes] | None:
+        """Return (iterations, salt, digest), or None if the record is unusable."""
         try:
-            algorithm, iterations, salt_b64, digest_b64 = encoded_hash.split(".", 3)
-            if algorithm != "pbkdf2_sha256":
-                return False
+            algorithm, iterations_text, salt_b64, digest_b64 = encoded_hash.split(".")
+            iterations = int(iterations_text)
             salt = base64.urlsafe_b64decode(salt_b64.encode("ascii"))
-            expected = base64.urlsafe_b64decode(digest_b64.encode("ascii"))
-            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iterations))
-            return hmac.compare_digest(expected, actual)
-        except (ValueError, TypeError):
+            digest = base64.urlsafe_b64decode(digest_b64.encode("ascii"))
+        except (AttributeError, ValueError, UnicodeEncodeError):
+            return None
+        if algorithm != ALGORITHM:
+            return None
+        # Fail closed on parameters the hasher would refuse to create: a record
+        # with iterations=1 is a downgrade, a huge value is a denial of service.
+        if not MIN_ITERATIONS &lt;= iterations &lt;= MAX_ITERATIONS:
+            return None
+        if len(salt) &lt; MIN_SALT_BYTES or len(digest) != 32:
+            return None
+        return iterations, salt, digest
+
+    def verify(self, password: str, encoded_hash: str) -&gt; bool:
+        if not isinstance(password, str):
             return False
+        parsed = self._parse(encoded_hash)
+        if parsed is None:
+            return False
+        iterations, salt, expected = parsed
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        return hmac.compare_digest(expected, actual)
+
+    def needs_rehash(self, encoded_hash: str) -&gt; bool:
+        """True when a stored hash uses fewer iterations than this hasher.
+
+        Call after a successful verify() and store a fresh hash_password().
+        """
+        parsed = self._parse(encoded_hash)
+        return parsed is None or parsed[0] &lt; self.iterations
 
 
 def constant_time_token_match(expected: str, actual: str) -&gt; bool:
+    if not isinstance(expected, str) or not isinstance(actual, str):
+        return False
     return hmac.compare_digest(expected.encode("utf-8"), actual.encode("utf-8"))
 </code></pre></details>
 <details class="example-file"><summary><code>src/security_engineering/demo.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/security_engineering/src/security_engineering/demo.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import hashlib
 import json
 
 from .audit import AuditLog
@@ -307,6 +365,10 @@ from .policy import RolePolicy
 from .rate_limit import SlidingWindowRateLimiter
 from .supply_chain import DependencyRecord, validate_manifest
 from .validation import safe_error_response, validate_user_payload
+
+
+# Hash of placeholder bytes, so the demo has a well-formed sha256 without a real wheel.
+DEMO_WHEEL_HASH = "sha256:" + hashlib.sha256(b"demo wheel bytes, not a real package").hexdigest()
 
 
 def main() -&gt; int:
@@ -319,13 +381,14 @@ def main() -&gt; int:
     audit.record("login.success", payload.email, "trace-sec-1", token="demo-token")
     result = {
         "password_verified": hasher.verify("correct-horse-battery", encoded),
+        "password_needs_rehash": PasswordHasher(iterations=200_000).needs_rehash(encoded),
         "token_match": constant_time_token_match("expected-token", "expected-token"),
         "operator_can_write_order": policy.can(payload.role, "write", "order"),
         "operator_can_delete_order": policy.can(payload.role, "delete", "order"),
         "rate_limit": [limiter.allow(payload.email, 1), limiter.allow(payload.email, 2), limiter.allow(payload.email, 3)],
         "audit": audit.events,
         "safe_error": safe_error_response("invalid_request", "trace-sec-1"),
-        "manifest": validate_manifest([DependencyRecord("fastapi", "0.120.0", "sha256:abc123")]),
+        "manifest": validate_manifest([DependencyRecord("fastapi", "0.120.0", DEMO_WHEEL_HASH)]),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
@@ -339,52 +402,94 @@ if __name__ == "__main__":
 <pre tabindex="0"><code>from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping
 
 
 Permission = tuple[str, str]
 
 
+def _default_permissions() -&gt; dict[str, set[Permission]]:
+    return {
+        "admin": {("read", "order"), ("write", "order"), ("delete", "order"), ("read", "audit")},
+        "operator": {("read", "order"), ("write", "order")},
+        "auditor": {("read", "order"), ("read", "audit")},
+    }
+
+
 @dataclass(frozen=True)
 class RolePolicy:
-    permissions: dict[str, set[Permission]] = field(
-        default_factory=lambda: {
-            "admin": {("read", "order"), ("write", "order"), ("delete", "order"), ("read", "audit")},
-            "operator": {("read", "order"), ("write", "order")},
-            "auditor": {("read", "order"), ("read", "audit")},
-        }
-    )
+    permissions: Mapping[str, frozenset[Permission]] = field(default_factory=_default_permissions)
+
+    def __post_init__(self) -&gt; None:
+        # frozen=True only stops attribute assignment; freeze the contents too so
+        # no caller can grant itself a permission at runtime.
+        frozen = {role: frozenset(perms) for role, perms in self.permissions.items()}
+        object.__setattr__(self, "permissions", MappingProxyType(frozen))
 
     def can(self, role: str, action: str, resource: str) -&gt; bool:
-        return (action, resource) in self.permissions.get(role, set())
+        return (action, resource) in self.permissions.get(role, frozenset())
 </code></pre></details>
 <details class="example-file"><summary><code>src/security_engineering/rate_limit.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/security_engineering/src/security_engineering/rate_limit.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import dataclass, field
 
 
 @dataclass
 class SlidingWindowRateLimiter:
+    """Single-process teaching limiter; production needs a shared store with TTL."""
+
     limit: int
     window_seconds: float
-    attempts: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
+    attempts: dict[str, deque[float]] = field(default_factory=dict)
 
-    def allow(self, key: str, now: float) -&gt; bool:
-        bucket = self.attempts[key]
+    def __post_init__(self) -&gt; None:
+        if self.limit &lt; 1:
+            raise ValueError("limit must be at least 1")
+        if not self.window_seconds &gt; 0:
+            raise ValueError("window_seconds must be positive")
+
+    def _expire(self, bucket: deque[float], now: float) -&gt; None:
         while bucket and now - bucket[0] &gt;= self.window_seconds:
             bucket.popleft()
+
+    def allow(self, key: str, now: float) -&gt; bool:
+        bucket = self.attempts.setdefault(key, deque())
+        self._expire(bucket, now)
         if len(bucket) &gt;= self.limit:
             return False
         bucket.append(now)
         return True
+
+    def prune(self, now: float) -&gt; int:
+        """Drop keys whose attempts have all expired; return how many were removed.
+
+        Without this, every distinct key ever seen (for example spoofed user
+        names) stays in memory forever.
+        """
+        stale = []
+        for key, bucket in self.attempts.items():
+            self._expire(bucket, now)
+            if not bucket:
+                stale.append(key)
+        for key in stale:
+            del self.attempts[key]
+        return len(stale)
 </code></pre></details>
 <details class="example-file"><summary><code>src/security_engineering/supply_chain.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/security_engineering/src/security_engineering/supply_chain.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
 from dataclasses import dataclass
+import re
+
+
+SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
+# An exact release such as 1.2.3, 2.0rc1 or 1!2.0.post1; ranges and "*" are not pins.
+EXACT_VERSION_RE = re.compile(r"(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?")
 
 
 @dataclass(frozen=True)
@@ -394,12 +499,30 @@ class DependencyRecord:
     hash: str
 
 
+def _normalise(name: str) -&gt; str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def validate_manifest(records: list[DependencyRecord]) -&gt; dict[str, object]:
-    missing = [item.name for item in records if not item.version or not item.hash.startswith("sha256:")]
+    missing = [
+        item.name
+        for item in records
+        if not EXACT_VERSION_RE.fullmatch(item.version or "")
+        or not SHA256_RE.fullmatch(item.hash or "")
+    ]
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for item in records:
+        key = _normalise(item.name)
+        if key in seen and key not in duplicates:
+            duplicates.append(key)
+        seen.add(key)
     return {
         "dependencies_total": len(records),
-        "passed": not missing,
+        # An empty manifest proves nothing about what was shipped.
+        "passed": bool(records) and not missing and not duplicates,
         "missing_or_invalid": missing,
+        "duplicates": duplicates,
     }
 </code></pre></details>
 <details class="example-file"><summary><code>src/security_engineering/validation.py</code></summary>
@@ -408,6 +531,11 @@ def validate_manifest(records: list[DependencyRecord]) -&gt; dict[str, object]:
 
 import re
 from dataclasses import dataclass
+
+
+MAX_EMAIL_LENGTH = 120
+ALLOWED_ROLES = frozenset({"admin", "operator", "auditor"})
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
 class ValidationError(ValueError):
@@ -420,16 +548,23 @@ class UserPayload:
     role: str
 
 
-def validate_user_payload(payload: dict[str, object]) -&gt; UserPayload:
+def validate_user_payload(payload: object) -&gt; UserPayload:
+    # Every malformed shape must end as ValidationError (a 400), never as a
+    # TypeError/AttributeError that the caller turns into a 500.
+    if not isinstance(payload, dict):
+        raise ValidationError("payload must be an object")
     email = payload.get("email")
     role = payload.get("role")
-    if not isinstance(email, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    if not isinstance(email, str):
         raise ValidationError("invalid email")
-    if len(email) &gt; 120:
+    # Bound the size before running any pattern over the value.
+    if len(email) &gt; MAX_EMAIL_LENGTH:
         raise ValidationError("email too long")
-    if role not in {"admin", "operator", "auditor"}:
+    if not EMAIL_RE.fullmatch(email):
+        raise ValidationError("invalid email")
+    if not isinstance(role, str) or role not in ALLOWED_ROLES:
         raise ValidationError("invalid role")
-    return UserPayload(email=email, role=str(role))
+    return UserPayload(email=email, role=role)
 
 
 def safe_error_response(error_code: str, trace_id: str) -&gt; dict[str, str]:
@@ -448,6 +583,8 @@ __all__ = ["PasswordHasher", "RolePolicy", "constant_time_token_match"]
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/security_engineering/tests/test_security_engineering.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import base64
+import hashlib
 import unittest
 
 from security_engineering.audit import AuditLog
@@ -456,6 +593,15 @@ from security_engineering.policy import RolePolicy
 from security_engineering.rate_limit import SlidingWindowRateLimiter
 from security_engineering.supply_chain import DependencyRecord, validate_manifest
 from security_engineering.validation import ValidationError, safe_error_response, validate_user_payload
+
+
+FAKE_SHA256 = "sha256:" + "0" * 64  # well-formed, test-only
+
+
+def encoded_with(iterations: int, password: str = "correct-horse-battery") -&gt; str:
+    salt = b"1234567890abcdef"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    return ".".join(["pbkdf2_sha256", str(iterations), base64.urlsafe_b64encode(salt).decode(), base64.urlsafe_b64encode(digest).decode()])
 
 
 class SecurityEngineeringTests(unittest.TestCase):
@@ -498,7 +644,7 @@ class SecurityEngineeringTests(unittest.TestCase):
         self.assertTrue(limiter.allow("actor-1", 62))
 
     def test_manifest_gate_requires_hashes(self) -&gt; None:
-        ok = validate_manifest([DependencyRecord("fastapi", "0.120.0", "sha256:abc123")])
+        ok = validate_manifest([DependencyRecord("fastapi", "0.120.0", FAKE_SHA256)])
         bad = validate_manifest([DependencyRecord("unknown", "1.0.0", "nohash")])
 
         self.assertTrue(ok["passed"])
@@ -508,6 +654,73 @@ class SecurityEngineeringTests(unittest.TestCase):
     def test_constant_time_token_match(self) -&gt; None:
         self.assertTrue(constant_time_token_match("token-a", "token-a"))
         self.assertFalse(constant_time_token_match("token-a", "token-b"))
+
+    def test_verify_rejects_downgraded_or_oversized_iterations(self) -&gt; None:
+        hasher = PasswordHasher(iterations=120_000)
+        # A planted record with iterations=1 would otherwise verify in microseconds.
+        self.assertFalse(hasher.verify("correct-horse-battery", encoded_with(1)))
+        oversized = encoded_with(120_000).replace(".120000.", ".999999999.")
+        self.assertFalse(hasher.verify("correct-horse-battery", oversized))  # returns at once, no CPU burn
+        self.assertFalse(hasher.verify("correct-horse-battery", None))  # type: ignore[arg-type]
+
+    def test_needs_rehash_after_raising_iterations(self) -&gt; None:
+        old = PasswordHasher(iterations=120_000).hash_password("correct-horse-battery")
+        new_hasher = PasswordHasher(iterations=200_000)
+        self.assertTrue(new_hasher.verify("correct-horse-battery", old))
+        self.assertTrue(new_hasher.needs_rehash(old))
+        self.assertFalse(new_hasher.needs_rehash(new_hasher.hash_password("correct-horse-battery")))
+
+    def test_short_salt_is_rejected(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            PasswordHasher().hash_password("correct-horse-battery", salt=b"short")
+
+    def test_policy_contents_cannot_be_mutated(self) -&gt; None:
+        policy = RolePolicy()
+        with self.assertRaises(AttributeError):
+            policy.permissions["operator"].add(("delete", "order"))  # type: ignore[attr-defined]
+        with self.assertRaises(TypeError):
+            policy.permissions["operator"] = frozenset({("delete", "order")})  # type: ignore[index]
+        self.assertFalse(policy.can("operator", "delete", "order"))
+
+    def test_validation_rejects_wrong_shapes_as_validation_error(self) -&gt; None:
+        for bad in (
+            {"email": "operator@example.com", "role": ["admin"]},
+            {"email": None, "role": "admin"},
+            ["operator@example.com", "admin"],
+            {"email": "a" * 200 + "@example.com", "role": "admin"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                validate_user_payload(bad)  # type: ignore[arg-type]
+
+    def test_audit_redacts_variants_and_nested_fields(self) -&gt; None:
+        event = AuditLog().record(
+            "api.call", "svc", "trace-3",
+            access_token="t1", client_secret="s1", headers={"Authorization": "Bearer x", "X-Api-Key": "k"},
+            items=[{"password": "p"}], resource="order",
+        )
+        self.assertEqual(event["access_token"], "***")
+        self.assertEqual(event["client_secret"], "***")
+        self.assertEqual(event["headers"], {"Authorization": "***", "X-Api-Key": "***"})
+        self.assertEqual(event["items"], [{"password": "***"}])
+        self.assertEqual(event["resource"], "order")
+
+    def test_manifest_rejects_fake_hash_ranges_duplicates_and_empty(self) -&gt; None:
+        self.assertEqual(validate_manifest([DependencyRecord("fastapi", "0.120.0", "sha256:abc123")])["missing_or_invalid"], ["fastapi"])
+        self.assertEqual(validate_manifest([DependencyRecord("fastapi", "&gt;=0.120", FAKE_SHA256)])["missing_or_invalid"], ["fastapi"])
+        dup = validate_manifest([DependencyRecord("Pydantic_Core", "2.41.5", FAKE_SHA256), DependencyRecord("pydantic-core", "2.41.4", FAKE_SHA256)])
+        self.assertEqual(dup["duplicates"], ["pydantic-core"])
+        self.assertFalse(dup["passed"])
+        self.assertFalse(validate_manifest([])["passed"])
+
+    def test_rate_limiter_validates_and_prunes(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            SlidingWindowRateLimiter(limit=0, window_seconds=60)
+        limiter = SlidingWindowRateLimiter(limit=2, window_seconds=60)
+        for index in range(100):
+            limiter.allow(f"spoofed-{index}", 1)
+        self.assertEqual(len(limiter.attempts), 100)
+        self.assertEqual(limiter.prune(61), 100)
+        self.assertEqual(limiter.attempts, {})
 
 
 if __name__ == "__main__":
@@ -694,7 +907,7 @@ log.info(&quot;connect host=10.0.0.5 user=bms password=Bms#2026! token=abc123&qu
 允許： /srv/bms/reports/2026-11.csv
 拒絕存取報表目錄以外的路徑：../../../etc/passwd
 允許： /srv/bms/reports/2026-10.csv
-INFO connect host=10.0.0.5 user=bms password=*** token=***</code></pre><h3>工程現場案例：報表下載功能可以讀到 /etc/passwd</h3><p>某 BAS 網頁提供報表下載，網址參數是檔名，後端直接 open(REPORT_DIR + name)。測試人員把 name 改成 ../../../etc/passwd 就下載到系統檔案。同一個系統的點位查詢還用字串拼接 SQL，輸入 ' OR '1'='1 就能列出所有點位，包括不該公開的項目。</p><p>範例顯示：參數化查詢讓惡意字串只被當成一個值，回傳 0 筆；路徑先正規化再檢查，穿越嘗試被拒絕，正常的子目錄路徑仍可使用；日誌中的密碼在寫出前就被遮蔽。</p><ol><li>所有 SQL 一律使用參數化查詢或 ORM，不用 f-string 組 SQL。</li><li>處理使用者提供的路徑時先 resolve()，再檢查是否位於允許目錄內。</li><li>日誌加上遮蔽過濾器，並避免記錄完整的請求標頭或連線字串。</li><li>以 bandit 等工具在 CI 掃描常見的危險寫法。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Path.is_relative_to() 自 Python 3.9 起提供；Python 3.12 起 os.path 與 pathlib 在 Windows 上對保留名稱等邊界情況有更多處理，路徑檢查仍應在部署平台實測。 <a href="https://docs.python.org/3/library/pathlib.html">來源：Python 文件：pathlib</a> <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-placeholders">來源：Python 文件：sqlite3 參數化查詢</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼字串拼接的查詢回傳 3 筆？</p><details><summary>看解答</summary><p>組出的 SQL 是 WHERE name = 'AHU1_SAT' OR '1'='1'，'1'='1' 永遠為真，所以所有列都符合，包括 ADMIN_PW。</p></details></li><li><p>safe_path() 若只檢查 user_input 是否包含 '..'，有什麼漏洞？</p><details><summary>看解答</summary><p>攻擊者可以用絕對路徑（/etc/passwd，Path 會直接替換基底）、符號連結或編碼後的字元繞過。先 resolve 再檢查最終路徑才可靠。</p></details></li><li><p>Redact 過濾器只處理 record.msg，若用 log.info('pw=%s', password) 這種寫法會怎樣？</p><details><summary>看解答</summary><p>密碼在 record.args 裡，格式化時才組進訊息，過濾器看到的 msg 只有 'pw=%s'，遮蔽失敗。應改成對 record.getMessage() 的結果遮蔽，或避免把秘密當成參數傳給日誌。</p></details></li><li><p>參數化查詢可以防止所有 SQL 相關的問題嗎？</p><details><summary>看解答</summary><p>不行。表名、欄位名與 ORDER BY 方向不能參數化，若要依使用者輸入決定，必須用白名單對應。權限控制（例如查詢帳號只能讀特定表）也是必要的另一層防護。</p></details></li><li><p>若把 safe_path() 的 is_relative_to 換成 str(p).startswith(str(BASE))，輸入 ../reports-old/2026-11.csv 與 sub/../../reports/2026-09.csv 各會怎樣？</p><details><summary>看解答</summary><p>第一個解析成 /srv/bms/reports-old/2026-11.csv。字串前綴比對會誤放行，因為 "/srv/bms/reports-old" 確實以 "/srv/bms/reports" 開頭；is_relative_to 逐段比較，reports-old 不等於 reports，所以拒絕。</p><p>第二個解析成 /srv/bms/reports/2026-09.csv，兩種寫法都允許，而且這是正確結果：路徑繞出去又繞回報表目錄，最終位置仍在允許範圍內。這也說明為什麼要檢查 resolve() 之後的最終路徑，而不是檢查輸入字串裡有沒有「..」。兩個輸入都已實際執行驗證。</p></details></li></ol></section><!-- extension:end -->
+INFO connect host=10.0.0.5 user=bms password=*** token=***</code></pre><h3>工程現場案例：報表下載功能可以讀到 /etc/passwd</h3><p>某 BAS 網頁提供報表下載，網址參數是檔名，後端直接 open(REPORT_DIR + name)。測試人員把 name 改成 ../../../etc/passwd 就下載到系統檔案。同一個系統的點位查詢還用字串拼接 SQL，輸入 ' OR '1'='1 就能列出所有點位，包括不該公開的項目。</p><p>範例顯示：參數化查詢讓惡意字串只被當成一個值，回傳 0 筆；路徑先正規化再檢查，穿越嘗試被拒絕，正常的子目錄路徑仍可使用；日誌中的密碼在寫出前就被遮蔽。</p><ol><li>所有 SQL 一律使用參數化查詢或 ORM，不用 f-string 組 SQL。</li><li>處理使用者提供的路徑時先 resolve()，再檢查是否位於允許目錄內。</li><li>日誌加上遮蔽過濾器，並避免記錄完整的請求標頭或連線字串。</li><li>以 bandit 等工具在 CI 掃描常見的危險寫法。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Path.is_relative_to() 自 Python 3.9 起提供；Python 3.12 起 os.path 與 pathlib 在 Windows 上對保留名稱等邊界情況有更多處理，路徑檢查仍應在部署平台實測。 <a href="https://docs.python.org/3/library/pathlib.html">來源：Python 文件：pathlib</a> <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3-placeholders">來源：Python 文件：sqlite3 參數化查詢</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼字串拼接的查詢回傳 3 筆？</p><details><summary>看解答</summary><p>組出的 SQL 是 WHERE name = 'AHU1_SAT' OR '1'='1'，'1'='1' 永遠為真，所以所有列都符合，包括 ADMIN_PW。</p></details></li><li><p>safe_path() 若只檢查 user_input 是否包含 '..'，有什麼漏洞？</p><details><summary>看解答</summary><p>攻擊者可以用絕對路徑（/etc/passwd，Path 會直接替換基底）、符號連結或編碼後的字元繞過。先 resolve 再檢查最終路徑才可靠。</p></details></li><li><p>Redact 過濾器只處理 record.msg，若用 log.info('pw=%s', password) 這種寫法會怎樣？</p><details><summary>看解答</summary><p>密碼在 record.args 裡，格式化時才組進訊息，過濾器看到的 msg 只有 'pw=%s'，遮蔽失敗。應改成對 record.getMessage() 的結果遮蔽，或避免把秘密當成參數傳給日誌。</p></details></li><li><p>參數化查詢可以防止所有 SQL 相關的問題嗎？</p><details><summary>看解答</summary><p>不行。表名、欄位名與 ORDER BY 方向不能參數化，若要依使用者輸入決定，必須用白名單對應。權限控制（例如查詢帳號只能讀特定表）也是必要的另一層防護。</p></details></li><li><p>若把 safe_path() 的 is_relative_to 換成 str(p).startswith(str(BASE))，輸入 ../reports-old/2026-11.csv 與 sub/../../reports/2026-09.csv 各會怎樣？</p><details><summary>看解答</summary><p>第一個解析成 /srv/bms/reports-old/2026-11.csv。字串前綴比對會誤放行，因為 "/srv/bms/reports-old" 確實以 "/srv/bms/reports" 開頭；is_relative_to 逐段比較，reports-old 不等於 reports，所以拒絕。</p><p>第二個解析成 /srv/bms/reports/2026-09.csv，兩種寫法都允許，而且這是正確結果：路徑繞出去又繞回報表目錄，最終位置仍在允許範圍內。這也說明為什麼要檢查 resolve() 之後的最終路徑，而不是檢查輸入字串裡有沒有「..」。兩個輸入都已實際執行驗證。</p></details></li><li><p>回到本頁的範例專案（範例程式碼/security_engineering）。舊版 AuditLog 只遮罩鍵名完全等於 password、token、secret、authorization 的欄位，manifest 閘道只檢查 hash 是否以 sha256: 開頭。執行 audit.record('api.call', 'svc', 'trace-9', access_token='eyJ-demo', headers={'Authorization': 'Bearer demo'}) 與 validate_manifest([DependencyRecord('fastapi', '0.120.0', 'sha256:abc123')])，舊版與修正後各輸出什麼？</p><details><summary>看解答</summary>實際執行：舊版 audit 事件原樣保留 'access_token': 'eyJ-demo' 與 'headers': {'Authorization': 'Bearer demo'}，manifest 回傳 passed 為 True。修正後兩個值都變成 '***'，manifest 回傳 passed 為 False、missing_or_invalid 為 ['fastapi']。鍵名完全比對漏掉了變體與巢狀欄位，而 sha256:abc123 不是 64 個十六進位字元，根本不是有效的雜湊。修正方式：鍵名正規化後用子字串比對並遞迴處理 dict 與 list；hash 用 sha256:[0-9a-f]{64} 完整比對，版本必須是確切版本。遮罩寧可誤遮（例如 token_count），也不要漏遮。</details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -708,35 +921,35 @@ INFO connect host=10.0.0.5 user=bms password=*** token=***</code></pre><h3>工�
       identity: [
         ["identity-password-hash", "Auth", "密碼只存不可逆雜湊", "範例用標準庫 PBKDF2 示範 salt 和迭代；範例數值不是正式部署建議，部署須按適用規範、最佳實務及容量測試選值。", "hash = pbkdf2_hmac('sha256', password, salt, 200000)", "plain password is never stored."],
         ["identity-compare", "Auth", "驗證 token 使用 constant-time compare", "避免以普通字串比較造成 timing side channel。", "hmac.compare_digest(expected, actual)", "comparison leaks less timing signal."],
-        ["identity-rbac", "AuthZ", "授權規則寫成 policy", "controller 不應散落 if admin；把 role、action、resource 集中成可測規則。", "policy.can(user, 'delete', 'order')", "authorization is testable."],
+        ["identity-rbac", "AuthZ", "授權規則寫成 policy", "controller 不應散落 if admin；把 role、action、resource 集中成可測規則。", "policy.can(role, 'delete', 'order')", "authorization is testable."],
         ["identity-deny-default", "AuthZ", "授權預設拒絕", "未知 role、未知 action、缺少 tenant context 都應 fail closed。", "return False for unknown permission", "missing rule does not grant access."]
       ],
       input: [
-        ["input-schema", "Input", "輸入要有 schema 與型別邊界", "即使不用外部框架，也應檢查必填欄位、型別、長度與允許值。", "validate_payload({'email': value, 'role': role})", "bad shape is rejected."],
-        ["input-size", "Input", "限制 payload 與欄位長度", "無限制字串、檔案或 JSON 會造成記憶體與 log 污染風險。", "if len(name) > 80: reject", "resource use is bounded."],
+        ["input-schema", "Input", "輸入要有 schema 與型別邊界", "即使不用外部框架，也應檢查必填欄位、型別、長度與允許值；型別不符（例如 role 傳成 list）也要回 ValidationError，不能變成 500。", "validate_user_payload({'email': value, 'role': role})", "bad shape is rejected."],
+        ["input-size", "Input", "限制 payload 與欄位長度", "無限制字串、檔案或 JSON 會造成記憶體與 log 污染風險；先檢查長度，再跑正規表示式。", "if len(email) > MAX_EMAIL_LENGTH: raise ValidationError('email too long')", "resource use is bounded."],
         ["input-path", "Input", "路徑輸入要防止 traversal", "`../`、絕對路徑與 symlink 風險要在讀寫檔案前處理。", "resolve().is_relative_to(base)", "normalization is only one control."],
         ["input-error", "Input", "錯誤回應不要洩漏內部細節", "對外回傳安全錯誤碼；內部 log 才保留 trace id 與診斷上下文。", "return {'error':'invalid_request','trace_id': trace_id}", "client sees safe detail level."]
       ],
       secrets: [
         ["secret-env", "Secret", "Secrets 從環境或 secret manager 載入", "不要把 token 寫在程式碼、README、測試 fixture 或 HTML 範例。", "os.environ['APP_SECRET']", "source is outside code."],
-        ["secret-redaction", "Secret", "log 與 audit 要遮罩敏感欄位", "password、token、secret、authorization header 都要在輸出前 redaction。", "redact({'token':'abc'}) -> {'token':'***'}", "evidence is safe to share."],
+        ["secret-redaction", "Secret", "log 與 audit 要遮罩敏感欄位", "password、token、secret、authorization header 都要在輸出前 redaction；用子字串比對才遮得到 access_token、client_secret，巢狀的 headers 也要遞迴處理。", "redact({'token':'abc'}) -> {'token':'***'}", "evidence is safe to share."],
         ["secret-rotation", "Secret", "設計輪替與雙 key 過渡", "API key、JWT signing key、DB password 要有換新、舊 key 失效與驗證流程。", "active_key='k2'; grace_key='k1'", "rotation has no downtime surprise."],
         ["secret-test", "Secret", "測試使用假 secrets", "測試資料要明確標記 fake，避免把真實 token 帶進 repo 或 CI log。", "FAKE_TEST_SECRET = 'test-only-not-real'", "fixtures are non-sensitive."]
       ],
       supply: [
         ["supply-pin", "Supply", "dependency 要 pin 版本與來源", "requirements、lock file 或 uv/pip-tools 應讓建置可重現。", "package==1.2.3 --hash=sha256:...", "install inputs are reproducible."],
-        ["supply-sbom", "Supply", "交付產物要有 SBOM 或 dependency manifest", "至少要列出套件、版本、來源與 hash，方便事故追蹤。", "manifest = {'name':'fastapi','version':'...'}", "artifact has inventory."],
+        ["supply-sbom", "Supply", "交付產物要有 SBOM 或 dependency manifest", "至少要列出套件、版本、來源與 hash，方便事故追蹤；範例閘道要求確切版本與完整 64 位 sha256，sha256:abc123 這種假值會被擋下。", "manifest = {'name':'fastapi','version':'...'}", "artifact has inventory."],
         ["supply-vuln", "Supply", "弱點掃描結果要進 release evidence", "pip-audit、safety、Dependabot 或平台掃描都應產生可追蹤紀錄。", "pip-audit -r requirements.txt", "known CVEs are visible."],
         ["supply-build", "Supply", "建置腳本避免隱藏下載與動態執行", "setup、post-install、CI script 應避免 curl pipe shell 或未固定來源。", "reject remote script without checksum", "build path is reviewable."]
       ],
       runtime: [
         ["runtime-rate-limit", "Runtime", "登入與高風險操作要限流", "rate limit 不是只保護效能，也降低暴力嘗試與濫用。", "limiter.allow(user, now)", "abuse is throttled."],
-        ["runtime-audit", "Runtime", "高風險操作要留下 audit event", "登入失敗、權限拒絕、secret 讀取、設定變更都要能回溯。", "audit.record('permission.denied', actor, resource)", "security decisions are auditable."],
+        ["runtime-audit", "Runtime", "高風險操作要留下 audit event", "登入失敗、權限拒絕、secret 讀取、設定變更都要能回溯。", "audit.record('permission.denied', actor, trace_id, resource='order')", "security decisions are auditable."],
         ["runtime-alert", "Runtime", "安全告警要連到 runbook", "暴力嘗試、token 驗證失敗、權限異常要有 owner 與下一步。", "alert -> owner + query + containment step", "on-call can act."],
         ["runtime-incident", "Runtime", "安全事故要保存證據與封鎖步驟", "token revoke、key rotation、tenant impact、log export 與 postmortem action 要有紀錄。", "revoke token; rotate key; verify audit", "recovery is evidence-based."]
       ],
       sample: [
-        ["sample-auth", "Sample", "範例 auth 模組使用 PBKDF2", "示範 salt、iterations、hash encoding 與 compare_digest 驗證。", "PasswordHasher().verify(password, encoded)", "password workflow is testable."],
+        ["sample-auth", "Sample", "範例 auth 模組使用 PBKDF2", "示範 salt、iterations、hash encoding 與 compare_digest 驗證；紀錄中的迭代數超出上下限一律拒絕，needs_rehash() 用於登入成功後升級。", "PasswordHasher().verify(password, encoded)", "password workflow is testable."],
         ["sample-policy", "Sample", "範例 policy 採 deny-by-default", "RolePolicy 只允許已宣告 role/action/resource 組合。", "policy.can('operator','read','order')", "unknown permission is denied."],
         ["sample-audit", "Sample", "Audit log 自動 redaction", "範例 audit event 保留 trace id 與 action，但遮罩 token/password。", "audit.record(..., token='secret')", "sensitive fields are masked."],
         ["sample-gate", "Sample", "security smoke 串起驗收命令", "smoke script 檢查 auth、policy、rate limit、manifest 與 audit。", "python3 scripts/run_security_smoke.py", "security baseline passes."]

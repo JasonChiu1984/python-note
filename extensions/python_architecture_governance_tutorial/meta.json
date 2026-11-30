@@ -49,6 +49,10 @@
   {
    "q": "把 alarm.py 改寫成 from bms import adapters（之後用 adapters.modbus.read_register 呼叫），檢查器還抓得到 domain 的違規嗎？",
    "a": "<p>抓不到。實際執行後只剩 bms/services/report.py:2 一筆。這個 ImportFrom 的 module 是 'bms'，只有一段，layer_of() 回傳 None，被當成專案外的模組略過；直接寫 import bms 也一樣。依賴其實還在，只是換了寫法就繞過檢查。修正方式：ImportFrom 時把 module 與每個 alias.name 組成完整名稱（bms.adapters）再判斷；或把「以 bms 開頭卻判斷不出層」的名稱另外列為需要人工確認。這類邊角也是大型專案改用 import-linter 的原因。</p>"
+  },
+  {
+   "q": "回到本頁的範例專案（範例程式碼/architecture_governance）。舊版 _validate_deprecations() 只檢查 replacement 與 sunset_date 有沒有填。若 deprecations.json 的 sunset_date 仍是 2026-08-31，在 2026-11-30 執行閘道，舊版與修正後各得到什麼結果？",
+   "a": "實際執行：舊版回傳 governance_passed 為 True，報告照常寫出，看不出舊介面已過期三個月。修正後拋出 GovernanceError：Deprecation legacy_gateway.run is past sunset_date 2026-08-31 by 91 days and legacy_gateway is still present；smoke 腳本結束碼為 1，也不會覆寫既有報告。只有日期欄位、沒有拿檢查當天去比對，deprecation 等於沒有期限。修正方式有兩種：把 legacy_gateway 從模組圖移除（完成淘汰），或像範例的 ADR-003 寫下延期理由與新日期。測試要固定 as_of，結果才不會隨日曆改變。"
   }
  ],
  "diagrams": [

@@ -53,6 +53,10 @@
   {
    "q": "若把 safe_path() 的 is_relative_to 換成 str(p).startswith(str(BASE))，輸入 ../reports-old/2026-11.csv 與 sub/../../reports/2026-09.csv 各會怎樣？",
    "a": "<p>第一個解析成 /srv/bms/reports-old/2026-11.csv。字串前綴比對會誤放行，因為 \"/srv/bms/reports-old\" 確實以 \"/srv/bms/reports\" 開頭；is_relative_to 逐段比較，reports-old 不等於 reports，所以拒絕。</p><p>第二個解析成 /srv/bms/reports/2026-09.csv，兩種寫法都允許，而且這是正確結果：路徑繞出去又繞回報表目錄，最終位置仍在允許範圍內。這也說明為什麼要檢查 resolve() 之後的最終路徑，而不是檢查輸入字串裡有沒有「..」。兩個輸入都已實際執行驗證。</p>"
+  },
+  {
+   "q": "回到本頁的範例專案（範例程式碼/security_engineering）。舊版 AuditLog 只遮罩鍵名完全等於 password、token、secret、authorization 的欄位，manifest 閘道只檢查 hash 是否以 sha256: 開頭。執行 audit.record('api.call', 'svc', 'trace-9', access_token='eyJ-demo', headers={'Authorization': 'Bearer demo'}) 與 validate_manifest([DependencyRecord('fastapi', '0.120.0', 'sha256:abc123')])，舊版與修正後各輸出什麼？",
+   "a": "實際執行：舊版 audit 事件原樣保留 'access_token': 'eyJ-demo' 與 'headers': {'Authorization': 'Bearer demo'}，manifest 回傳 passed 為 True。修正後兩個值都變成 '***'，manifest 回傳 passed 為 False、missing_or_invalid 為 ['fastapi']。鍵名完全比對漏掉了變體與巢狀欄位，而 sha256:abc123 不是 64 個十六進位字元，根本不是有效的雜湊。修正方式：鍵名正規化後用子字串比對並遞迴處理 dict 與 list；hash 用 sha256:[0-9a-f]{64} 完整比對，版本必須是確切版本。遮罩寧可誤遮（例如 token_count），也不要漏遮。"
   }
  ],
  "diagrams": [
