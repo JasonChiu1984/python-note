@@ -387,7 +387,123 @@ if __name__ == "__main__":
         <a class="button light" href="index.html">回入口</a>
         <a class="button primary" href="#top">回到最上層</a>
       </nav>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明版本升級治理。本節提供一個升級前的自動檢查：用 ast 掃描程式碼中已被移除的標準函式庫模組與已棄用的呼叫，在換版本之前就找出會壞的地方。</p><h3>可實跑範例：用 ast 掃描已移除模組與棄用 API</h3><p>ast 只剖析不執行程式碼，所以即使程式匯入了目前環境不存在的模組也能掃描。範例的規則表只列幾個常見項目，完整清單請依各版本 What's New 的 Removed 與 Deprecated 章節補充。</p><p><a class="button" download href="extensions/python_modernization_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 ast 掃描程式碼中已移除或已棄用的標準函式庫用法，作為升級 Python 版本前的檢查（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明版本升級治理。本節提供一個升級前的自動檢查：用 ast 掃描程式碼中已被移除的標準函式庫模組與已棄用的呼叫，在換版本之前就找出會壞的地方。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-mzf-title dg-mzf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-mzf-title">scan() 對每個語法節點做的兩項檢查</title>
+  <desc id="dg-mzf-desc">scan() 用 ast.parse 剖析原始碼，不執行程式，再用 ast.walk 走訪每個節點，每個節點都做兩項獨立檢查。左側是匯入檢查：節點是 Import，或 module 不是 None 的 ImportFrom 時，取模組名稱的第一段，例如 distutils.version 取 distutils；名稱在 REMOVED 表中就 yield 行號與「已於 Python 某版移除，改用某替代方案」。右側是呼叫檢查：節點是 Call 且被呼叫的是屬性時，看屬性的基底是不是一個名稱；是的話 key 為（名稱, 屬性），例如 datetime.utcnow() 為（datetime, utcnow），在 DEPRECATED_CALLS 中就 yield 棄用訊息。基底不是名稱時 key 的第一項是 None，永遠比對不到，因此 datetime.datetime.utcnow() 會漏抓。最後依行號排序，範例輸出第 2、3、7 行三筆。</desc>
+  <defs>
+    <marker id="dg-mzf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="250" y="16" width="400" height="52" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="220,110 370,150 220,190 70,150" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="222" width="300" height="52" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="220,302 340,336 220,370 100,336" stroke="#3b82f6"/>
+    <rect class="dg-red" x="40" y="404" width="360" height="56" rx="6" stroke="#d64545"/>
+    <polygon class="dg-blue" points="680,110 830,150 680,190 530,150" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="680,222 800,256 680,290 560,256" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="680,304 830,340 680,376 530,340" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="500" y="404" width="360" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="200" y="520" width="500" height="64" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-mzf-arrow)">
+    <polyline points="380,68 380,88 220,88 220,108"/>
+    <polyline points="520,68 520,88 680,88 680,108"/>
+    <line x1="220" y1="190" x2="220" y2="220"/>
+    <line x1="220" y1="274" x2="220" y2="300"/>
+    <line x1="220" y1="370" x2="220" y2="402"/>
+    <line x1="680" y1="190" x2="680" y2="220"/>
+    <line x1="680" y1="290" x2="680" y2="302"/>
+    <line x1="680" y1="376" x2="680" y2="402"/>
+    <polyline points="220,460 220,492 400,492 400,518"/>
+    <polyline points="680,460 680,492 500,492 500,518"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="38" font-weight="700">ast.walk(ast.parse(src))</text>
+    <text x="450" y="57" font-size="12">只剖析不執行；每個節點都做左右兩項檢查</text>
+    <text x="220" y="146" font-weight="700">Import，或 module</text>
+    <text x="220" y="163" font-weight="700">不是 None 的 ImportFrom？</text>
+    <text x="220" y="244" font-weight="700">取模組名稱第一段 m</text>
+    <text x="220" y="263" font-size="12">distutils.version → distutils</text>
+    <text x="220" y="341" font-weight="700">m 在 REMOVED？</text>
+    <text x="220" y="427" font-weight="700" fill="#d64545">yield：m 已於 Python 某版移除</text>
+    <text x="220" y="447" font-size="12">第 2 行 telnetlib（3.13）、第 3 行 distutils（3.12）</text>
+    <text x="680" y="146" font-weight="700">Call，且呼叫的是</text>
+    <text x="680" y="163" font-weight="700">屬性（x.attr(...)）？</text>
+    <text x="680" y="252" font-weight="700">基底 x 是</text>
+    <text x="680" y="269" font-weight="700">一個名稱？</text>
+    <text x="680" y="336" font-weight="700">（名稱, attr）在</text>
+    <text x="680" y="353" font-weight="700">DEPRECATED_CALLS？</text>
+    <text x="680" y="427" font-weight="700" fill="#e07b1f">yield：datetime.utcnow() 已棄用</text>
+    <text x="680" y="447" font-size="12">第 7 行 → datetime.now(timezone.utc)</text>
+    <text x="450" y="545" font-weight="700">sorted() 依行號輸出</text>
+    <text x="450" y="566" font-size="12">legacy_gateway.py:行號: 訊息（範例共 3 筆）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="230" y="208">是</text>
+    <text x="230" y="390">是</text>
+    <text x="690" y="208">是</text>
+    <text x="690" y="300">是</text>
+    <text x="690" y="394">是</text>
+    <text x="552" y="250" text-anchor="end" fill="#d64545">否：key 為</text>
+    <text x="552" y="266" text-anchor="end" fill="#d64545">(None, attr)</text>
+    <text x="552" y="282" text-anchor="end" fill="#d64545">永遠比對不到</text>
+    <text x="348" y="328" text-anchor="start">否 → 下一個</text>
+    <text x="378" y="142" text-anchor="start">否</text>
+    <text x="838" y="142" text-anchor="start">否</text>
+    <text x="838" y="332" text-anchor="start">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜scan() 對每個語法節點做的兩項檢查</strong>：左右兩條路徑對應 scan() 迴圈中兩個獨立的 if：匯入檢查取模組名稱第一段比對 REMOVED，呼叫檢查以（名稱, 屬性）比對 DEPRECATED_CALLS。紅字是屬性基底不是名稱時的結果，datetime.datetime.utcnow() 因此漏抓（練習 2、5）。底部是範例實際輸出的三筆。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-labelledby="dg-mza-title dg-mza-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-mza-title">升級前的三種檢查如何匯成修正清單與 CI 矩陣</title>
+  <desc id="dg-mza-desc">左側是仍跑 Python 3.10 的程式庫。中間三種檢查各抓不同的問題：scan() 用 ast 靜態掃描，不執行程式，規則表依各版 What's New 的 Removed 與 Deprecated 章節補充；完整測試加上 -W error::DeprecationWarning，抓執行期才出現的棄用；相依套件逐一確認支援目標版本。前兩者的結果匯成修正清單，含檔名、行號與替代方案，作為估工依據，例如 telnetlib、distutils 與 datetime.utcnow()。修正清單與相依套件確認的結果再進入 CI 版本矩陣：目前版本與目標版本並列，目標版本先允許失敗，修完後改為必過。</desc>
+  <defs>
+    <marker id="dg-mza-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="100" width="200" height="260" rx="6" stroke="currentColor"/>
+    <rect class="dg-blue" x="280" y="16" width="290" height="50" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="100" width="290" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="280" y="200" width="290" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="280" y="300" width="290" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="640" y="100" width="240" height="160" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="640" y="300" width="240" height="100" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-mza-arrow)">
+    <line x1="425" y1="66" x2="425" y2="98"/>
+    <line x1="220" y1="130" x2="278" y2="130"/>
+    <line x1="220" y1="230" x2="278" y2="230"/>
+    <line x1="220" y1="330" x2="278" y2="330"/>
+    <line x1="570" y1="130" x2="638" y2="130"/>
+    <line x1="570" y1="230" x2="638" y2="230"/>
+    <line x1="570" y1="330" x2="638" y2="330"/>
+    <line x1="760" y1="260" x2="760" y2="298"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="120" y="200" font-weight="700">程式庫</text>
+    <text x="120" y="222" font-size="12">目前跑 Python 3.10</text>
+    <text x="120" y="242" font-size="12">（2026 年 10 月結束支援）</text>
+    <text x="120" y="262" font-size="12">原始碼＋相依套件清單</text>
+    <text x="425" y="37" font-weight="700">REMOVED／DEPRECATED_CALLS</text>
+    <text x="425" y="56" font-size="12">依各版 What's New 的 Removed、Deprecated 補充</text>
+    <text x="425" y="124" font-weight="700">scan()：ast 靜態掃描</text>
+    <text x="425" y="145" font-size="12">不執行；缺模組的舊程式也能掃</text>
+    <text x="425" y="224" font-weight="700">完整測試加 -W error</text>
+    <text x="425" y="245" font-size="12">DeprecationWarning 變成錯誤，抓執行期問題</text>
+    <text x="425" y="324" font-weight="700">相依套件逐一確認</text>
+    <text x="425" y="345" font-size="12">支援目標版本，必要時先升級套件</text>
+    <text x="760" y="140" font-weight="700" fill="#e07b1f">修正清單＝估工依據</text>
+    <text x="760" y="164" font-size="12">檔名、行號、替代方案</text>
+    <text x="760" y="190" font-size="12">telnetlib → 第三方套件</text>
+    <text x="760" y="210" font-size="12">distutils → packaging</text>
+    <text x="760" y="230" font-size="12">utcnow() → now(timezone.utc)</text>
+    <text x="760" y="328" font-weight="700" fill="#2f9e5b">CI 版本矩陣</text>
+    <text x="760" y="350" font-size="12">目前版本＋目標版本並列</text>
+    <text x="760" y="372" font-size="12">先允許失敗 → 修完改為必過</text>
+  </g>
+</svg><figcaption><strong>架構圖｜升級前的三種檢查如何匯成修正清單與 CI 矩陣</strong>：對應案例的四個步驟：靜態掃描找已移除的模組與已知棄用呼叫，-W error::DeprecationWarning 的完整測試補抓執行期才出現的棄用，相依套件另外確認。前兩者匯成可估工的修正清單，最後以 CI 版本矩陣把目標版本從允許失敗改為必過。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：用 ast 掃描已移除模組與棄用 API</h3><p>ast 只剖析不執行程式碼，所以即使程式匯入了目前環境不存在的模組也能掃描。範例的規則表只列幾個常見項目，完整清單請依各版本 What's New 的 Removed 與 Deprecated 章節補充。</p><p><a class="button" download href="extensions/python_modernization_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 ast 掃描程式碼中已移除或已棄用的標準函式庫用法，作為升級 Python 版本前的檢查（標準函式庫）。&quot;&quot;&quot;
 import ast
 
 REMOVED = {           # 模組: (移除版本, 替代方案)
@@ -442,7 +558,7 @@ if __name__ == &quot;__main__&quot;:
         print(f&quot;legacy_gateway.py:{line}: {msg}&quot;)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>legacy_gateway.py:2: telnetlib 已於 Python 3.13 移除 → 第三方套件（如 telnetlib3）
 legacy_gateway.py:3: distutils 已於 Python 3.12 移除 → setuptools 或 packaging
-legacy_gateway.py:7: datetime.utcnow() 3.12 起棄用 → datetime.now(timezone.utc)</code></pre><h3>工程現場案例：能源報表伺服器卡在 Python 3.10，因為怕升級</h3><p>某能源報表伺服器仍跑 Python 3.10，而 3.10 已在 2026 年 10 月結束支援。團隊遲遲不升級，因為不知道哪些舊程式會壞。用範例的掃描器跑過全部程式碼後，發現問題集中在 3 個檔案：一個用 telnetlib 讀舊電表、一個用 distutils 比較版本、多處使用 datetime.utcnow()。</p><p>有了清單就能估工：telnetlib 改用第三方套件、版本比較改用 packaging.version、utcnow() 改成帶時區的 datetime.now(timezone.utc)。修完後在 CI 加上新版本的測試矩陣，升級變成一個可規劃的工作。</p><ol><li>對整個程式庫執行掃描器，輸出檔名、行號與替代方案。</li><li>以 python -W error::DeprecationWarning 跑完整測試，抓出執行期才出現的棄用警告。</li><li>在 CI 加入目標版本的測試矩陣，先允許失敗，修完後改為必過。</li><li>相依套件逐一確認支援目標版本，必要時先升級套件。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>PEP 594 規劃的「dead batteries」模組（cgi、telnetlib、pipes 等）已於 Python 3.13 全部移除；distutils、imp、asyncore、asynchat 已於 3.12 移除。datetime.utcnow() 與 utcfromtimestamp() 自 3.12 起發出 DeprecationWarning。 <a href="https://peps.python.org/pep-0594/">來源：PEP 594</a> <a href="https://docs.python.org/3/whatsnew/3.12.html">來源：What's new in Python 3.12：Removed</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼用 ast 掃描，而不是直接在新版本上 import 每個模組？</p><details><summary>看解答</summary><p>import 會執行模組頂層程式碼，可能連線設備或寫檔；而且遇到第一個 ImportError 就停止。ast 只剖析語法，安全且能一次列出全部問題。</p></details></li><li><p>程式碼寫成 import datetime as dt; dt.datetime.utcnow()，範例掃得到嗎？</p><details><summary>看解答</summary><p>掃不到。範例只比對 datetime.utcnow() 這種形式（屬性的基底是名為 datetime 的變數）。要涵蓋別名，需要追蹤 import 的對應關係，或改用 ruff 的 DTZ 規則等現成工具。</p></details></li><li><p>datetime.utcnow() 有什麼問題，為什麼被棄用？</p><details><summary>看解答</summary><p>它回傳不帶時區資訊的 naive datetime，看起來像本地時間，與其他時間比較或轉換時容易出錯。datetime.now(timezone.utc) 回傳帶 UTC 時區的 aware datetime，語意明確。</p></details></li><li><p>若要把掃描器加進 CI，失敗條件應該怎麼設？</p><details><summary>看解答</summary><p>對「已在目標版本移除」的項目直接失敗；「已棄用但仍可用」的項目先列為警告並設定修正期限。也可以維護一份允許清單，記錄暫時無法修正的位置與原因。</p></details></li></ol></section><!-- extension:end -->
+legacy_gateway.py:7: datetime.utcnow() 3.12 起棄用 → datetime.now(timezone.utc)</code></pre><h3>工程現場案例：能源報表伺服器卡在 Python 3.10，因為怕升級</h3><p>某能源報表伺服器仍跑 Python 3.10，而 3.10 已在 2026 年 10 月結束支援。團隊遲遲不升級，因為不知道哪些舊程式會壞。用範例的掃描器跑過全部程式碼後，發現問題集中在 3 個檔案：一個用 telnetlib 讀舊電表、一個用 distutils 比較版本、多處使用 datetime.utcnow()。</p><p>有了清單就能估工：telnetlib 改用第三方套件、版本比較改用 packaging.version、utcnow() 改成帶時區的 datetime.now(timezone.utc)。修完後在 CI 加上新版本的測試矩陣，升級變成一個可規劃的工作。</p><ol><li>對整個程式庫執行掃描器，輸出檔名、行號與替代方案。</li><li>以 python -W error::DeprecationWarning 跑完整測試，抓出執行期才出現的棄用警告。</li><li>在 CI 加入目標版本的測試矩陣，先允許失敗，修完後改為必過。</li><li>相依套件逐一確認支援目標版本，必要時先升級套件。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 594 規劃的「dead batteries」模組（cgi、telnetlib、pipes 等）已於 Python 3.13 全部移除；distutils、imp、asyncore、asynchat 已於 3.12 移除。datetime.utcnow() 與 utcfromtimestamp() 自 3.12 起發出 DeprecationWarning。 <a href="https://peps.python.org/pep-0594/">來源：PEP 594</a> <a href="https://docs.python.org/3/whatsnew/3.12.html">來源：What's new in Python 3.12：Removed</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼用 ast 掃描，而不是直接在新版本上 import 每個模組？</p><details><summary>看解答</summary><p>import 會執行模組頂層程式碼，可能連線設備或寫檔；而且遇到第一個 ImportError 就停止。ast 只剖析語法，安全且能一次列出全部問題。</p></details></li><li><p>程式碼寫成 import datetime as dt; dt.datetime.utcnow()，範例掃得到嗎？</p><details><summary>看解答</summary><p>掃不到。範例只比對 datetime.utcnow() 這種形式（屬性的基底是名為 datetime 的變數）。要涵蓋別名，需要追蹤 import 的對應關係，或改用 ruff 的 DTZ 規則等現成工具。</p></details></li><li><p>datetime.utcnow() 有什麼問題，為什麼被棄用？</p><details><summary>看解答</summary><p>它回傳不帶時區資訊的 naive datetime，看起來像本地時間，與其他時間比較或轉換時容易出錯。datetime.now(timezone.utc) 回傳帶 UTC 時區的 aware datetime，語意明確。</p></details></li><li><p>若要把掃描器加進 CI，失敗條件應該怎麼設？</p><details><summary>看解答</summary><p>對「已在目標版本移除」的項目直接失敗；「已棄用但仍可用」的項目先列為警告並設定修正期限。也可以維護一份允許清單，記錄暫時無法修正的位置與原因。</p></details></li><li><p>程式用 try: import telnetlib / except ImportError: telnetlib = None 做相容處理，另一處 import datetime 後呼叫 datetime.datetime.utcnow()。scan() 的結果是什麼？</p><details><summary>看解答</summary><p>實際只得到一筆：第 2 行的「telnetlib 已於 Python 3.13 移除」。這一筆其實是誤報，程式已經處理模組不存在的情況，但 ast 只看到 import 節點，不知道它被 try／except ImportError 保護。真正會發出 DeprecationWarning 的 datetime.datetime.utcnow() 反而漏報：基底 datetime.datetime 是屬性不是名稱，key 成為 (None, 'utcnow')。改法：import 位在捕捉 ImportError 或 ModuleNotFoundError 的 ast.Try 裡時降為提示；呼叫改比對完整的屬性鏈，或使用 ruff 的 DTZ 規則。案例步驟中的 -W error::DeprecationWarning 測試也能補抓後者。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <button class="back-to-top" type="button" aria-label="回到最上層">↑</button>

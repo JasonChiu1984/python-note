@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明版本升級治理。本節提供一個升級前的自動檢查：用 ast 掃描程式碼中已被移除的標準函式庫模組與已棄用的呼叫，在換版本之前就找出會壞的地方。",
  "example_title": "用 ast 掃描已移除模組與棄用 API",
  "example_desc": "ast 只剖析不執行程式碼，所以即使程式匯入了目前環境不存在的模組也能掃描。範例的規則表只列幾個常見項目，完整清單請依各版本 What's New 的 Removed 與 Deprecated 章節補充。",
@@ -49,6 +49,24 @@
   {
    "q": "若要把掃描器加進 CI，失敗條件應該怎麼設？",
    "a": "<p>對「已在目標版本移除」的項目直接失敗；「已棄用但仍可用」的項目先列為警告並設定修正期限。也可以維護一份允許清單，記錄暫時無法修正的位置與原因。</p>"
+  },
+  {
+   "q": "程式用 try: import telnetlib / except ImportError: telnetlib = None 做相容處理，另一處 import datetime 後呼叫 datetime.datetime.utcnow()。scan() 的結果是什麼？",
+   "a": "<p>實際只得到一筆：第 2 行的「telnetlib 已於 Python 3.13 移除」。這一筆其實是誤報，程式已經處理模組不存在的情況，但 ast 只看到 import 節點，不知道它被 try／except ImportError 保護。真正會發出 DeprecationWarning 的 datetime.datetime.utcnow() 反而漏報：基底 datetime.datetime 是屬性不是名稱，key 成為 (None, 'utcnow')。改法：import 位在捕捉 ImportError 或 ModuleNotFoundError 的 ast.Try 裡時降為提示；呼叫改比對完整的屬性鏈，或使用 ruff 的 DTZ 規則。案例步驟中的 -W error::DeprecationWarning 測試也能補抓後者。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "scan() 對每個語法節點做的兩項檢查",
+   "file": "diagram-scan-flow.svg",
+   "caption": "左右兩條路徑對應 scan() 迴圈中兩個獨立的 if：匯入檢查取模組名稱第一段比對 REMOVED，呼叫檢查以（名稱, 屬性）比對 DEPRECATED_CALLS。紅字是屬性基底不是名稱時的結果，datetime.datetime.utcnow() 因此漏抓（練習 2、5）。底部是範例實際輸出的三筆。"
+  },
+  {
+   "kind": "architecture",
+   "title": "升級前的三種檢查如何匯成修正清單與 CI 矩陣",
+   "file": "diagram-upgrade-arch.svg",
+   "caption": "對應案例的四個步驟：靜態掃描找已移除的模組與已知棄用呼叫，-W error::DeprecationWarning 的完整測試補抓執行期才出現的棄用，相依套件另外確認。前兩者匯成可估工的修正清單，最後以 CI 版本矩陣把目標版本從允許失敗改為必過。"
   }
  ]
 }
