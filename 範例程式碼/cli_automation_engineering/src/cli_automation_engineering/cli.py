@@ -9,6 +9,7 @@ from .engine import (
     EXIT_PARTIAL,
     EXIT_SUCCESS,
     EXIT_VALIDATION,
+    REPORT_FIELDS,
     apply_manifest,
     build_summary_line,
     load_manifest,
@@ -39,27 +40,40 @@ def build_parser() -> argparse.ArgumentParser:
 def run(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Input stage: unreadable or malformed input -> 3, nothing is written.
     try:
         if args.command == "report":
             payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("report must be a JSON object")
+            missing = [field for field in REPORT_FIELDS if field not in payload]
+            if missing:
+                raise ValueError(f"report missing fields: {', '.join(missing)}")
             print(
                 "mode={mode} dry_run={dry_run} validated={validated} blocked={blocked} executed={executed} status={status}".format(
-                    **payload
+                    **dict(payload, dry_run=str(payload["dry_run"]).lower())
                 )
             )
             return EXIT_SUCCESS
 
         items = load_manifest(Path(args.manifest))
-        if args.command == "plan":
-            report = plan_manifest(items)
-        else:
-            report = apply_manifest(items, dry_run=bool(getattr(args, "dry_run", False)))
-        write_report(report, Path(args.output))
-        print(build_summary_line(report))
-        return EXIT_SUCCESS if report.status == "success" else EXIT_PARTIAL
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"validation_error: {exc}")
         return EXIT_VALIDATION
+
+    if args.command == "plan":
+        report = plan_manifest(items)
+    else:
+        report = apply_manifest(items, dry_run=bool(getattr(args, "dry_run", False)))
+
+    # Output stage: the report could not be written -> 2 (run not completed).
+    try:
+        write_report(report, Path(args.output))
+    except OSError as exc:
+        print(f"io_error: {exc}")
+        return EXIT_PARTIAL
+    print(build_summary_line(report))
+    return EXIT_SUCCESS if report.status == "success" else EXIT_PARTIAL
 
 
 if __name__ == "__main__":

@@ -151,7 +151,7 @@
       <section class="section-block" id="architecture" data-group="architecture"><div class="section-head"><div><span class="eyebrow">Architecture</span><h2>plan、apply、report 要明確分層</h2><p>預檢、實作與證據輸出分離，才不會把風險與結果混在一起。</p></div></div><article class="surface cli-article"><h3>架構圖：入口、規則、操作與證據分層</h3>
 <ol class="cli-architecture" aria-label="由命令入口至證據層的四層架構"><li><strong>01　命令入口</strong><span>argparse 解析命令和選項，將結果交給命令處理器。</span></li><li><strong>02　驗證與規則</strong><span>檢查清單欄位、內容長度和預期輸出，不寫入檔案。</span></li><li><strong>03　執行介面</strong><span>只有明確要求時才建立結果；以獨占方式拒絕覆蓋。</span></li><li><strong>04　證據介面</strong><span>透過 JSON 與退出碼交接，獨立比對現有結果。</span></li></ol><p>依賴方向：操作者／CI → 命令入口 → 應用規則 → 檔案介面。stdout 只輸出機器可讀 JSON；執行環境之外的告警與通知由呼叫端決定。</p></article><div class="cards"></div></section>
       <section class="section-block" id="setup" data-group="setup"><div class="section-head"><div><span class="eyebrow">Setup</span><h2>標準庫也能做出可交付 CLI</h2><p>先用 <code>argparse</code>、<code>json</code>、<code>pathlib</code> 跑通最小閉環，再視需求升級框架。</p></div></div><div class="cards"></div></section>
-      <section class="section-block" id="configuration" data-group="configuration"><div class="section-head"><div><span class="eyebrow">Configuration</span><h2>dry-run、輸出路徑與 exit code 都要有政策</h2><p>CLI 一旦進 CI 或交給值班同仁使用，就不能依賴口頭約定。</p></div></div><div class="cards"></div></section>
+      <section class="section-block" id="configuration" data-group="configuration"><div class="section-head"><div><span class="eyebrow">Configuration</span><h2>dry-run、輸出路徑與 exit code 都要有政策</h2><p>CLI 一旦進 CI 或交給值班同仁使用，就不能依賴口頭約定。</p></div></div><article class="surface cli-article"><h3>本頁四個範例的退出碼並不相同</h3><p>退出碼沒有跨工具的統一標準，只有 0 代表成功是共識；argparse 參數錯誤固定以 2 結束。本頁四個範例各自定義其餘數字，閱讀時以該段程式的常數為準，不要混用：</p><ul><li><strong>cli_internal.py（可直接執行段落）</strong>：0 成功；2 寫入失敗、結果不符或參數錯誤；3 清單讀不到或驗證失敗。</li><li><strong>範例專案 cli_automation_engineering</strong>：0 成功；2 有項目被擋下（partial）、報告寫不出或參數錯誤；3 清單／報告讀不到或驗證失敗，此時不寫報告。</li><li><strong>CLI 交付研究（python_roadmap_core_lab.py）</strong>：0 預覽或套用成功；1 I/O 失敗；2 參數錯誤。</li><li><strong>Internal Design（python_cli_engineering_deep_dive_lab.py）</strong>：0 成功；2 語法或資料輸入錯誤；3 作業系統 I/O 錯誤。</li></ul><p>自己的工具選定一套後，寫進 <code>--help</code> 的 epilog 與 README，並用測試鎖住；呼叫端（排程、CI）只依數字分流，不比對錯誤文字。</p></article><div class="cards"></div></section>
       <section class="section-block" id="example" data-group="example"><div class="section-head"><div><span class="eyebrow">Example</span><h2>從 plan 到 apply 再到 report 一次走完</h2><p>範例專案用變更集 manifest 模擬真實自動化工作，展示預檢、安全執行與證據輸出。 <a href="範例程式碼/cli_automation_engineering/README.md">範例原始碼與執行說明</a>。</p></div></div><article class="surface cli-article cli-example"><h3>可直接執行：預設不寫檔，只用 Python 標準函式庫</h3><p>使用全新的練習資料夾。依序建立清單、檢查語法、執行計畫與預演，再寫出結果並驗證；不需要安裝第三方套件。</p><pre><code>mkdir cli-lab
 cd cli-lab
 # 將下方 Python 程式另存為 cli_internal.py
@@ -294,6 +294,7 @@ from .engine import (
     EXIT_PARTIAL,
     EXIT_SUCCESS,
     EXIT_VALIDATION,
+    REPORT_FIELDS,
     apply_manifest,
     build_summary_line,
     load_manifest,
@@ -324,27 +325,40 @@ def build_parser() -&gt; argparse.ArgumentParser:
 def run(argv: Sequence[str] | None = None) -&gt; int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Input stage: unreadable or malformed input -&gt; 3, nothing is written.
     try:
         if args.command == "report":
             payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("report must be a JSON object")
+            missing = [field for field in REPORT_FIELDS if field not in payload]
+            if missing:
+                raise ValueError(f"report missing fields: {', '.join(missing)}")
             print(
                 "mode={mode} dry_run={dry_run} validated={validated} blocked={blocked} executed={executed} status={status}".format(
-                    **payload
+                    **dict(payload, dry_run=str(payload["dry_run"]).lower())
                 )
             )
             return EXIT_SUCCESS
 
         items = load_manifest(Path(args.manifest))
-        if args.command == "plan":
-            report = plan_manifest(items)
-        else:
-            report = apply_manifest(items, dry_run=bool(getattr(args, "dry_run", False)))
-        write_report(report, Path(args.output))
-        print(build_summary_line(report))
-        return EXIT_SUCCESS if report.status == "success" else EXIT_PARTIAL
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"validation_error: {exc}")
         return EXIT_VALIDATION
+
+    if args.command == "plan":
+        report = plan_manifest(items)
+    else:
+        report = apply_manifest(items, dry_run=bool(getattr(args, "dry_run", False)))
+
+    # Output stage: the report could not be written -&gt; 2 (run not completed).
+    try:
+        write_report(report, Path(args.output))
+    except OSError as exc:
+        print(f"io_error: {exc}")
+        return EXIT_PARTIAL
+    print(build_summary_line(report))
+    return EXIT_SUCCESS if report.status == "success" else EXIT_PARTIAL
 
 
 if __name__ == "__main__":
@@ -362,6 +376,7 @@ from pathlib import Path
 EXIT_SUCCESS = 0
 EXIT_PARTIAL = 2
 EXIT_VALIDATION = 3
+REPORT_FIELDS = ("mode", "dry_run", "validated", "blocked", "executed", "status")
 REQUIRED_FIELDS = ("id", "action", "target", "owner")
 
 
@@ -387,23 +402,34 @@ class ExecutionReport:
 
 def load_manifest(path: Path) -&gt; list[ManifestItem]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("manifest must be a JSON object")
     items = payload.get("items")
     if not isinstance(items, list):
         raise ValueError("manifest items must be a list")
     manifest: list[ManifestItem] = []
+    seen: set[str] = set()
     for raw in items:
         if not isinstance(raw, dict):
             raise ValueError("manifest item must be an object")
         missing = [field for field in REQUIRED_FIELDS if not raw.get(field)]
         if missing:
             raise ValueError(f"manifest item missing fields: {', '.join(missing)}")
+        enabled = raw.get("enabled", True)
+        # bool("false") is True; only accept real JSON booleans.
+        if not isinstance(enabled, bool):
+            raise ValueError(f"manifest item {raw['id']}: enabled must be true or false")
+        item_id = str(raw["id"])
+        if item_id in seen:
+            raise ValueError(f"duplicate manifest item id: {item_id}")
+        seen.add(item_id)
         manifest.append(
             ManifestItem(
-                id=str(raw["id"]),
+                id=item_id,
                 action=str(raw["action"]),
                 target=str(raw["target"]),
                 owner=str(raw["owner"]),
-                enabled=bool(raw.get("enabled", True)),
+                enabled=enabled,
             )
         )
     return manifest
@@ -558,6 +584,39 @@ class CliAutomationEngineeringTest(unittest.TestCase):
         code = run(["report", "--input", str(self.report)])
         self.assertEqual(code, EXIT_SUCCESS)
 
+
+    def test_string_false_is_rejected_not_executed(self) -&gt; None:
+        # bool("false") is True, so a quoted "false" must not mean enabled.
+        self.write_manifest(
+            [{"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops", "enabled": "false"}]
+        )
+        code = run(["apply", "--manifest", str(self.manifest), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_duplicate_item_id_returns_validation_exit_code(self) -&gt; None:
+        item = {"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops"}
+        self.write_manifest([item, dict(item, target="gateway-b")])
+        code = run(["plan", "--manifest", str(self.manifest), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_missing_manifest_file_returns_validation_exit_code(self) -&gt; None:
+        code = run(["plan", "--manifest", str(self.root / "absent.json"), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_report_with_missing_fields_returns_validation_exit_code(self) -&gt; None:
+        self.report.write_text(json.dumps({"mode": "apply"}), encoding="utf-8")
+        code = run(["report", "--input", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+
+    def test_unwritable_output_returns_partial_exit_code(self) -&gt; None:
+        self.write_manifest([{"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops"}])
+        blocker = self.root / "not-a-directory"
+        blocker.write_text("", encoding="utf-8")
+        code = run(["plan", "--manifest", str(self.manifest), "--output", str(blocker / "report.json")])
+        self.assertEqual(code, EXIT_PARTIAL)
 
 if __name__ == "__main__":
     unittest.main()
@@ -830,7 +889,7 @@ $ bmsctl set CH-01 --value 20
 usage: bmsctl set [-h] --value VALUE [--apply] [--json] devices [devices ...]
 bmsctl set: error: the following arguments are required: --value
 $ bmsctl set CH-01
-  結束碼 2；</code></pre><h3>工程現場案例：排程腳本誤把部分失敗當成成功</h3><p>某夜間排程呼叫批次工具調整三台冰機設定點。工具只要沒有丟出例外就回傳 0，即使其中一台離線、寫入失敗，排程系統仍顯示成功。早上值班人員才發現冰機設定不一致。</p><p>範例把「部分成功」定義成獨立的結束碼 1，排程可以據此重試失敗的設備或發出告警；--json 摘要列出成功與失敗的設備清單，供下一步自動處理。預設 dry-run 則讓新手先看到會做什麼，再加 --apply 實際執行。</p><ol><li>寫入類工具預設為模擬，必須明確加上 --apply 才寫入。</li><li>定義並記錄結束碼語意，至少區分成功、部分成功、用法錯誤與失敗。</li><li>提供 --json 輸出供程式讀取，人看的訊息寫到 stderr 或一般輸出。</li><li>參數驗證放在執行任何動作之前，錯誤時不做任何寫入。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>argparse 在 Python 3.14 起支援彩色說明輸出（可用 color 參數或 NO_COLOR 環境變數關閉）。需要更完整 CLI 功能時常用 Typer 或 Click。 <a href="https://docs.python.org/3/library/argparse.html">來源：Python 文件：argparse</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>第二個指令有 --json，但輸出和第一個沒有差別。在真實工具中 --json 應該改變什麼？</p><details><summary>看解答</summary><p>範例為了比較，所有情況都印出摘要。真實工具中，沒有 --json 時應印出給人看的表格或訊息；有 --json 時只輸出一個 JSON 物件到 stdout，其他訊息寫到 stderr，方便管線處理。</p></details></li><li><p>為什麼值超出範圍的檢查要在處理任何設備之前？</p><details><summary>看解答</summary><p>若邊處理邊檢查，可能已經寫入部分設備才發現參數錯誤，造成不一致。先完整驗證，再執行，是批次工具的基本原則。</p></details></li><li><p>argparse 遇到錯誤時會呼叫 sys.exit(2)。範例為什麼要攔截 SystemExit？</p><details><summary>看解答</summary><p>為了在同一支程式中連續示範多個指令。真實的 CLI 不需要攔截，讓 argparse 直接以 2 結束即可；在測試中攔截 SystemExit 則是驗證用法錯誤的常見方式。</p></details></li><li><p>若排程系統只認得 0 與非 0，結束碼 1 與 3 的區分還有意義嗎？</p><details><summary>看解答</summary><p>有。即使排程只判斷成敗，包裝腳本或告警規則可以依結束碼決定動作：1 重試失敗的設備，3 可能代表網路整體中斷要通知人員。</p></details></li><li><p>有人把範圍檢查改寫成 <code>if args.value &lt; 5.0 or args.value &gt; 15.0: return EXIT_USAGE, …</code>，看起來和範例等價。執行 <code>bmsctl set CH-01 --value nan</code> 時兩種寫法各得到什麼？</p><details><summary>看解答</summary><p>argparse 的 <code>type=float</code> 會把字串 <code>nan</code>、<code>inf</code> 轉成浮點數，不會報用法錯誤。範例的 <code>not 5.0 &lt;= value &lt;= 15.0</code> 對 NaN 為 True，回傳結束碼 2 與 <code>{"error": "value nan 超出 5–15"}</code>（已實際執行驗證，inf 也一樣被擋下）。改寫後的 <code>nan &lt; 5.0 or nan &gt; 15.0</code> 兩個比較都是 False，NaN 會通過檢查，被當成設定點寫進冰機。</p><p>範圍檢查要寫成「在範圍內才放行」，不要寫成「超出範圍才拒絕」；或先用 <code>math.isfinite()</code> 排除非有限值。寫測試時把 nan、inf、-inf 列為固定的邊界案例。</p></details></li><li><p>執行 <code>bmsctl set CH-01 CH-01 --value 7.5 --apply</code> 會得到什麼結果？對真實設備有什麼影響，應該怎麼處理？</p><details><summary>看解答</summary><p>範例回傳結束碼 0，摘要為 <code>"ok": ["CH-01", "CH-01"]</code>（已實際執行驗證），也就是同一台冰機被寫入兩次。寫入固定值是冪等的，結果通常相同，但會多一次通訊，摘要的成功台數也會比實際設備數多，排程據此統計會失真；若指令是「加 0.5 °C」這類相對調整，就會真的加兩次。</p><p>可在驗證階段用 <code>dict.fromkeys(args.devices)</code> 保留順序去除重複並在輸出中提示，或直接以結束碼 2 拒絕重複的設備名稱。同樣屬於「執行前完整驗證」的一部分。</p></details></li></ol></section><!-- extension:end -->
+  結束碼 2；</code></pre><h3>工程現場案例：排程腳本誤把部分失敗當成成功</h3><p>某夜間排程呼叫批次工具調整三台冰機設定點。工具只要沒有丟出例外就回傳 0，即使其中一台離線、寫入失敗，排程系統仍顯示成功。早上值班人員才發現冰機設定不一致。</p><p>範例把「部分成功」定義成獨立的結束碼 1，排程可以據此重試失敗的設備或發出告警；--json 摘要列出成功與失敗的設備清單，供下一步自動處理。預設 dry-run 則讓新手先看到會做什麼，再加 --apply 實際執行。</p><ol><li>寫入類工具預設為模擬，必須明確加上 --apply 才寫入。</li><li>定義並記錄結束碼語意，至少區分成功、部分成功、用法錯誤與失敗。</li><li>提供 --json 輸出供程式讀取，人看的訊息寫到 stderr 或一般輸出。</li><li>參數驗證放在執行任何動作之前，錯誤時不做任何寫入。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>argparse 在 Python 3.14 起支援彩色說明輸出（可用 color 參數或 NO_COLOR 環境變數關閉）。需要更完整 CLI 功能時常用 Typer 或 Click。 <a href="https://docs.python.org/3/library/argparse.html">來源：Python 文件：argparse</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>第二個指令有 --json，但輸出和第一個沒有差別。在真實工具中 --json 應該改變什麼？</p><details><summary>看解答</summary><p>範例為了比較，所有情況都印出摘要。真實工具中，沒有 --json 時應印出給人看的表格或訊息；有 --json 時只輸出一個 JSON 物件到 stdout，其他訊息寫到 stderr，方便管線處理。</p></details></li><li><p>為什麼值超出範圍的檢查要在處理任何設備之前？</p><details><summary>看解答</summary><p>若邊處理邊檢查，可能已經寫入部分設備才發現參數錯誤，造成不一致。先完整驗證，再執行，是批次工具的基本原則。</p></details></li><li><p>argparse 遇到錯誤時會呼叫 sys.exit(2)。範例為什麼要攔截 SystemExit？</p><details><summary>看解答</summary><p>為了在同一支程式中連續示範多個指令。真實的 CLI 不需要攔截，讓 argparse 直接以 2 結束即可；在測試中攔截 SystemExit 則是驗證用法錯誤的常見方式。</p></details></li><li><p>若排程系統只認得 0 與非 0，結束碼 1 與 3 的區分還有意義嗎？</p><details><summary>看解答</summary><p>有。即使排程只判斷成敗，包裝腳本或告警規則可以依結束碼決定動作：1 重試失敗的設備，3 可能代表網路整體中斷要通知人員。</p></details></li><li><p>有人把範圍檢查改寫成 <code>if args.value &lt; 5.0 or args.value &gt; 15.0: return EXIT_USAGE, …</code>，看起來和範例等價。執行 <code>bmsctl set CH-01 --value nan</code> 時兩種寫法各得到什麼？</p><details><summary>看解答</summary><p>argparse 的 <code>type=float</code> 會把字串 <code>nan</code>、<code>inf</code> 轉成浮點數，不會報用法錯誤。範例的 <code>not 5.0 &lt;= value &lt;= 15.0</code> 對 NaN 為 True，回傳結束碼 2 與 <code>{"error": "value nan 超出 5–15"}</code>（已實際執行驗證，inf 也一樣被擋下）。改寫後的 <code>nan &lt; 5.0 or nan &gt; 15.0</code> 兩個比較都是 False，NaN 會通過檢查，被當成設定點寫進冰機。</p><p>範圍檢查要寫成「在範圍內才放行」，不要寫成「超出範圍才拒絕」；或先用 <code>math.isfinite()</code> 排除非有限值。寫測試時把 nan、inf、-inf 列為固定的邊界案例。</p></details></li><li><p>執行 <code>bmsctl set CH-01 CH-01 --value 7.5 --apply</code> 會得到什麼結果？對真實設備有什麼影響，應該怎麼處理？</p><details><summary>看解答</summary><p>範例回傳結束碼 0，摘要為 <code>"ok": ["CH-01", "CH-01"]</code>（已實際執行驗證），也就是同一台冰機被寫入兩次。寫入固定值是冪等的，結果通常相同，但會多一次通訊，摘要的成功台數也會比實際設備數多，排程據此統計會失真；若指令是「加 0.5 °C」這類相對調整，就會真的加兩次。</p><p>可在驗證階段用 <code>dict.fromkeys(args.devices)</code> 保留順序去除重複並在輸出中提示，或直接以結束碼 2 拒絕重複的設備名稱。同樣屬於「執行前完整驗證」的一部分。</p></details></li><li><p>本頁範例專案的清單若寫成 <code>{"id": "job-2", …, "enabled": "false"}</code>（false 加了引號），2026-11-30 修正前的 <code>apply</code> 會怎麼做？修正後呢？</p><details><summary>看解答</summary><p>修正前用 <code>bool(raw.get("enabled", True))</code> 轉型，非空字串 <code>"false"</code> 轉成 True，job-2 被當成啟用項目照常執行：兩筆清單得到 <code>mode=apply dry_run=false validated=2 blocked=0 executed=2 status=success</code>，結束碼 0（已實際執行驗證）。排程看到成功，原本要停用的閘道器卻被同步了。</p><p>修正後 <code>load_manifest()</code> 只接受 JSON 的 <code>true</code>／<code>false</code>，印出 <code>validation_error: manifest item job-2: enabled must be true or false</code>，以結束碼 3 結束且不寫報告。同理，重複的 <code>id</code> 也在驗證階段拒絕。從 CSV、Excel 點位表或環境變數轉來的開關最常出現這種字串，轉換時要明確對照 <code>"true"</code>／<code>"false"</code>，不要直接用 <code>bool()</code>。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -851,28 +910,28 @@ $ bmsctl set CH-01
         ["setup-storage", "Setup", "把報告寫到固定路徑", "報告目錄與檔名規則要讓 operator 能找得到。", "reports/latest.json", "handoff path is predictable."]
       ],
       configuration: [
-        ["config-exitcode", "Configuration", "exit code 要有政策", "成功、驗證失敗、部分成功都應對應固定整數。", "0 / 2 / 3", "caller behavior is stable."],
-        ["config-manifest", "Configuration", "manifest 要先驗欄位", "target、action、owner、window 缺任何一項都不能執行。", "\"owner\": \"ops\"", "preflight catches drift."],
+        ["config-exitcode", "Configuration", "exit code 要有政策", "成功、部分成功或未完成、輸入驗證失敗都應對應固定整數；本頁專案依序為 0、2、3。", "0 / 2 / 3", "caller behavior is stable."],
+        ["config-manifest", "Configuration", "manifest 要先驗欄位", "id、action、target、owner 缺任何一項都不能執行；enabled 只接受 JSON 的 true／false，重複的 id 也要拒絕。", "\"owner\": \"ops\"", "preflight catches drift."],
         ["config-output", "Configuration", "stdout 與 JSON 各司其職", "終端摘要給人看，JSON 報告給工具吃。", "--output report.json", "dual output stays clean."]
       ],
       example: [
         ["example-plan", "Example", "plan 只做預檢不做變更", "它應告訴你哪些項目會做、哪些被擋下。", "validated=2 blocked=1", "change preview is visible."],
-        ["example-apply", "Example", "apply 可以 dry-run 或真正執行", "dry-run 要保證不寫入狀態，實際執行才更新結果。", "executed=2 dry_run=True", "execution path is explicit."],
+        ["example-apply", "Example", "apply 可以 dry-run 或真正執行", "dry-run 要保證不寫入狀態，實際執行才更新結果。同一份三筆清單（一筆停用）兩種模式的摘要不同。", "dry-run：dry_run=true executed=0｜實際執行：dry_run=false executed=2", "execution path is explicit."],
         ["example-report", "Example", "report 讀既有證據不重算", "避免每次看結果又重跑一次自動化。", "report.json", "read path is side-effect free."]
       ],
       verification: [
         ["verify-compile", "Verification", "先跑 py_compile", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/cli_automation_engineering/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "單元測試覆蓋 plan / apply / report", "至少要驗 dry-run、欄位缺失、exit code 與 report 寫入。", "python3 -m unittest discover -s tests -v", "cli regressions are caught."],
+        ["verify-unit", "Verification", "單元測試覆蓋 plan / apply / report", "至少要驗 dry-run、欄位缺失、exit code 與 report 寫入。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "cli regressions are caught."],
         ["verify-smoke", "Verification", "smoke script 要印固定成功訊號", "讓更新資料可以直接引用同一行結果。", "cli automation smoke passed", "publication result is stable."]
       ],
       troubleshooting: [
-        ["trouble-drift", "Troubleshooting", "參數漂移通常是 contract 沒集中", "若每個命令都自己解析格式，最終一定會不一致。", "--owner missing", "validation narrows root cause."],
+        ["trouble-drift", "Troubleshooting", "參數漂移通常是 contract 沒集中", "若每個命令都自己解析格式，最終一定會不一致。欄位驗證集中在 load_manifest()，錯誤訊息直接指出缺哪一欄。", "validation_error: manifest item missing fields: owner", "validation narrows root cause."],
         ["trouble-sideeffect", "Troubleshooting", "dry-run 寫到狀態是高風險缺陷", "表示執行邏輯與預檢邏輯沒有分開。", "dry_run mutated report", "safety bug becomes visible."],
         ["trouble-report", "Troubleshooting", "report 無法重用通常是 JSON schema 漂移", "欄位名或結構改動卻沒同步 caller。", "\"items_processed\"", "consumer contract stays explicit."]
       ],
       bestPractices: [
         ["best-idempotent", "Best", "CLI 要考慮重跑與冪等", "至少要能說清楚重跑是否安全、是否跳過已完成項。", "rerun policy", "operator confidence improves."],
-        ["best-summary", "Best", "stdout 摘要要能貼進更新紀錄", "保留最短成功訊號與核心數字，方便 release note 引用。", "success=2 blocked=1", "handoff becomes easier."],
+        ["best-summary", "Best", "stdout 摘要要能貼進更新紀錄", "保留最短成功訊號與核心數字，方便 release note 引用；report 命令讀回時印出同一格式。", "mode=apply dry_run=false validated=2 blocked=1 executed=2 status=partial", "handoff becomes easier."],
         ["best-industrial", "Best", "工業自動化腳本更需要這些契約", "設備批次設定、點位匯入、報表匯出都不該靠臨時腳本。", "device config CLI", "field risk stays bounded."]
       ]
     };

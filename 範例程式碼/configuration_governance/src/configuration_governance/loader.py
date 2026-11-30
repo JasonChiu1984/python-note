@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 
@@ -59,6 +61,52 @@ def _parse_bool(value: object) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ConfigError(f"invalid bool: {value}")
+
+
+def _parse_port(value: object) -> int:
+    # int(True) == 1 and int(9400.9) == 9400 would both pass silently.
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ConfigError(f"invalid port: {value!r}")
+    try:
+        port = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"invalid port: {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise ConfigError("port out of range")
+    return port
+
+
+def _parse_seconds(name: str, value: object) -> float:
+    if isinstance(value, bool):
+        raise ConfigError(f"{name} must be a number")
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{name} must be a number") from None
+    # float("nan") and float("inf") parse fine; NaN also fails "<= 0".
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ConfigError(f"{name} must be a positive finite number")
+    return seconds
+
+
+def _parse_expiry(name: str, value: object) -> str:
+    text = str(value).strip()
+    if not text:
+        return "unspecified"
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        raise ConfigError(f"feature flag {name}: expires_on must be YYYY-MM-DD") from None
+    return text
+
+
+def expired_flags(config: AppConfig, as_of: date) -> list[str]:
+    """Enabled flags whose expires_on date is before as_of (pass the date explicitly)."""
+    return sorted(
+        name
+        for name, flag in config.feature_flags.items()
+        if flag.enabled and flag.expires_on != "unspecified" and date.fromisoformat(flag.expires_on) < as_of
+    )
 
 
 class ConfigurationLoader:
@@ -125,6 +173,8 @@ class ConfigurationLoader:
 
     def _apply_secret_file(self, merged: dict[str, object], source_map: dict[str, str], secret_file: Path) -> None:
         payload = json.loads(secret_file.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ConfigError("secret file must be a JSON object")
         self._apply_mapping(merged, source_map, payload, source_name="secret_file")
 
     def _apply_mapping(
@@ -135,21 +185,19 @@ class ConfigurationLoader:
         *,
         source_name: str,
     ) -> None:
+        # A typo such as "prot" must not be skipped silently (env only maps APP_* aliases).
+        unknown = sorted(key for key in values if key not in merged)
+        if unknown:
+            raise ConfigError(f"unknown {source_name} keys: {', '.join(unknown)}")
         for key, value in values.items():
-            if key not in merged:
-                continue
             merged[key] = value
             source_map[key] = source_name
 
     def _build_config(self, merged: dict[str, object]) -> AppConfig:
-        port = int(merged["port"])
-        if not 1 <= port <= 65535:
-            raise ConfigError("port out of range")
-        request_timeout_seconds = float(merged["request_timeout_seconds"])
-        poll_interval_seconds = float(merged["poll_interval_seconds"])
-        device_timeout_seconds = float(merged["device_timeout_seconds"])
-        if request_timeout_seconds <= 0 or poll_interval_seconds <= 0 or device_timeout_seconds <= 0:
-            raise ConfigError("timeouts and intervals must be positive")
+        port = _parse_port(merged["port"])
+        request_timeout_seconds = _parse_seconds("request_timeout_seconds", merged["request_timeout_seconds"])
+        poll_interval_seconds = _parse_seconds("poll_interval_seconds", merged["poll_interval_seconds"])
+        device_timeout_seconds = _parse_seconds("device_timeout_seconds", merged["device_timeout_seconds"])
         write_enabled = _parse_bool(merged["write_enabled"])
         api_token = str(merged["api_token"]).strip()
         if not api_token:
@@ -158,7 +206,7 @@ class ConfigurationLoader:
             name: FeatureFlagMetadata(
                 enabled=_parse_bool(payload.get("enabled", False)),
                 owner=str(payload.get("owner", "")).strip() or "unassigned",
-                expires_on=str(payload.get("expires_on", "")).strip() or "unspecified",
+                expires_on=_parse_expiry(name, payload.get("expires_on", "")),
             )
             for name, payload in dict(merged["feature_flags"]).items()
         }

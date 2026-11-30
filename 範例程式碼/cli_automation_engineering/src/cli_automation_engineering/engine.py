@@ -8,6 +8,7 @@ from pathlib import Path
 EXIT_SUCCESS = 0
 EXIT_PARTIAL = 2
 EXIT_VALIDATION = 3
+REPORT_FIELDS = ("mode", "dry_run", "validated", "blocked", "executed", "status")
 REQUIRED_FIELDS = ("id", "action", "target", "owner")
 
 
@@ -33,23 +34,34 @@ class ExecutionReport:
 
 def load_manifest(path: Path) -> list[ManifestItem]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("manifest must be a JSON object")
     items = payload.get("items")
     if not isinstance(items, list):
         raise ValueError("manifest items must be a list")
     manifest: list[ManifestItem] = []
+    seen: set[str] = set()
     for raw in items:
         if not isinstance(raw, dict):
             raise ValueError("manifest item must be an object")
         missing = [field for field in REQUIRED_FIELDS if not raw.get(field)]
         if missing:
             raise ValueError(f"manifest item missing fields: {', '.join(missing)}")
+        enabled = raw.get("enabled", True)
+        # bool("false") is True; only accept real JSON booleans.
+        if not isinstance(enabled, bool):
+            raise ValueError(f"manifest item {raw['id']}: enabled must be true or false")
+        item_id = str(raw["id"])
+        if item_id in seen:
+            raise ValueError(f"duplicate manifest item id: {item_id}")
+        seen.add(item_id)
         manifest.append(
             ManifestItem(
-                id=str(raw["id"]),
+                id=item_id,
                 action=str(raw["action"]),
                 target=str(raw["target"]),
                 owner=str(raw["owner"]),
-                enabled=bool(raw.get("enabled", True)),
+                enabled=enabled,
             )
         )
     return manifest

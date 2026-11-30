@@ -53,6 +53,10 @@
   {
    "q": "環境變數 WRITE_ENABLED=\"TRUE \"（結尾多一個空白）或 MODBUS_PORT=\"1502.0\" 會怎樣？要放寬嗎？",
    "a": "<p>兩者都拒絕啟動，實際訊息分別是「WRITE_ENABLED（env）：無法解讀為布林值：'TRUE '」與「MODBUS_PORT（env）：invalid literal for int() with base 10: '1502.0'」。lower() 處理了大小寫，但沒有 strip()。可以在 parse() 開頭對字串做 strip()，因為結尾空白幾乎都是複製貼上造成的；1502.0 則不建議自動轉成 1502，埠號應該就是整數，寫成小數代表設定來源本身有問題。</p>"
+  },
+  {
+   "q": "環境變數設成 <code>POLL_SECONDS=nan</code>、<code>POLL_SECONDS=-5</code> 或 <code>MODBUS_PORT=70000</code>，範例的 <code>load()</code> 會拒絕啟動嗎？要怎麼補？",
+   "a": "<p>三種都會被接受（已實際執行驗證）：<code>float(\"nan\")</code> 與 <code>float(\"-5\")</code>、<code>int(\"70000\")</code> 都轉型成功，回傳的 values 分別是 <code>nan</code>、<code>-5.0</code>、<code>70000</code>，來源記為 env。範例只檢查型別，沒有檢查範圍；輪詢迴圈拿到 NaN 或負數秒數時，<code>time.sleep()</code> 會丟 <code>ValueError</code>，或在別的寫法下變成不停輪詢、壓垮 Modbus 閘道器。</p><p>可在 SCHEMA 旁加一張範圍表，在 <code>load()</code> 收集錯誤時一起判斷，並寫成「在範圍內才放行」：<code>if not lo &lt;= value &lt;= hi</code>。NaN 與任何數比較都是 False，所以這種寫法會擋下 NaN；若寫成 <code>value &lt; lo or value &gt; hi</code> 則會放行。以範圍 <code>MODBUS_PORT 1–65535</code>、<code>POLL_SECONDS 0.5–3600</code> 實測，nan 與 70000 同時輸入時印出兩行錯誤：<code>MODBUS_PORT（env）：70000 不在 1–65535</code>、<code>POLL_SECONDS（env）：nan 不在 0.5–3600</code>。本頁範例專案的 <code>_parse_seconds()</code> 另用 <code>math.isfinite()</code> 明確排除 nan 與 inf。</p>"
   }
  ],
  "diagrams": [
