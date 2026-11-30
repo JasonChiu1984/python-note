@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "中級課程的各個主題（dataclass、生成器、上下文管理器、自訂例外、logging）單獨看都不難，難在組合使用。本節用一個「讀點位表 → 驗證 → 摘要」的小任務把它們串起來。",
  "example_title": "綜合練習：點位表驗證",
  "example_desc": "rows() 是生成器，逐列讀取；parse() 把格式錯誤轉成自訂的 PointError 並保留原始例外（raise … from）；timed() 是上下文管理器；警告以 logging 輸出到標準輸出。耗時不印出，讓輸出可重現。",
@@ -45,6 +45,18 @@
   {
    "q": "timed() 的 finally 有什麼用？若驗證過程丟出例外會怎樣？",
    "a": "<p>finally 確保即使區塊中發生例外，也會記錄完成訊息（以及耗時），然後例外繼續往外拋。這是上下文管理器做資源清理與計時的標準寫法。</p>"
+  },
+  {
+   "q": "把 CSV 表頭的 addr 打成 adress，執行時會看到什麼？為什麼還會印出「點位表驗證 完成」？",
+   "a": "<p>第一列 parse() 執行 row[\"addr\"] 就丟出 KeyError: 'addr'。它不是 ValueError，不會被包成 PointError，所以 for 迴圈不會 continue，例外一路往外拋。離開 with timed(...) 時 finally 仍會執行，先印出 INFO 點位表驗證 完成，接著才是 KeyError 的 traceback，最後的「有效點位」那一行不會印出。這正是想要的結果：表頭錯了應該整批停下來，而不是每列都當成壞資料略過。（已實際執行驗證）</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "點位表逐列驗證與例外分流",
+   "file": "diagram-row-validation-flow.svg",
+   "caption": "對應範例的 __main__：資料錯誤（格式、位址範圍）被包成 PointError，記錄警告後 continue 下一列；名稱重複同樣略過。欄位名稱打錯造成的 KeyError 是程式錯誤，不被攔截，timed() 的 finally 記錄完成訊息後例外照常往外拋。"
   }
  ]
 }
