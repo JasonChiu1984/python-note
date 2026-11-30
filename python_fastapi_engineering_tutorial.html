@@ -759,7 +759,12 @@ async def lifespan(app: FastAPI):
 
 
 def get_repo(request: Request) -&gt; ReadingRepository:
-    return request.app.state.repository
+    # Outside lifespan (startup not run or already shut down) answer 503,
+    # so probes and clients see &quot;not ready&quot; instead of a 500 traceback.
+    repo = getattr(request.app.state, &quot;repository&quot;, None)
+    if repo is None:
+        raise HTTPException(status_code=503, detail=&quot;service not ready&quot;)
+    return repo
 
 
 Repo = Annotated[ReadingRepository, Depends(get_repo)]
@@ -810,11 +815,46 @@ def live() -&gt; dict[str, Literal[&quot;live&quot;]]:
     return {&quot;status&quot;: &quot;live&quot;}
 
 
-@app.get(&quot;/health/ready&quot;)
+@app.get(&quot;/health/ready&quot;, responses={503: {&quot;description&quot;: &quot;Lifespan resources missing&quot;}})
 def readiness(repo: Repo) -&gt; dict[str, Literal[&quot;ready&quot;]]:
-    # Memory lab only: dependency resolves a live repository.
+    # Memory lab only: get_repo returns 503 until lifespan created the repository.
     return {&quot;status&quot;: &quot;ready&quot;}
 </code></pre></details>
+ <details><summary>展開容器 HEALTHCHECK：<code>telemetry_api/healthcheck.py</code></summary><pre><code>&quot;&quot;&quot;Container HEALTHCHECK: probe the running server&#x27;s /health/ready over HTTP.
+
+Exit 0 only for HTTP 200 within the timeout; anything else exits 1.
+(Docker reserves exit code 2, so it is never used here.)
+&quot;&quot;&quot;
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def probe(url: str, timeout: float = 2.0) -&gt; int:
+    # Ignore *_PROXY variables: the probe must reach this container&#x27;s loopback.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as response:
+            return 0 if response.status == 200 else 1
+    except (urllib.error.URLError, OSError):
+        # HTTPError (e.g. 503), connection refused and timeouts all land here.
+        return 1
+
+
+def main() -&gt; int:
+    port = os.environ.get(&quot;PORT&quot;, &quot;8000&quot;)
+    return probe(f&quot;http://127.0.0.1:{port}/health/ready&quot;)
+
+
+if __name__ == &quot;__main__&quot;:
+    sys.exit(main())
+
+# Dockerfile
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+    CMD [&quot;python&quot;, &quot;-m&quot;, &quot;telemetry_api.healthcheck&quot;]
+</code></pre></details>
+ <p>為什麼不用 <code>python -c "import telemetry_api"</code> 當健康檢查？它只證明套件裝得上，服務即使沒在聽埠、或 lifespan 還沒完成，也一樣回 0。上面的探針真的對執行中的 uvicorn 發 HTTP 請求：只有 <code>/health/ready</code> 回 200 才算健康；503、連線被拒、逾時都回 1。<code>ProxyHandler({})</code> 讓容器內若帶 <code>HTTP_PROXY</code> 也不會把本機請求送去代理。同理，<code>get_repo</code> 在 lifespan 外回 503 而不是丟出 <code>AttributeError</code>（500）：探針與負載平衡器看得到「尚未就緒」，而不是一個看起來像程式缺陷的錯誤。</p>
  <details><summary>展開 pytest / TestClient 回歸測試</summary><pre><code>from uuid import uuid4
 
 import pytest
@@ -864,6 +904,18 @@ def test_status_and_openapi(client):
     assert client.get(f&quot;/v1/readings/{uuid4()}&quot;).status_code == 404
     schema = client.get(&quot;/openapi.json&quot;).json()
     assert &quot;201&quot; in schema[&quot;paths&quot;][&quot;/v1/readings&quot;][&quot;post&quot;][&quot;responses&quot;]
+
+
+def test_readiness_is_503_outside_lifespan():
+    # Without the with-block, startup never ran: the probe must say &quot;not ready&quot;,
+    # not crash with a 500.
+    bare = TestClient(app)
+    assert bare.get(&quot;/health/live&quot;).status_code == 200
+    response = bare.get(&quot;/health/ready&quot;)
+    assert response.status_code == 503
+    assert response.json() == {&quot;detail&quot;: &quot;service not ready&quot;}
+
+# tests/test_healthcheck.py 另以標準庫 http.server 假服務驗證：200 → 0；503、500、無人監聽 → 1。
 </code></pre></details>
  <h3>開發、打包、部署：不同命令解不同問題</h3>
  <div class="fast-table" role="region" tabindex="0" aria-label="FastAPI 命令及階段"><table><thead><tr><th scope="col">指令</th><th scope="col">場景</th><th scope="col">應驗證</th></tr></thead><tbody>
@@ -871,9 +923,9 @@ def test_status_and_openapi(client):
  <tr><th scope="row"><code>fastapi run --host 127.0.0.1</code></th><td>本機以無 reload 模式驗收</td><td>CLI 的 run 預設可能聽所有介面，實驗明確指定 loopback。</td></tr>
  <tr><th scope="row"><code>python -m build --wheel</code></th><td>封裝 import 路徑與依賴中繼資料</td><td>在新 venv 安裝 wheel，離開原始碼目錄再測，避免誤測 workspace 原檔。</td></tr>
  <tr><th scope="row"><code>python -m uvicorn telemetry_api.main:app --host 127.0.0.1</code></th><td>直接由 ASGI server 啟動已安裝的 wheel</td><td>驗 readiness、OpenAPI、成功與失敗 API；預設單 worker。</td></tr>
- <tr><th scope="row"><code>docker build -t python-note-telemetry .</code></th><td>用附帶 Dockerfile 封裝已建 wheel</td><td>容器內可聽 0.0.0.0，宿主實驗只映射 127.0.0.1。正式映像需 digest／依賴鎖、SBOM、掃描與回滾。</td></tr>
+ <tr><th scope="row"><code>docker build -t python-note-telemetry .</code></th><td>用附帶 Dockerfile 封裝已建 wheel</td><td>容器內可聽 0.0.0.0，宿主實驗只映射 127.0.0.1。<code>docker inspect --format '{{.State.Health.Status}}'</code> 應在 start-period 後轉為 healthy。正式映像需 digest／依賴鎖、SBOM、掃描與回滾。</td></tr>
  </tbody></table></div>
- <p class="fast-note">已驗證 Python 3.12、FastAPI 0.165.0、Pydantic 2.14.4：8 項 pytest、wheel 建置、乾淨 venv 安裝後的本機 HTTP readiness 與 OpenAPI。Docker 未建置／未啟動，無正式部署、實體設備或負載測試。</p>
+ <p class="fast-note">已驗證 Python 3.12、FastAPI 0.165.0、Pydantic 2.14.4：wheel 建置、乾淨 venv 安裝後的本機 HTTP readiness 與 OpenAPI。2026-11-30 以 Python 3.13、uvicorn 0.54.0 重驗：13 項 pytest；乾淨 venv 安裝 wheel 後啟動 uvicorn，<code>python -m telemetry_api.healthcheck</code> 回 0，停掉服務後回 1，設定無效的 <code>HTTP_PROXY</code> 仍回 0。Docker 未建置／未啟動（HEALTHCHECK 指令本身未在容器內實測），無正式部署、實體設備或負載測試。</p>
  <p>正式環境的 liveness 檢測程序能否服務；readiness 額外檢測是否可接流量，依賴檢測應設超時。部署前壓測 p95/p99、排隊及超時，觀測 4xx/5xx；變更合約先保相容，遷移獨立執行，逐步放流量並保留回退策略。</p>
  <p><a href="https://fastapi.tiangolo.com/fastapi-cli/">FastAPI CLI</a> · <a href="https://fastapi.tiangolo.com/advanced/events/">Lifespan</a> · <a href="https://fastapi.tiangolo.com/advanced/testing-events/">Testing lifespan</a> · <a href="https://fastapi.tiangolo.com/deployment/docker/">FastAPI Docker</a> · <a href="https://fastapi.tiangolo.com/deployment/server-workers/">Workers</a></p>
 </section>
@@ -1088,7 +1140,7 @@ if __name__ == &quot;__main__&quot;:
 正常讀值： {&#x27;device&#x27;: &#x27;AHU-01&#x27;, &#x27;value&#x27;: 22.5}
 離線設備： 503 application/problem+json 30
    {&#x27;type&#x27;: &#x27;https://example.com/problems/device-offline&#x27;, &#x27;title&#x27;: &#x27;Device offline&#x27;, &#x27;status&#x27;: 503, &#x27;detail&#x27;: &#x27;OFF-03 無回應&#x27;, &#x27;instance&#x27;: &#x27;/devices/OFF-03/value&#x27;}
-生命週期事件： [&#x27;startup&#x27;, &#x27;shutdown&#x27;]</code></pre><h3>工程現場案例：設備離線時 API 回 500，前端只顯示「系統錯誤」</h3><p>某 BAS 查詢 API 在設備沒有回應時直接讓例外往外拋，FastAPI 回 500 Internal Server Error。前端無法區分是程式錯誤還是設備離線，值班人員看到「系統錯誤」就打電話給開發者。</p><p>把設備離線定義成專用例外，轉成 503 加上 Retry-After 與結構化的錯誤內容後，前端可以顯示「AHU-03 無回應，30 秒後重試」，監控也能把設備問題與程式錯誤分開統計。</p><ol><li>連線池、模型載入等資源在 lifespan 建立與釋放，不在每個請求中建立。</li><li>把可預期的失敗（設備離線、權限不足）定義成例外並對應適當的狀態碼。</li><li>錯誤內容使用 RFC 9457 格式，type 指向說明文件。</li><li>健康檢查區分程序存活（liveness）與依賴可用（readiness），部署平台依此決定重啟或移出負載。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>此延伸範例使用 FastAPI 0.141.1 驗證。@app.on_event('startup') 已被 lifespan 取代，新程式應使用 lifespan。 <a href="https://pypi.org/project/fastapi/">來源：PyPI：fastapi</a> <a href="https://www.rfc-editor.org/rfc/rfc9457">來源：RFC 9457</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 TestClient 要用 with 區塊？不用會怎樣？</p><details><summary>看解答</summary><p>只有在 with 區塊中，TestClient 才會執行 lifespan 的 startup 與 shutdown。不用 with 時 app.state.pool 不存在，健康檢查會丟出 AttributeError。</p></details></li><li><p>設備離線為什麼用 503 而不是 404 或 500？</p><details><summary>看解答</summary><p>404 代表資源不存在，但設備是存在的；500 代表伺服器程式錯誤。503 Service Unavailable 表示暫時無法提供服務，搭配 Retry-After 告訴用戶端何時再試。</p></details></li><li><p>健康檢查若每次都真的去讀一台設備，有什麼問題？</p><details><summary>看解答</summary><p>部署平台可能每幾秒呼叫一次，會對設備造成額外負載；任一設備離線也會讓整個服務被判定不健康並重啟。readiness 應檢查自身依賴（連線池、資料庫），設備狀態另外監控。</p></details></li><li><p>Problem Details 的 type 欄位應該填什麼？</p><details><summary>看解答</summary><p>指向說明該錯誤類型的 URI，最好是可開啟的文件頁面，說明原因與處理方式。同一類錯誤使用固定的 type，用戶端可依此分類處理。</p></details></li><li><p>範例的 with 區塊結束後，再用一個不帶 with 的新 TestClient(app) 呼叫 /healthz，會得到什麼？這對正式部署有什麼意義？</p><details><summary>看解答</summary><p>實際執行得到 503 與 {"status": "degraded"}。app 是模組層級的同一個物件，shutdown 把 app.state.pool["connected"] 改成 False 後狀態留在 app.state；新的 TestClient 不用 with 就不會再跑 startup。正式部署時，這正是停機期間該有的行為：readiness 先回 503，負載平衡器把節點移出，再釋放連線。反過來，測試之間共用同一個 app 時要注意狀態會殘留，每個測試都用 with 進入，或在 fixture 中重建狀態。</p></details></li></ol></section><!-- extension:end -->
+生命週期事件： [&#x27;startup&#x27;, &#x27;shutdown&#x27;]</code></pre><h3>工程現場案例：設備離線時 API 回 500，前端只顯示「系統錯誤」</h3><p>某 BAS 查詢 API 在設備沒有回應時直接讓例外往外拋，FastAPI 回 500 Internal Server Error。前端無法區分是程式錯誤還是設備離線，值班人員看到「系統錯誤」就打電話給開發者。</p><p>把設備離線定義成專用例外，轉成 503 加上 Retry-After 與結構化的錯誤內容後，前端可以顯示「AHU-03 無回應，30 秒後重試」，監控也能把設備問題與程式錯誤分開統計。</p><ol><li>連線池、模型載入等資源在 lifespan 建立與釋放，不在每個請求中建立。</li><li>把可預期的失敗（設備離線、權限不足）定義成例外並對應適當的狀態碼。</li><li>錯誤內容使用 RFC 9457 格式，type 指向說明文件。</li><li>健康檢查區分程序存活（liveness）與依賴可用（readiness），部署平台依此決定重啟或移出負載。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>此延伸範例使用 FastAPI 0.141.1 驗證。@app.on_event('startup') 已被 lifespan 取代，新程式應使用 lifespan。 <a href="https://pypi.org/project/fastapi/">來源：PyPI：fastapi</a> <a href="https://www.rfc-editor.org/rfc/rfc9457">來源：RFC 9457</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 TestClient 要用 with 區塊？不用會怎樣？</p><details><summary>看解答</summary><p>只有在 with 區塊中，TestClient 才會執行 lifespan 的 startup 與 shutdown。不用 with 時 app.state.pool 不存在，健康檢查會丟出 AttributeError。</p></details></li><li><p>設備離線為什麼用 503 而不是 404 或 500？</p><details><summary>看解答</summary><p>404 代表資源不存在，但設備是存在的；500 代表伺服器程式錯誤。503 Service Unavailable 表示暫時無法提供服務，搭配 Retry-After 告訴用戶端何時再試。</p></details></li><li><p>健康檢查若每次都真的去讀一台設備，有什麼問題？</p><details><summary>看解答</summary><p>部署平台可能每幾秒呼叫一次，會對設備造成額外負載；任一設備離線也會讓整個服務被判定不健康並重啟。readiness 應檢查自身依賴（連線池、資料庫），設備狀態另外監控。</p></details></li><li><p>Problem Details 的 type 欄位應該填什麼？</p><details><summary>看解答</summary><p>指向說明該錯誤類型的 URI，最好是可開啟的文件頁面，說明原因與處理方式。同一類錯誤使用固定的 type，用戶端可依此分類處理。</p></details></li><li><p>範例的 with 區塊結束後，再用一個不帶 with 的新 TestClient(app) 呼叫 /healthz，會得到什麼？這對正式部署有什麼意義？</p><details><summary>看解答</summary><p>實際執行得到 503 與 {"status": "degraded"}。app 是模組層級的同一個物件，shutdown 把 app.state.pool["connected"] 改成 False 後狀態留在 app.state；新的 TestClient 不用 with 就不會再跑 startup。正式部署時，這正是停機期間該有的行為：readiness 先回 503，負載平衡器把節點移出，再釋放連線。反過來，測試之間共用同一個 app 時要注意狀態會殘留，每個測試都用 with 進入，或在 fixture 中重建狀態。</p></details></li><li><p>下載包的 Dockerfile 若把 HEALTHCHECK 寫成 <code>python -c "import telemetry_api"</code>，服務程序還活著、但事件迴圈卡住不回應 HTTP 時，容器狀態會是什麼？改用 <code>python -m telemetry_api.healthcheck</code> 呢？</p><details><summary>看解答</summary><p>import 只檢查套件裝得上：實測回 0，容器一直是 healthy，流量繼續送進一個不會回應的服務。改用 healthcheck 模組後，探針真的對 <code>127.0.0.1:8000/health/ready</code> 發請求；用一個只接受 TCP、不回 HTTP 的 socket 模擬卡住的服務，<code>probe()</code> 在 2.0 秒逾時後回 1。HEALTHCHECK 設 <code>--retries=3</code>，連續三次失敗才轉為 unhealthy，避免單次抖動就判死。注意 Docker 本身只標示狀態，不會自動重啟；重啟或撤流量要由 Compose、Swarm 或其他平台的設定決定。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <button class="back-to-top" type="button" aria-label="回到最上層">↑</button>

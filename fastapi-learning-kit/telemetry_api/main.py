@@ -63,7 +63,12 @@ async def lifespan(app: FastAPI):
 
 
 def get_repo(request: Request) -> ReadingRepository:
-    return request.app.state.repository
+    # Outside lifespan (startup not run or already shut down) answer 503,
+    # so probes and clients see "not ready" instead of a 500 traceback.
+    repo = getattr(request.app.state, "repository", None)
+    if repo is None:
+        raise HTTPException(status_code=503, detail="service not ready")
+    return repo
 
 
 Repo = Annotated[ReadingRepository, Depends(get_repo)]
@@ -114,7 +119,7 @@ def live() -> dict[str, Literal["live"]]:
     return {"status": "live"}
 
 
-@app.get("/health/ready")
+@app.get("/health/ready", responses={503: {"description": "Lifespan resources missing"}})
 def readiness(repo: Repo) -> dict[str, Literal["ready"]]:
-    # Memory lab only: dependency resolves a live repository.
+    # Memory lab only: get_repo returns 503 until lifespan created the repository.
     return {"status": "ready"}

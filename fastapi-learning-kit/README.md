@@ -32,5 +32,9 @@ python3 -m venv /tmp/telemetry-wheel-test
 
 Docker 測試需 Docker daemon：先建 wheel 再執行 `docker build -t python-note-telemetry .`，
 最後 `docker run --rm -p 127.0.0.1:8000:8000 python-note-telemetry`。
+映像的 `HEALTHCHECK` 執行 `python -m telemetry_api.healthcheck`：對容器內 `127.0.0.1:8000/health/ready`
+發 HTTP 請求，只有 200 才回 0；503、連線被拒或逾時都回 1。可用
+`docker inspect --format '{{.State.Health.Status}}' <容器>` 觀察。不在容器內時，也可以在服務啟動後
+直接執行 `python -m telemetry_api.healthcheck; echo $?` 驗證。
 僅作為容器封裝範例，不是正式環境配方。正式部署要加 TLS、驗權、秘密管理、持久儲存、
 資源限制及監控。此專案使用記憶體 Repository，不可用多 worker 當共享狀態使用。

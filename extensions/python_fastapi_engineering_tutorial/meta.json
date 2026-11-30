@@ -57,6 +57,10 @@
   {
    "q": "範例的 with 區塊結束後，再用一個不帶 with 的新 TestClient(app) 呼叫 /healthz，會得到什麼？這對正式部署有什麼意義？",
    "a": "<p>實際執行得到 503 與 {\"status\": \"degraded\"}。app 是模組層級的同一個物件，shutdown 把 app.state.pool[\"connected\"] 改成 False 後狀態留在 app.state；新的 TestClient 不用 with 就不會再跑 startup。正式部署時，這正是停機期間該有的行為：readiness 先回 503，負載平衡器把節點移出，再釋放連線。反過來，測試之間共用同一個 app 時要注意狀態會殘留，每個測試都用 with 進入，或在 fixture 中重建狀態。</p>"
+  },
+  {
+   "q": "下載包的 Dockerfile 若把 HEALTHCHECK 寫成 <code>python -c \"import telemetry_api\"</code>，服務程序還活著、但事件迴圈卡住不回應 HTTP 時，容器狀態會是什麼？改用 <code>python -m telemetry_api.healthcheck</code> 呢？",
+   "a": "<p>import 只檢查套件裝得上：實測回 0，容器一直是 healthy，流量繼續送進一個不會回應的服務。改用 healthcheck 模組後，探針真的對 <code>127.0.0.1:8000/health/ready</code> 發請求；用一個只接受 TCP、不回 HTTP 的 socket 模擬卡住的服務，<code>probe()</code> 在 2.0 秒逾時後回 1。HEALTHCHECK 設 <code>--retries=3</code>，連續三次失敗才轉為 unhealthy，避免單次抖動就判死。注意 Docker 本身只標示狀態，不會自動重啟；重啟或撤流量要由 Compose、Swarm 或其他平台的設定決定。</p>"
   }
  ],
  "diagrams": [
