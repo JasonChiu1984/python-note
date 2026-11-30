@@ -349,18 +349,22 @@ def check_coverage_policy(covered_items: int, total_items: int, floor: int = 80)
     return CheckResult("coverage_policy", passed, f"coverage model {percent}% &gt;= {floor}%")
 
 
-def check_runtime_matrix(stable: str, beta: str) -&gt; tuple[CheckResult, CheckResult]:
+def check_runtime_matrix(stable: str, latest: str, preview: str) -&gt; tuple[CheckResult, CheckResult, CheckResult]:
+    # stable、latest 是已正式發布且宣稱支援的版本，失敗就擋下發布；
+    # preview 是下一版的預發布（例如 3.16 alpha），只產生相容性預警。
     stable_ok = stable.startswith("3.14")
-    beta_ok = beta.startswith("3.15")
+    latest_ok = latest.startswith("3.15") and "-dev" not in latest
+    preview_ok = preview.startswith("3.16")
     return (
         CheckResult("stable_runtime", stable_ok, f"stable runtime lane {stable}", blocking=True),
-        CheckResult("beta_runtime", beta_ok, f"beta preview lane {beta}", blocking=False),
+        CheckResult("latest_runtime", latest_ok, f"latest release lane {latest}", blocking=True),
+        CheckResult("preview_runtime", preview_ok, f"pre-release preview lane {preview}", blocking=False),
     )
 
 
 def check_workflow_contract(path: Path) -&gt; CheckResult:
     text = path.read_text(encoding="utf-8")
-    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15-dev", "compile", "test"]
+    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15", "3.16-dev", "compile", "test"]
     missing = [item for item in required if item not in text]
     if missing:
         return CheckResult("workflow_contract", False, f"missing workflow tokens: {', '.join(missing)}")
@@ -380,7 +384,7 @@ def evaluate_gate(project_root: Path, version: str, commit: str) -&gt; GateRepor
         check_coverage_policy(covered_items=9, total_items=10, floor=80),
         check_workflow_contract(project_root / ".github" / "workflows" / "python-ci.yml"),
     ]
-    results.extend(check_runtime_matrix(stable="3.14", beta="3.15-dev"))
+    results.extend(check_runtime_matrix(stable="3.14", latest="3.15", preview="3.16-dev"))
     return GateReport(version=version, commit=commit, results=tuple(results))
 </code></pre></details>
 <details class="example-file"><summary><code>src/ci_quality_gate/pipeline.py</code></summary>
@@ -456,11 +460,17 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertTrue(result.blocking)
 
-    def test_runtime_matrix_marks_beta_non_blocking(self) -&gt; None:
-        stable, beta = check_runtime_matrix("3.14", "3.15-dev")
-        self.assertTrue(stable.passed)
-        self.assertTrue(beta.passed)
-        self.assertFalse(beta.blocking)
+    def test_runtime_matrix_marks_only_preview_non_blocking(self) -&gt; None:
+        stable, latest, preview = check_runtime_matrix("3.14", "3.15", "3.16-dev")
+        self.assertTrue(stable.passed and latest.passed and preview.passed)
+        self.assertTrue(stable.blocking)
+        self.assertTrue(latest.blocking)
+        self.assertFalse(preview.blocking)
+
+    def test_released_version_left_in_preview_lane_is_flagged(self) -&gt; None:
+        # 3.15 已正式發布；若 preview lane 還寫 3.15-dev，代表矩陣沒有跟著發布週期更新。
+        _, _, preview = check_runtime_matrix("3.14", "3.15", "3.15-dev")
+        self.assertFalse(preview.passed)
 
     def test_gate_report_allows_non_blocking_failure(self) -&gt; None:
         report = GateReport(
@@ -468,7 +478,7 @@ class QualityGateTests(unittest.TestCase):
             commit="abc123",
             results=(
                 CheckResult("unit", True, "ok"),
-                CheckResult("beta", False, "preview failed", blocking=False),
+                CheckResult("preview", False, "preview failed", blocking=False),
             ),
         )
         self.assertTrue(report.passed)
@@ -482,7 +492,7 @@ class QualityGateTests(unittest.TestCase):
     def test_workflow_contract_detects_required_tokens(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "python-ci.yml"
-            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15-dev\ncompile\ntest\n", encoding="utf-8")
+            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15\n3.16-dev\ncompile\ntest\n", encoding="utf-8")
             self.assertTrue(check_workflow_contract(path).passed)
 
     def test_pipeline_stops_on_blocking_failure(self) -&gt; None:
@@ -712,7 +722,7 @@ if __name__ == &quot;__main__&quot;:
 一般程式       風險 normal  → 通過，可以部署
 控制程式缺審查    風險 control → 阻擋：[&#x27;manual_review&#x27;] 尚未執行
 單元測試失敗     風險 normal  → 阻擋：[&#x27;unit&#x27;] 未通過
-成品被替換      風險 normal  → 阻擋：測試的成品與要部署的成品雜湊不同</code></pre><h3>工程現場案例：修改冰機寫入邏輯的 PR，只跑了單元測試就部署</h3><p>某專案所有 PR 都使用同一套檢查。一個修改冰機設定點寫入邏輯的 PR 通過單元測試後直接部署，但單元測試用的是 mock，沒有發現寫入的暫存器位址錯誤。若依風險分級，控制程式必須再通過整合測試（接模擬器或測試設備）與人工審查。</p><p>另一個常見漏洞是「測的和部署的不是同一份」：CI 測試完後，部署腳本又重新建置一次，或成品在傳遞過程被替換。比對成品雜湊可以確保部署的就是通過測試的那一份。</p><ol><li>依目錄或標籤定義風險等級，對應必過項目，寫成可審查的設定。</li><li>建置一次、產生成品雜湊，後續所有測試與部署都使用同一份成品。</li><li>控制類變更加上整合測試與指定審查者。</li><li>閘門結果與成品雜湊一起記錄，作為部署稽核的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時常用工具版本：pytest 9.2.0、ruff 0.17.6、mypy 2.4.1。GitHub Actions 等平台提供成品證明（artifact attestations），可用來證明成品由指定工作流程建置。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>一個 PR 同時修改 README.md 與 src/bms/control/setpoint.py，風險等級是什麼？</p><details><summary>看解答</summary><p>control。risk_of() 先檢查是否有控制程式，有就直接判為最高等級；混合變更以最高風險為準。</p></details></li><li><p>為什麼「尚未執行」也要阻擋，而不是視為通過？</p><details><summary>看解答</summary><p>缺少結果可能是工作流程設定錯誤或檢查被跳過。把未執行當成通過，會讓設定錯誤悄悄放行；明確要求每一項都有結果才安全。</p></details></li><li><p>若想讓文件變更也跑拼字檢查，要怎麼改？</p><details><summary>看解答</summary><p>在 GATES['docs'] 加入 'spellcheck'，並讓 CI 產生對應的結果。所有等級的必過項目集中在一個字典，修改與審查都容易。</p></details></li><li><p>成品雜湊不一致時，應該重新跑測試還是直接阻擋？</p><details><summary>看解答</summary><p>直接阻擋並調查原因。雜湊不一致代表部署流程中有東西改了成品，可能是重新建置的不確定性，也可能是被竄改；重跑測試只會掩蓋問題。</p></details></li><li><p>CI 取得變更檔案的指令失敗，changed 變成空清單。decide([], {"lint": True}, h, h) 會得到什麼？</p><details><summary>看解答</summary><p>實際結果是 ('docs', '通過，可以部署')。risk_of() 的 any() 遇到空清單回傳 False，all() 遇到空清單卻回傳 True，所以空清單被判成風險最低的 docs，只跑 lint 就放行。這是「失敗時放行」：取資料的步驟出錯，門檻反而降低。修正方式是在 risk_of() 開頭加上 if not changed: return "control"，或直接拋出例外讓 CI 失敗；判斷不出來時，應該走最嚴格的路線。</p></details></li></ol></section><!-- extension:end -->
+成品被替換      風險 normal  → 阻擋：測試的成品與要部署的成品雜湊不同</code></pre><h3>工程現場案例：修改冰機寫入邏輯的 PR，只跑了單元測試就部署</h3><p>某專案所有 PR 都使用同一套檢查。一個修改冰機設定點寫入邏輯的 PR 通過單元測試後直接部署，但單元測試用的是 mock，沒有發現寫入的暫存器位址錯誤。若依風險分級，控制程式必須再通過整合測試（接模擬器或測試設備）與人工審查。</p><p>另一個常見漏洞是「測的和部署的不是同一份」：CI 測試完後，部署腳本又重新建置一次，或成品在傳遞過程被替換。比對成品雜湊可以確保部署的就是通過測試的那一份。</p><ol><li>依目錄或標籤定義風險等級，對應必過項目，寫成可審查的設定。</li><li>建置一次、產生成品雜湊，後續所有測試與部署都使用同一份成品。</li><li>控制類變更加上整合測試與指定審查者。</li><li>閘門結果與成品雜湊一起記錄，作為部署稽核的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時常用工具版本：pytest 9.2.0、ruff 0.17.6、mypy 2.4.1。GitHub Actions 等平台提供成品證明（artifact attestations），可用來證明成品由指定工作流程建置。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a></li><li>Python 3.15.0 已於 2026-10-09 正式發布，依 PEP 790 先有約兩年 bugfix，安全修正到約 2031-10；3.16 預計 2027 年 10 月發布（PEP 826），目前仍是預發布版。正文範例專案（範例程式碼/ci_quality_gate）已於 2026-11-30 改為 3.14、3.15 兩條必過 lane，加上 3.16-dev 的非阻擋預覽 lane。 <a href="https://peps.python.org/pep-0790/">來源：PEP 790：Python 3.15 發布時程</a> <a href="https://www.python.org/downloads/release/python-3150/">來源：python.org：Python 3.15.0 發布頁</a> <a href="https://peps.python.org/pep-0826/">來源：PEP 826：Python 3.16 發布時程</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>一個 PR 同時修改 README.md 與 src/bms/control/setpoint.py，風險等級是什麼？</p><details><summary>看解答</summary><p>control。risk_of() 先檢查是否有控制程式，有就直接判為最高等級；混合變更以最高風險為準。</p></details></li><li><p>為什麼「尚未執行」也要阻擋，而不是視為通過？</p><details><summary>看解答</summary><p>缺少結果可能是工作流程設定錯誤或檢查被跳過。把未執行當成通過，會讓設定錯誤悄悄放行；明確要求每一項都有結果才安全。</p></details></li><li><p>若想讓文件變更也跑拼字檢查，要怎麼改？</p><details><summary>看解答</summary><p>在 GATES['docs'] 加入 'spellcheck'，並讓 CI 產生對應的結果。所有等級的必過項目集中在一個字典，修改與審查都容易。</p></details></li><li><p>成品雜湊不一致時，應該重新跑測試還是直接阻擋？</p><details><summary>看解答</summary><p>直接阻擋並調查原因。雜湊不一致代表部署流程中有東西改了成品，可能是重新建置的不確定性，也可能是被竄改；重跑測試只會掩蓋問題。</p></details></li><li><p>CI 取得變更檔案的指令失敗，changed 變成空清單。decide([], {"lint": True}, h, h) 會得到什麼？</p><details><summary>看解答</summary><p>實際結果是 ('docs', '通過，可以部署')。risk_of() 的 any() 遇到空清單回傳 False，all() 遇到空清單卻回傳 True，所以空清單被判成風險最低的 docs，只跑 lint 就放行。這是「失敗時放行」：取資料的步驟出錯，門檻反而降低。修正方式是在 risk_of() 開頭加上 if not changed: return "control"，或直接拋出例外讓 CI 失敗；判斷不出來時，應該走最嚴格的路線。</p></details></li><li><p>正文範例的 check_runtime_matrix(stable, latest, preview) 中，若 3.15 正式發布後忘了更新矩陣，分別呼叫 ('3.14', '3.15', '3.15-dev') 與 ('3.14', '3.15-dev', '3.16-dev')，GateReport 會不會通過？</p><details><summary>看解答</summary><p>第一組會通過：只有 preview_runtime 失敗，但它是 blocking=False，只留下預警。第二組不通過：latest_runtime 的 "3.15-dev" 含有 -dev，被判為失敗且它是 blocking=True，整份報告 passed 為 False（已實際執行驗證）。重點是：版本正式發布後要移到必過的 lane；留在 continue-on-error 的 preview lane，等於「宣稱支援卻從不擋關」。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -731,7 +741,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       matrix: [
         ["matrix-stable", "Matrix", "Stable runtime lane 是正式交付基準", "此例以 3.14 作為部署基準。CI 要列出全部宣稱支援的版本。", "python-version: 3.14", "production baseline is clear."],
-        ["matrix-beta", "Matrix", "依支援範圍決定 3.15 的發布條件", "Python 3.15 已正式發布。已承諾支援時，它必須通過；若仍在評估，可另設試行工作。", "python-version: ['3.13', '3.14', '3.15']", "advertised runtime support is verified."],
+        ["matrix-beta", "Matrix", "正式版必過、預發布版只預警", "Python 3.15 已於 2026-10-09 正式發布，範例把它列為必過的 blocking lane；下一版 3.16 仍是 alpha，以 3.16-dev 試行並設 continue-on-error。版本正式發布後要把它移出 preview lane，否則宣稱支援的版本其實沒被擋關。", "python-version: ['3.14', '3.15', '3.16-dev']", "advertised runtime support is verified."],
         ["matrix-os", "Matrix", "OS matrix 要跟部署環境對齊", "Linux service、Windows tool、macOS desktop package 的 matrix 不應完全相同。", "runs-on: ubuntu-latest", "CI reflects deployment target."],
         ["matrix-dependency", "Matrix", "Dependency matrix 不要無限制膨脹", "只挑風險最高的 Python 與 dependency 組合，避免 CI 太慢失去回饋價值。", "minimum + deployed + supported target", "feedback remains practical."]
       ],
@@ -756,7 +766,7 @@ if __name__ == &quot;__main__&quot;:
       sample: [
         ["sample-compile", "Sample", "範例執行 py_compile gate", "run_ci_gate.py 會編譯 src 與 scripts，先排除語法錯誤。", "run_py_compile(paths)", "compile gate passes."],
         ["sample-tests", "Sample", "範例執行 unittest gate", "範例測試 coverage policy、matrix policy、non-blocking failure 與 pipeline fail-fast。", "python -m unittest discover -s tests -v", "unit gate passes."],
-        ["sample-workflow", "Sample", "範例檢查 workflow contract", "workflow contract 會確認 trigger、stable/beta matrix、compile 與 test token。", "check_workflow_contract(path)", "workflow contract is present."],
+        ["sample-workflow", "Sample", "範例檢查 workflow contract", "workflow contract 會確認 trigger、stable／latest／preview matrix（3.14、3.15、3.16-dev）、compile 與 test token。", "check_workflow_contract(path)", "workflow contract is present."],
         ["sample-evidence", "Sample", "範例輸出 evidence manifest", "ci_gate_evidence.json 保存版本、commit、每個 gate 結果與 blocking 狀態。", "build_release_evidence(report)", "release evidence is written."]
       ]
     };

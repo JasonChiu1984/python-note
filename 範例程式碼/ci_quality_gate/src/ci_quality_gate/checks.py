@@ -77,18 +77,22 @@ def check_coverage_policy(covered_items: int, total_items: int, floor: int = 80)
     return CheckResult("coverage_policy", passed, f"coverage model {percent}% >= {floor}%")
 
 
-def check_runtime_matrix(stable: str, beta: str) -> tuple[CheckResult, CheckResult]:
+def check_runtime_matrix(stable: str, latest: str, preview: str) -> tuple[CheckResult, CheckResult, CheckResult]:
+    # stable、latest 是已正式發布且宣稱支援的版本，失敗就擋下發布；
+    # preview 是下一版的預發布（例如 3.16 alpha），只產生相容性預警。
     stable_ok = stable.startswith("3.14")
-    beta_ok = beta.startswith("3.15")
+    latest_ok = latest.startswith("3.15") and "-dev" not in latest
+    preview_ok = preview.startswith("3.16")
     return (
         CheckResult("stable_runtime", stable_ok, f"stable runtime lane {stable}", blocking=True),
-        CheckResult("beta_runtime", beta_ok, f"beta preview lane {beta}", blocking=False),
+        CheckResult("latest_runtime", latest_ok, f"latest release lane {latest}", blocking=True),
+        CheckResult("preview_runtime", preview_ok, f"pre-release preview lane {preview}", blocking=False),
     )
 
 
 def check_workflow_contract(path: Path) -> CheckResult:
     text = path.read_text(encoding="utf-8")
-    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15-dev", "compile", "test"]
+    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15", "3.16-dev", "compile", "test"]
     missing = [item for item in required if item not in text]
     if missing:
         return CheckResult("workflow_contract", False, f"missing workflow tokens: {', '.join(missing)}")
@@ -108,5 +112,5 @@ def evaluate_gate(project_root: Path, version: str, commit: str) -> GateReport:
         check_coverage_policy(covered_items=9, total_items=10, floor=80),
         check_workflow_contract(project_root / ".github" / "workflows" / "python-ci.yml"),
     ]
-    results.extend(check_runtime_matrix(stable="3.14", beta="3.15-dev"))
+    results.extend(check_runtime_matrix(stable="3.14", latest="3.15", preview="3.16-dev"))
     return GateReport(version=version, commit=commit, results=tuple(results))
