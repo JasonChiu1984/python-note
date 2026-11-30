@@ -71,15 +71,25 @@ def run_profile(function_name: str, fn: Callable[[], T], top_n: int = 5) -> Prof
 
 
 def run_memory_snapshot(function_name: str, fn: Callable[[], dict[str, float]]) -> MemoryReport:
-    tracemalloc.start()
+    """Measure Python allocations made by fn() only.
+
+    If tracing is already on (PYTHONTRACEMALLOC or an outer tool), keep it on and
+    report the increase over the starting point instead of stopping it.
+    """
+    started_here = not tracemalloc.is_tracing()
+    if started_here:
+        tracemalloc.start()
+    start_current, _ = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
     try:
         result = fn()
         current, peak = tracemalloc.get_traced_memory()
     finally:
-        tracemalloc.stop()
+        if started_here:
+            tracemalloc.stop()
     return MemoryReport(
         function_name=function_name,
-        current_kib=round(current / 1024, 3),
-        peak_kib=round(peak / 1024, 3),
+        current_kib=round(max(current - start_current, 0) / 1024, 3),
+        peak_kib=round(max(peak - start_current, 0) / 1024, 3),
         result_size=len(result),
     )

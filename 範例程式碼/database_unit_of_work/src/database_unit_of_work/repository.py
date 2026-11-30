@@ -29,11 +29,13 @@ class NoteRepository:
         ).fetchall()
         return [self._map_row(row) for row in rows]
 
-    def mark_done(self, note_id: int) -> None:
-        self._conn.execute(
-            "UPDATE notes SET status = 'done' WHERE id = ?",
+    def mark_done(self, note_id: int) -> bool:
+        """Return True only when an open note actually changed to done."""
+        cursor = self._conn.execute(
+            "UPDATE notes SET status = 'done' WHERE id = ? AND status = 'open'",
             (note_id,),
         )
+        return cursor.rowcount == 1
 
     @staticmethod
     def _map_row(row: sqlite3.Row) -> Note:

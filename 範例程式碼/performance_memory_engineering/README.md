@@ -33,6 +33,8 @@ python3 scripts/run_performance_smoke.py
 | max_peak_kib | `512` | Python allocation peak 預算 |
 | profile_top_n | `5` | profile report 保留的 top function 數 |
 
+這四個值放在 `pyproject.toml` 的 `[tool.performance_memory_engineering]`，`scripts/run_performance_smoke.py` 用 `tomllib` 讀取並寫進 evidence 的 `settings`；多了或少了鍵都會直接停止。`PerformanceBudget` 拒絕 NaN、無限大、0 與負數門檻。
+
 ## Verification
 
 成功時會輸出：
@@ -47,10 +49,18 @@ performance memory smoke passed: benchmark + profile + tracemalloc + budget
 performance_evidence.json
 ```
 
+## 2026-11-30 修正紀錄
+
+- 舊版 smoke 呼叫 `evaluate_budget(candidate, baseline, ...)`，把參數傳反：算出的是「慢版 ÷ 快版」，實測約 1.9，超過 1.15 而讓 smoke 永遠失敗（換台更快的機器也一樣）。`evaluate_budget()` 現在只接受關鍵字參數，傳反會在呼叫時丟 `TypeError`。
+- 舊版遇到 NaN 中位數或 NaN 門檻時，`NaN > 1.15` 為 False，預算會被判為通過；現在丟 `ValueError`。
+- 舊版 smoke 寫死 `build_dataset(1600)` 與門檻，沒有讀 `pyproject.toml`；現在設定、README 與實際執行一致（1200 筆）。
+- `run_memory_snapshot()` 在外層已啟用 tracemalloc（例如 `PYTHONTRACEMALLOC=1`）時，不再把外層的追蹤關掉，改報告從起點增加的量。
+
 ## Troubleshooting
 
 | 問題 | 處理方式 |
 |---|---|
+| smoke 一直報 latency ratio 超標 | 先確認 baseline／candidate 沒有傳反（ratio 應為 candidate ÷ baseline），再看機器負載與門檻 |
 | benchmark 浮動 | 增加 iterations、固定資料集、使用 median |
 | optimized 結果錯誤 | 先比對 slow path 與 optimized path 輸出 |
 | profile 找不到熱點 | 增加 workload 或改用更接近 production 的資料分布 |
