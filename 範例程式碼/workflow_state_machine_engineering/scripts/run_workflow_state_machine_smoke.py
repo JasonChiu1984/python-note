@@ -21,14 +21,18 @@ def main() -> None:
     engine.apply(delayed, "validate", operator="qa")
     engine.apply(delayed, "approve", operator="lead")
     engine.enforce_timeout(delayed, operator="system", reason="deadline exceeded")
+    expired_state = delayed.state
+    engine.apply(delayed, "manual_review", operator="ops", reason="deadline exceeded")
 
     completed = engine.audit_report(success)
     compensated = engine.audit_report(failed)
     expired = engine.audit_report(delayed)
     assert completed["state"] == "completed"
     assert compensated["state"] == "compensated"
-    assert expired["state"] == "expired"
-    print("workflow state machine smoke passed: transition + compensation + timeout + audit")
+    assert expired_state == "expired"
+    assert expired["state"] == "manual_review"
+    assert [record["event"] for record in expired["history"]][-2:] == ["timeout", "manual_review"]
+    print("workflow state machine smoke passed: transition + compensation + timeout + manual review + audit")
 
 
 if __name__ == "__main__":

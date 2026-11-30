@@ -53,6 +53,10 @@
   {
    "q": "一個已經 done 的 Workflow 再呼叫 fire(\"approve\") 會怎樣？如果要讓同一批變更重跑，應該怎麼做？",
    "a": "<p>會丟出 ValueError：「狀態 done 不接受事件 approve」，state 仍是 done、log 不增加。終點狀態不應該再被重新啟用，重跑要建立新的 Workflow（新的執行編號），並在日誌中連結到前一次執行，才能分辨兩次各改了什麼。</p>"
+  },
+  {
+   "q": "範例專案的 WorkflowEngine 設 timeout_step=2。一個流程依序 validate、approve、execute_fail（reason=\"device busy\"），補償前排程呼叫了 enforce_timeout()。這時狀態是什麼？還能 compensate 嗎？要怎麼交接？",
+   "a": "<p>execute_fail 後 step 為 3，failed 不在 enforce_timeout() 的略過集合中，所以狀態變成 expired。之後 <code>apply(flow, \"compensate\", ...)</code> 會丟出 WorkflowTimeoutError，只剩 <code>apply(flow, \"manual_review\", operator=\"ops\", reason=...)</code> 可用；最終狀態 manual_review、compensation_count 為 0，歷程為 validate → approve → execute_fail → timeout → manual_review（已實際執行驗證）。</p><p>這代表已經對設備做過的預約或寫入還沒有回復，接手的人要依歷程手動補償。若希望失敗後一定先補償，可把 failed 也加進略過集合，或給補償另設較長的期限；但補償本身也可能卡住，所以仍需要逾時與人工接手。修正前的範例在 expired 時連 manual_review 都會被拒絕，流程會永遠停在 expired。</p>"
   }
  ],
  "diagrams": [

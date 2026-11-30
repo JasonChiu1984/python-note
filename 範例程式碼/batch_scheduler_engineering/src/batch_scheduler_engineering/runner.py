@@ -75,6 +75,8 @@ class BatchJobRunner:
             backfill_mode=backfill_from is not None,
         )
         start_from = backfill_from if backfill_from is not None else self.get_checkpoint(job) + 1
+        # The runner keeps every dead letter for operators; a report lists only this run's.
+        first_dead_letter = len(self._dead_letters)
         try:
             for item in items:
                 if item < start_from:
@@ -83,7 +85,7 @@ class BatchJobRunner:
         finally:
             self.release_lease(job, worker_id)
         result = asdict(report)
-        result["dead_letters"] = self.dead_letters()
+        result["dead_letters"] = self._dead_letters[first_dead_letter:]
         return result
 
     def _handle_item(self, job: JobConfig, item: int, handler, report: SchedulerReport) -> None:
@@ -111,5 +113,5 @@ class BatchJobRunner:
                         "reason": str(exc),
                     }
                 )
-                report.dead_letter_count = len(self._dead_letters)
+                report.dead_letter_count += 1
                 return

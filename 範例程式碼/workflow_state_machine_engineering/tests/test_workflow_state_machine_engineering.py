@@ -50,6 +50,21 @@ class WorkflowStateMachineEngineeringTests(unittest.TestCase):
         with self.assertRaises(WorkflowTimeoutError):
             self.engine.apply(flow, "execute_success", operator="runner")
 
+    def test_expired_workflow_hands_off_to_manual_review(self) -> None:
+        flow = self.engine.start("wf-006", payload_ready=True)
+        self.engine.apply(flow, "validate", operator="qa")
+        self.engine.apply(flow, "approve", operator="lead")
+        self.engine.enforce_timeout(flow, operator="system", reason="deadline exceeded")
+        self.engine.enforce_timeout(flow, operator="system", reason="deadline exceeded")
+        self.engine.apply(flow, "manual_review", operator="ops", reason="call site engineer")
+        report = self.engine.audit_report(flow)
+        self.assertEqual(report["state"], "manual_review")
+        self.assertEqual(report["manual_review_reason"], "call site engineer")
+        self.assertEqual(
+            [record["event"] for record in report["history"]],
+            ["validate", "approve", "timeout", "manual_review"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
