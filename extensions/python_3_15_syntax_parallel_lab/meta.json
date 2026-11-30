@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "min_python": [
   3,
   15
@@ -49,6 +49,28 @@
   {
    "q": "為什麼這支程式不能用 try: … except SyntaxError 讓 3.14 也能執行？",
    "a": "<p>SyntaxError 發生在剖析整個檔案時，任何程式碼都還沒執行，try 區塊根本不會被執行到。要相容舊版，只能把新語法放在另一個模組並依版本決定是否匯入。</p>"
+  },
+  {
+   "q": "若把 update_setpoint() 的第一個判斷改成 if not value: return \"未提供 → 保持原值\"，update_setpoint()、update_setpoint(None)、update_setpoint(0.0) 各得到什麼？",
+   "a": "<p>CPython 3.15.2 實測依序為「設為 MISSING」、「未提供 → 保持原值」、「未提供 → 保持原值」。sentinel 物件本身是真值，所以沒傳參數反而落到最後的設定分支；None 與 0.0 都是假值，0.0 °C 這個合法設定值會被當成沒傳。判斷 sentinel 與 None 一律用 is。</p>"
+  },
+  {
+   "q": "把合併寫成 {**d for d in reversed(defaults)}，結果是什麼？",
+   "a": "<p>{'scale': 1.0, 'unit': 'degC'}（CPython 3.15.2 實測）。反轉後第 1 層全域預設最後套用，蓋掉了單一設備的 0.1。多層設定的清單順序就是優先序，應在測試中固定下來。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "多層預設值的合併順序",
+   "file": "diagram-layer-merge.svg",
+   "caption": "對應範例的 defaults 與案例步驟 2、3：{**d for d in defaults} 依清單順序逐層套用，同名鍵由後面的層覆蓋，合併後再轉成 frozendict 防止執行期被改。清單順序就是優先序，反轉後 scale 會變回 1.0（CPython 3.15.2 實測）。"
+  },
+  {
+   "kind": "flow",
+   "title": "update_setpoint() 的三種輸入",
+   "file": "diagram-sentinel-flow.svg",
+   "caption": "對應範例的 update_setpoint()：先以 is MISSING 判斷「沒傳」，再以 is None 判斷「明確清除」，其餘才是數值。改用 if not value 會把 0.0 °C 當成沒傳，而 sentinel 本身是真值，反而走到「設為 MISSING」。"
   }
  ]
 }

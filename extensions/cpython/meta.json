@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁比較了多種打包方案。本節示範最輕量的一種：標準函式庫內建的 zipapp，把一個小工具打包成單一 .pyz 檔，並揭露一個常被忽略的細節：結束碼。",
  "example_title": "用 zipapp 打包單檔工具",
  "example_desc": "zipapp.create_archive() 把整個套件目錄壓成 .pyz，並寫入 shebang 與進入點。zipapp 產生的 __main__.py 只會呼叫 main()，不會把回傳值當成結束碼，所以範例在 main() 裡用 sys.exit() 明確設定。",
@@ -49,6 +49,28 @@
   {
    "q": "如果工具依賴 pymodbus 這種純 Python 套件，要怎麼放進 .pyz？",
    "a": "<p>先 pip install pymodbus --target 來源目錄，再建立 .pyz。純 Python 套件可以從 zip 匯入；含 C 擴充的套件（例如部分加密或數值套件）無法直接從 zip 載入，需要改用 shiv 等會解壓到快取目錄的工具。</p>"
+  },
+  {
+   "q": "呼叫 zipapp.create_archive() 時沒給 main=，來源目錄裡也沒有 __main__.py，會發生什麼？",
+   "a": "<p>建立時就丟出 zipapp.ZipAppError: Archive has no entry point（已實際執行驗證），不會產生一個無法執行的 .pyz。要嘛傳 main=\"套件.模組:函式\"，要嘛自己在來源目錄放 __main__.py；後者可以直接寫 raise SystemExit(main())，把回傳值轉成結束碼。</p>"
+  },
+  {
+   "q": "用 zipfile 讀出範例 .pyz 裡自動產生的 __main__.py，內容是什麼？",
+   "a": "<p>只有三行：編碼註解 # -*- coding: utf-8 -*-、import pointcheck.cli、pointcheck.cli.main()（已實際執行驗證）。最後一行沒有把回傳值交給 sys.exit()，這就是 main() 回傳 1 時結束碼仍是 0 的原因。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "zipapp 從建置到結束碼",
+   "file": "diagram-zipapp-build-run.svg",
+   "caption": "對應範例：create_archive() 產生的 .pyz 是一行 shebang 加上 zip，自動產生的 __main__.py 只有 import 與呼叫 main() 兩行，回傳值會被丟棄，所以 cli.py 用 sys.exit() 設定結束碼，排程才分得出成功與失敗。"
+  },
+  {
+   "kind": "flow",
+   "title": "現場小工具的打包方式選擇",
+   "file": "diagram-packaging-choice.svg",
+   "caption": "對應案例步驟與練習：目標機器沒有 Python 才需要 PyInstaller／Nuitka；含 C 擴充改用 shiv／pex；只有標準函式庫或純 Python 相依時，用 zipapp 產生單一 .pyz。每條路最後都要在目標版本上驗證結束碼。"
   }
  ]
 }

@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "requires": [
   "fastapi",
   "httpx"
@@ -49,6 +49,28 @@
   {
    "q": "若兩個請求在同一毫秒內都帶正確的 If-Match 到達，範例能保證只有一個成功嗎？",
    "a": "<p>不能。範例的「比對版本再更新」不是原子操作，在多工作者或多執行緒部署下仍有競態。正式環境要靠資料庫的條件更新（UPDATE … WHERE version = ?）或鎖來保證。</p>"
+  },
+  {
+   "q": "送出 PUT /chillers/CH-01/setpoint、本文 value 為 25.0、沒帶 If-Match，會回 428 還是 422？改送到不存在的 CH-99 呢？",
+   "a": "<p>兩者都回 422（已實際執行驗證）。Setpoint 的範圍驗證由 FastAPI 在呼叫 write() 之前完成，本文不合法時 write() 根本不會執行，裡面的 404 與 428 檢查也就輪不到。若 API 文件承諾「缺 If-Match 一律 428」，要知道這個順序只在本文合法時成立。</p>"
+  },
+  {
+   "q": "承上題，回 422 的那次請求有沒有呼叫 get_store()？這對正式環境有什麼影響？",
+   "a": "<p>有。把 get_store 換成會計數的替身後實測，422 的請求仍呼叫了 1 次：FastAPI 先解析所有參數與相依，再一起回報驗證錯誤。若正式的 get_store() 每次都開資料庫或閘道器連線，無效請求也會占用連線；應改用帶 yield 的相依在回應後釋放資源，或讓連線延到真正讀寫時才建立。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "PUT 設定點的檢查順序",
+   "file": "diagram-put-check-order.svg",
+   "caption": "對應範例的 write()：本文範圍驗證在 write() 之前完成，所以 25.0 不論有沒有 If-Match、冰機存不存在都回 422；通過後才依序檢查 404、428、412，全部通過才更新版本並回新 ETag。"
+  },
+  {
+   "kind": "architecture",
+   "title": "以相依注入隔離設備",
+   "file": "diagram-dependency-override.svg",
+   "caption": "對應範例的 get_store() 與 __main__：路由只透過 Depends 取得儲存物件。正式環境連資料庫或 BACnet 閘道器；測試以 dependency_overrides 換成記憶體 Store，TestClient 在同一程序內送請求，不會寫到冰機。"
   }
  ]
 }
