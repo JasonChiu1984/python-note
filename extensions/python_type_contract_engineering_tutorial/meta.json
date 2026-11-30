@@ -57,6 +57,10 @@
   {
    "q": "scale 收到字串 \"0.1\" 時，math.isfinite(\"0.1\") 會丟出 TypeError 嗎？",
    "a": "<p>不會執行到。條件用 or 串接且 not isinstance(scale, (int, float)) 放在最前面，字串在第一個條件就成立，後面的 isfinite 被短路略過。實際結果是「scale 必須是非零的有限數值，收到 '0.1'」。如果把 isfinite 放在型別檢查之前，就會在邊界函式內丟出 TypeError，破壞「收集所有錯誤再一次回報」的設計。</p>"
+  },
+  {
+   "q": "本頁範例專案的 <code>validate_payload()</code> 收到 <code>device_id=None</code>、<code>value=True</code>（其他欄位正常）的 payload。2026-11-30 修正前會怎樣？<code>GatewayService.evaluate()</code> 會告警嗎？修正後呢？",
+   "a": "<p>修正前：文字欄位一律 <code>str()</code> 轉型，None 變成字串 <code>'None'</code>，通過「非空白」檢查；<code>isinstance(True, (int, float))</code> 為 True，value 變成 1.0。結果是一筆 <code>SensorReading(device_id='None', value=1.0, status=OK)</code>，1.0 °C 低於 38 °C 門檻，evaluate() 回傳 None：一筆來源不明、數值錯誤的讀值被當成正常資料，沒有任何告警。</p><p>修正後：先檢查文字欄位必須是 str、value 與 timestamp 不可為 bool，丟出 <code>ValueError: payload keys must be strings: device_id</code>（已實際執行驗證）。同一次修正也把安全範圍改成與 README 一致的 0–50 °C（原程式寫 100），並在時間戳比閘道時鐘新超過 5 秒時觸發 fail-safe。</p>"
   }
  ],
  "diagrams": [

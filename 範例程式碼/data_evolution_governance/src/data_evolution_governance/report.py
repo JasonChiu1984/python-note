@@ -12,7 +12,7 @@ def write_migration_report(
     manifest: MigrationManifest,
     summary: MigrationSummary,
     preflight_issues: list[str],
-) -> None:
+) -> dict[str, object]:
     payload = {
         "manifest": {
             "from_version": manifest.from_version,
@@ -22,11 +22,15 @@ def write_migration_report(
         },
         "summary": {
             "upgraded": summary.upgraded,
+            "already_current": summary.already_current,
             "skipped": summary.skipped,
             "drifted": summary.drifted,
             "last_processed_id": summary.last_processed_id,
             "rollback_validated": summary.rollback_validated,
         },
         "preflight_issues": preflight_issues,
+        # manifest 的 contract_condition：舊版 reader 驗證通過、零漂移、預檢無問題。
+        "contract_ready": summary.rollback_validated and summary.drifted == 0 and not preflight_issues,
     }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return payload

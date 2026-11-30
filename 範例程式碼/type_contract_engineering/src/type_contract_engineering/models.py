@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TypedDict
 
+# 與 README、pyproject.toml 的 temperature_range_c 一致；NaN 與 ±inf 也會落在範圍外。
+TEMPERATURE_RANGE_C = (0.0, 50.0)
+
 
 class ReadingStatus(str, Enum):
     OK = "ok"
@@ -40,7 +43,8 @@ class SensorReading:
             raise ValueError("point is required")
         if self.unit != "C":
             raise ValueError("only Celsius readings are supported in this sample")
-        if not 0 <= self.value <= 100:
+        low, high = TEMPERATURE_RANGE_C
+        if not low <= self.value <= high:
             raise ValueError("temperature reading is outside the safety envelope")
         if self.timestamp <= 0:
             raise ValueError("timestamp must be positive")

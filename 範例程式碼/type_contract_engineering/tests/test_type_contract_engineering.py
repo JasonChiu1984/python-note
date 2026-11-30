@@ -63,6 +63,35 @@ class TypeContractEngineeringTests(unittest.TestCase):
         self.assertIn('"schema_version": "1.0"', text)
         self.assertIn('"fail_safe_checked": true', text)
 
+    def test_text_fields_are_not_coerced(self) -> None:
+        for key, bad in (("device_id", None), ("schema_version", 1.0), ("point", ["AI_Temp_Supply"])):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, f"must be strings: {key}"):
+                    validate_payload({**BASE_PAYLOAD, key: bad})
+
+    def test_bool_is_not_a_number_or_timestamp(self) -> None:
+        with self.assertRaisesRegex(ValueError, "value must be numeric"):
+            validate_payload({**BASE_PAYLOAD, "value": True})
+        with self.assertRaisesRegex(ValueError, "timestamp must be an integer"):
+            validate_payload({**BASE_PAYLOAD, "timestamp": True})
+
+    def test_range_matches_documented_envelope(self) -> None:
+        self.assertEqual(validate_payload({**BASE_PAYLOAD, "value": 50}).value, 50.0)
+        for bad in (50.1, -0.1, float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                with self.assertRaisesRegex(ValueError, "safety envelope"):
+                    validate_payload({**BASE_PAYLOAD, "value": bad})
+
+    def test_future_timestamp_beyond_skew_requires_fail_safe(self) -> None:
+        service = GatewayService(publisher=InMemoryAlarmPublisher(), max_future_skew_seconds=5)
+        within = validate_payload({**BASE_PAYLOAD, "timestamp": 1778673605})
+        self.assertIsNone(service.evaluate(within, now_epoch=1778673600))
+        ahead = validate_payload({**BASE_PAYLOAD, "timestamp": 1778677200})
+        event = service.evaluate(ahead, now_epoch=1778673600)
+        self.assertIsNotNone(event)
+        self.assertTrue(event.fail_safe_required)
+        self.assertIn("ahead of gateway clock", event.message)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ REQUIRED_PAYLOAD_KEYS = {
     "timestamp",
     "status",
 }
+TEXT_PAYLOAD_KEYS = ("schema_version", "device_id", "point", "unit", "status")
 
 
 @dataclass(frozen=True)
@@ -43,21 +44,26 @@ def validate_payload(payload: dict[str, Any]) -> SensorReading:
     missing = sorted(REQUIRED_PAYLOAD_KEYS.difference(payload))
     if missing:
         raise ValueError(f"missing payload keys: {', '.join(missing)}")
-    if not isinstance(payload["value"], (int, float)):
+    # str() 會把 None 變成 "None"、把串列變成 "['x']"，所以文字欄位先檢查型別，不做轉型。
+    wrong_text = sorted(key for key in TEXT_PAYLOAD_KEYS if not isinstance(payload[key], str))
+    if wrong_text:
+        raise ValueError(f"payload keys must be strings: {', '.join(wrong_text)}")
+    # bool 是 int 的子類別：不排除的話 True 會變成 1.0°C 或 epoch 1。
+    if isinstance(payload["value"], bool) or not isinstance(payload["value"], (int, float)):
         raise ValueError("value must be numeric")
-    if not isinstance(payload["timestamp"], int):
+    if isinstance(payload["timestamp"], bool) or not isinstance(payload["timestamp"], int):
         raise ValueError("timestamp must be an integer epoch second")
     try:
-        status = ReadingStatus(str(payload["status"]))
+        status = ReadingStatus(payload["status"])
     except ValueError as exc:
         raise ValueError("status must be ok, stale, or fault") from exc
     typed_payload: ReadingPayload = {
-        "schema_version": str(payload["schema_version"]),
-        "device_id": str(payload["device_id"]),
-        "point": str(payload["point"]),
+        "schema_version": payload["schema_version"],
+        "device_id": payload["device_id"],
+        "point": payload["point"],
         "value": float(payload["value"]),
-        "unit": str(payload["unit"]),
-        "timestamp": int(payload["timestamp"]),
+        "unit": payload["unit"],
+        "timestamp": payload["timestamp"],
         "status": status.value,
     }
     return SensorReading(

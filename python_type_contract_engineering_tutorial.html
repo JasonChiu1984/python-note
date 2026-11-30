@@ -206,6 +206,7 @@ REQUIRED_PAYLOAD_KEYS = {
     "timestamp",
     "status",
 }
+TEXT_PAYLOAD_KEYS = ("schema_version", "device_id", "point", "unit", "status")
 
 
 @dataclass(frozen=True)
@@ -232,21 +233,26 @@ def validate_payload(payload: dict[str, Any]) -&gt; SensorReading:
     missing = sorted(REQUIRED_PAYLOAD_KEYS.difference(payload))
     if missing:
         raise ValueError(f"missing payload keys: {', '.join(missing)}")
-    if not isinstance(payload["value"], (int, float)):
+    # str() 會把 None 變成 "None"、把串列變成 "['x']"，所以文字欄位先檢查型別，不做轉型。
+    wrong_text = sorted(key for key in TEXT_PAYLOAD_KEYS if not isinstance(payload[key], str))
+    if wrong_text:
+        raise ValueError(f"payload keys must be strings: {', '.join(wrong_text)}")
+    # bool 是 int 的子類別：不排除的話 True 會變成 1.0°C 或 epoch 1。
+    if isinstance(payload["value"], bool) or not isinstance(payload["value"], (int, float)):
         raise ValueError("value must be numeric")
-    if not isinstance(payload["timestamp"], int):
+    if isinstance(payload["timestamp"], bool) or not isinstance(payload["timestamp"], int):
         raise ValueError("timestamp must be an integer epoch second")
     try:
-        status = ReadingStatus(str(payload["status"]))
+        status = ReadingStatus(payload["status"])
     except ValueError as exc:
         raise ValueError("status must be ok, stale, or fault") from exc
     typed_payload: ReadingPayload = {
-        "schema_version": str(payload["schema_version"]),
-        "device_id": str(payload["device_id"]),
-        "point": str(payload["point"]),
+        "schema_version": payload["schema_version"],
+        "device_id": payload["device_id"],
+        "point": payload["point"],
         "value": float(payload["value"]),
-        "unit": str(payload["unit"]),
-        "timestamp": int(payload["timestamp"]),
+        "unit": payload["unit"],
+        "timestamp": payload["timestamp"],
         "status": status.value,
     }
     return SensorReading(
@@ -284,6 +290,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TypedDict
 
+# 與 README、pyproject.toml 的 temperature_range_c 一致；NaN 與 ±inf 也會落在範圍外。
+TEMPERATURE_RANGE_C = (0.0, 50.0)
+
 
 class ReadingStatus(str, Enum):
     OK = "ok"
@@ -320,7 +329,8 @@ class SensorReading:
             raise ValueError("point is required")
         if self.unit != "C":
             raise ValueError("only Celsius readings are supported in this sample")
-        if not 0 &lt;= self.value &lt;= 100:
+        low, high = TEMPERATURE_RANGE_C
+        if not low &lt;= self.value &lt;= high:
             raise ValueError("temperature reading is outside the safety envelope")
         if self.timestamp &lt;= 0:
             raise ValueError("timestamp must be positive")
@@ -362,15 +372,23 @@ class GatewayService:
     publisher: AlarmPublisher
     alarm_threshold_c: float = 38.0
     stale_timeout_seconds: int = 30
+    max_future_skew_seconds: int = 5
 
     def evaluate(self, reading: SensorReading, now_epoch: int) -&gt; AlarmEvent | None:
-        stale = now_epoch - reading.timestamp &gt; self.stale_timeout_seconds
-        if reading.status in {ReadingStatus.STALE, ReadingStatus.FAULT} or stale:
+        age = now_epoch - reading.timestamp
+        stale = age &gt; self.stale_timeout_seconds
+        # 時間戳比閘道時鐘還新太多：時鐘不同步時讀值「永遠不會過期」，同樣不能信任。
+        clock_skew = age &lt; -self.max_future_skew_seconds
+        if reading.status in {ReadingStatus.STALE, ReadingStatus.FAULT} or stale or clock_skew:
             event = AlarmEvent(
                 device_id=reading.device_id,
                 point=reading.point,
                 severity="critical",
-                message="reading stale or device fault; fail-safe output required",
+                message=(
+                    "timestamp ahead of gateway clock; fail-safe output required"
+                    if clock_skew
+                    else "reading stale or device fault; fail-safe output required"
+                ),
                 fail_safe_required=True,
             )
             self.publisher.publish(event)
@@ -474,6 +492,35 @@ class TypeContractEngineeringTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
         self.assertIn('"schema_version": "1.0"', text)
         self.assertIn('"fail_safe_checked": true', text)
+
+    def test_text_fields_are_not_coerced(self) -&gt; None:
+        for key, bad in (("device_id", None), ("schema_version", 1.0), ("point", ["AI_Temp_Supply"])):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, f"must be strings: {key}"):
+                    validate_payload({**BASE_PAYLOAD, key: bad})
+
+    def test_bool_is_not_a_number_or_timestamp(self) -&gt; None:
+        with self.assertRaisesRegex(ValueError, "value must be numeric"):
+            validate_payload({**BASE_PAYLOAD, "value": True})
+        with self.assertRaisesRegex(ValueError, "timestamp must be an integer"):
+            validate_payload({**BASE_PAYLOAD, "timestamp": True})
+
+    def test_range_matches_documented_envelope(self) -&gt; None:
+        self.assertEqual(validate_payload({**BASE_PAYLOAD, "value": 50}).value, 50.0)
+        for bad in (50.1, -0.1, float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                with self.assertRaisesRegex(ValueError, "safety envelope"):
+                    validate_payload({**BASE_PAYLOAD, "value": bad})
+
+    def test_future_timestamp_beyond_skew_requires_fail_safe(self) -&gt; None:
+        service = GatewayService(publisher=InMemoryAlarmPublisher(), max_future_skew_seconds=5)
+        within = validate_payload({**BASE_PAYLOAD, "timestamp": 1778673605})
+        self.assertIsNone(service.evaluate(within, now_epoch=1778673600))
+        ahead = validate_payload({**BASE_PAYLOAD, "timestamp": 1778677200})
+        event = service.evaluate(ahead, now_epoch=1778673600)
+        self.assertIsNotNone(event)
+        self.assertTrue(event.fail_safe_required)
+        self.assertIn("ahead of gateway clock", event.message)
 
 
 if __name__ == "__main__":
@@ -681,7 +728,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.11 以上（typing.NotRequired），無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>OK   Point(name=&#x27;SAT&#x27;, addr=0, datatype=&#x27;int16&#x27;, scale=0.1)
 OK   Point(name=&#x27;KW&#x27;, addr=100, datatype=&#x27;float32&#x27;, scale=1.0)
 FAIL 未知欄位 [&#x27;units&#x27;]；addr 必須是 0–65535 的整數，收到 &#x27;1&#x27;；datatype 必須是 [&#x27;float32&#x27;, &#x27;int16&#x27;, &#x27;uint16&#x27;]，收到 &#x27;int32&#x27;
-FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必須是非零的有限數值，收到 0</code></pre><h3>工程現場案例：點位匯入只回報第一個錯誤，修了十次才成功</h3><p>某匯入工具在遇到第一個錯誤時就丟出例外。一份 300 列的點位表有 12 處錯誤，使用者每修一處就要重新上傳一次。改成收集該列所有錯誤後一次回報，使用者一次就能看到全部問題。</p><p>另一個常見問題是 addr 欄位收到字串 "1" 或布林值 True。若不嚴格檢查，"1" 可能在某處被隱式轉換、True 則等於 1，最後讀錯暫存器。範例對這兩種情況都會明確拒絕。</p><ol><li>外部資料的形狀寫成 TypedDict 或 Pydantic 模型，作為與對方的契約文件。</li><li>邊界轉換函式收集所有錯誤一次回報，並標示列號或來源。</li><li>內部只使用驗證過的 frozen dataclass，型別檢查器可以確保不會把原始 dict 傳進核心邏輯。</li><li>在 CI 執行 mypy 或 pyright，並把未知欄位的處理方式（拒絕或忽略）寫進契約。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 728 的 TypedDict closed=True 與 extra_items 已在 Python 3.15 加入，可以讓型別檢查器拒絕未知欄位；執行期驗證仍需自行實作或使用 Pydantic。本頁核對時 mypy 最新版為 2.4.1、Pydantic 2.14.4。 <a href="https://peps.python.org/pep-0728/">來源：PEP 728</a> <a href="https://pypi.org/project/pydantic/">來源：PyPI：pydantic</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼檢查 addr 時要加上 not isinstance(raw['addr'], bool)？</p><details><summary>看解答</summary><p>bool 是 int 的子類別，isinstance(True, int) 為 True。不排除的話 True 會被當成位址 1，造成難以察覺的錯誤。</p></details></li><li><p>TypedDict 在執行期會檢查欄位型別嗎？</p><details><summary>看解答</summary><p>不會。TypedDict 在執行期就是普通 dict，只有型別檢查器會使用它的描述。執行期驗證必須自己寫或交給 Pydantic 等工具。</p></details></li><li><p>若要允許 scale 為 0（代表此點位停用），要怎麼修改契約與程式？</p><details><summary>看解答</summary><p>應該新增明確的欄位（例如 enabled: bool），而不是讓 0 同時代表倍率與停用。用一個值表達兩種意思會讓下游計算出錯。若真的要允許，修改 scale 的檢查並在文件中說明語意。</p></details></li><li><p>為什麼 Point 是 frozen dataclass，而不是直接使用驗證過的 dict？</p><details><summary>看解答</summary><p>dict 在任何地方都能被修改，也沒有固定欄位；frozen dataclass 欄位固定、不可修改、型別檢查器可追蹤，確保進入核心邏輯的都是驗證過的資料。</p></details></li><li><p>若拿掉 ③ 的 name 檢查與 ⑥ 的 math.isfinite()，{"name": 123, "addr": 5, "datatype": "int16"} 與 scale=float("nan") 會怎樣？</p><details><summary>看解答</summary><p>兩筆都會成功建立 Point：Point(name=123, …) 與 Point(…, scale=nan)。dataclass 的型別註記在執行期不檢查，frozen 只防止事後修改，不驗證型別。NaN 的問題更隱蔽：nan == 0 是 False，所以通過「非零」檢查，之後任何讀值乘上 scale 都變成 nan，報表可能顯示空白或被當成缺值。加上檢查後，實際輸出為「name 必須是非空字串，收到 123」與「scale 必須是非零的有限數值，收到 nan」。</p></details></li><li><p>scale 收到字串 "0.1" 時，math.isfinite("0.1") 會丟出 TypeError 嗎？</p><details><summary>看解答</summary><p>不會執行到。條件用 or 串接且 not isinstance(scale, (int, float)) 放在最前面，字串在第一個條件就成立，後面的 isfinite 被短路略過。實際結果是「scale 必須是非零的有限數值，收到 '0.1'」。如果把 isfinite 放在型別檢查之前，就會在邊界函式內丟出 TypeError，破壞「收集所有錯誤再一次回報」的設計。</p></details></li></ol></section><!-- extension:end -->
+FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必須是非零的有限數值，收到 0</code></pre><h3>工程現場案例：點位匯入只回報第一個錯誤，修了十次才成功</h3><p>某匯入工具在遇到第一個錯誤時就丟出例外。一份 300 列的點位表有 12 處錯誤，使用者每修一處就要重新上傳一次。改成收集該列所有錯誤後一次回報，使用者一次就能看到全部問題。</p><p>另一個常見問題是 addr 欄位收到字串 "1" 或布林值 True。若不嚴格檢查，"1" 可能在某處被隱式轉換、True 則等於 1，最後讀錯暫存器。範例對這兩種情況都會明確拒絕。</p><ol><li>外部資料的形狀寫成 TypedDict 或 Pydantic 模型，作為與對方的契約文件。</li><li>邊界轉換函式收集所有錯誤一次回報，並標示列號或來源。</li><li>內部只使用驗證過的 frozen dataclass，型別檢查器可以確保不會把原始 dict 傳進核心邏輯。</li><li>在 CI 執行 mypy 或 pyright，並把未知欄位的處理方式（拒絕或忽略）寫進契約。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 728 的 TypedDict closed=True 與 extra_items 已在 Python 3.15 加入，可以讓型別檢查器拒絕未知欄位；執行期驗證仍需自行實作或使用 Pydantic。本頁核對時 mypy 最新版為 2.4.1、Pydantic 2.14.4。 <a href="https://peps.python.org/pep-0728/">來源：PEP 728</a> <a href="https://pypi.org/project/pydantic/">來源：PyPI：pydantic</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼檢查 addr 時要加上 not isinstance(raw['addr'], bool)？</p><details><summary>看解答</summary><p>bool 是 int 的子類別，isinstance(True, int) 為 True。不排除的話 True 會被當成位址 1，造成難以察覺的錯誤。</p></details></li><li><p>TypedDict 在執行期會檢查欄位型別嗎？</p><details><summary>看解答</summary><p>不會。TypedDict 在執行期就是普通 dict，只有型別檢查器會使用它的描述。執行期驗證必須自己寫或交給 Pydantic 等工具。</p></details></li><li><p>若要允許 scale 為 0（代表此點位停用），要怎麼修改契約與程式？</p><details><summary>看解答</summary><p>應該新增明確的欄位（例如 enabled: bool），而不是讓 0 同時代表倍率與停用。用一個值表達兩種意思會讓下游計算出錯。若真的要允許，修改 scale 的檢查並在文件中說明語意。</p></details></li><li><p>為什麼 Point 是 frozen dataclass，而不是直接使用驗證過的 dict？</p><details><summary>看解答</summary><p>dict 在任何地方都能被修改，也沒有固定欄位；frozen dataclass 欄位固定、不可修改、型別檢查器可追蹤，確保進入核心邏輯的都是驗證過的資料。</p></details></li><li><p>若拿掉 ③ 的 name 檢查與 ⑥ 的 math.isfinite()，{"name": 123, "addr": 5, "datatype": "int16"} 與 scale=float("nan") 會怎樣？</p><details><summary>看解答</summary><p>兩筆都會成功建立 Point：Point(name=123, …) 與 Point(…, scale=nan)。dataclass 的型別註記在執行期不檢查，frozen 只防止事後修改，不驗證型別。NaN 的問題更隱蔽：nan == 0 是 False，所以通過「非零」檢查，之後任何讀值乘上 scale 都變成 nan，報表可能顯示空白或被當成缺值。加上檢查後，實際輸出為「name 必須是非空字串，收到 123」與「scale 必須是非零的有限數值，收到 nan」。</p></details></li><li><p>scale 收到字串 "0.1" 時，math.isfinite("0.1") 會丟出 TypeError 嗎？</p><details><summary>看解答</summary><p>不會執行到。條件用 or 串接且 not isinstance(scale, (int, float)) 放在最前面，字串在第一個條件就成立，後面的 isfinite 被短路略過。實際結果是「scale 必須是非零的有限數值，收到 '0.1'」。如果把 isfinite 放在型別檢查之前，就會在邊界函式內丟出 TypeError，破壞「收集所有錯誤再一次回報」的設計。</p></details></li><li><p>本頁範例專案的 <code>validate_payload()</code> 收到 <code>device_id=None</code>、<code>value=True</code>（其他欄位正常）的 payload。2026-11-30 修正前會怎樣？<code>GatewayService.evaluate()</code> 會告警嗎？修正後呢？</p><details><summary>看解答</summary><p>修正前：文字欄位一律 <code>str()</code> 轉型，None 變成字串 <code>'None'</code>，通過「非空白」檢查；<code>isinstance(True, (int, float))</code> 為 True，value 變成 1.0。結果是一筆 <code>SensorReading(device_id='None', value=1.0, status=OK)</code>，1.0 °C 低於 38 °C 門檻，evaluate() 回傳 None：一筆來源不明、數值錯誤的讀值被當成正常資料，沒有任何告警。</p><p>修正後：先檢查文字欄位必須是 str、value 與 timestamp 不可為 bool，丟出 <code>ValueError: payload keys must be strings: device_id</code>（已實際執行驗證）。同一次修正也把安全範圍改成與 README 一致的 0–50 °C（原程式寫 100），並在時間戳比閘道時鐘新超過 5 秒時觸發 fail-safe。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -689,7 +736,7 @@ FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必�
       overview: [
         ["overview-purpose", "Overview", "型別契約要先回答要保護什麼", "核心目標不是把所有變數都標型別，而是保護 API、資料庫、MQTT、PLC payload 與 service boundary。", "contract = boundary + invariant + evidence", "maintenance risk is explicit."],
         ["overview-static-runtime", "Overview", "Static contract 與 runtime validation 要分工", "type checker 幫開發期重構，runtime validation 保護外部輸入，兩者不能互相取代。", "TypedDict != runtime validator", "external input is still checked."],
-        ["overview-domain", "Overview", "Domain model 不應允許非法狀態", "建立 dataclass 時就檢查 schema、unit、range、timestamp，避免錯誤進入後續流程。", "__post_init__ validates invariants", "invalid state is rejected."],
+        ["overview-domain", "Overview", "Domain model 不應允許非法狀態", "建立 dataclass 時就檢查 schema、unit、range（0–50 °C）、timestamp，避免錯誤進入後續流程。", "__post_init__ validates invariants", "invalid state is rejected."],
         ["overview-team", "Overview", "型別策略要能被團隊採用", "新專案可以 strict；既有專案可先從核心 domain 與 API boundary 漸進導入。", "core=strict legacy=warning", "adoption is practical."]
       ],
       architecture: [
@@ -699,26 +746,26 @@ FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必�
         ["architecture-flow", "Architecture", "Signal flow 要可追蹤", "工業資料從 IO mapping 到 alarm/fail-safe，每一步都應保留欄位、單位與狀態。", "raw -> validate -> model -> alarm", "field flow is auditable."]
       ],
       setup: [
-        ["setup-standard", "Setup", "先用標準庫跑通契約概念", "unittest、dataclasses、typing 已足以示範核心流程，不需要一開始就安裝第三方工具。", "python -m unittest discover -s tests -v", "baseline is reproducible."],
+        ["setup-standard", "Setup", "先用標準庫跑通契約概念", "unittest、dataclasses、typing 已足以示範核心流程，不需要一開始就安裝第三方工具。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "baseline is reproducible."],
         ["setup-typechecker", "Setup", "再接 mypy 或 pyright", "靜態分析工具應放在 CI policy 中，而不是只靠開發者手動執行。", "mypy src or pyright", "static check can be automated."],
-        ["setup-smoke", "Setup", "smoke script 驗證契約閉環", "一支 smoke script 要同時跑 schema、alarm、fail-safe 與 evidence report。", "python scripts/run_type_contract_smoke.py", "contract path is executable."],
-        ["setup-path", "Setup", "範例路徑要固定", "教材範例使用 PYTHONPATH=src，讓學生清楚知道 import boundary。", "PYTHONPATH=src", "imports are predictable."]
+        ["setup-smoke", "Setup", "smoke script 驗證契約閉環", "一支 smoke script 要同時跑 schema、alarm、fail-safe 與 evidence report。", "python3 scripts/run_type_contract_smoke.py", "contract path is executable."],
+        ["setup-path", "Setup", "範例路徑要固定", "unittest 要加 PYTHONPATH=src；smoke script 自己把 src 插進 sys.path，所以可以直接執行。兩種寫法都讓 import boundary 清楚可見。", "PYTHONPATH=src", "imports are predictable."]
       ],
       configuration: [
         ["config-schema", "Configuration", "schema_version 是契約的一部分", "payload 欄位變更時，schema version 與 release note 都要同步更新。", "schema_version = 1.0", "schema drift is visible."],
         ["config-threshold", "Configuration", "alarm threshold 要可設定", "工業點位的高溫、壓力、流量門檻不應硬寫在流程深處。", "alarm_threshold_c = 38", "operation policy is explicit."],
-        ["config-timeout", "Configuration", "stale timeout 對應通訊逾時", "Modbus、OPC UA、BACnet、MQTT 都可能 stale，型別契約要帶入 status 與 timestamp。", "stale_timeout_seconds = 30", "fail-safe timing is clear."],
+        ["config-timeout", "Configuration", "stale timeout 對應通訊逾時", "Modbus、OPC UA、BACnet、MQTT 都可能 stale，型別契約要帶入 status 與 timestamp；時間戳比閘道時鐘新超過 5 秒也視為不可信。", "stale_timeout_seconds = 30 / max_future_skew_seconds = 5", "fail-safe timing is clear."],
         ["config-ci", "Configuration", "CI policy 分成 blocking 和 warning", "核心 model、schema smoke、runtime validation 應 blocking；全專案 strict type check 可分階段導入。", "contract smoke = blocking", "release gate stays workable."]
       ],
       example: [
         ["example-payload", "Example", "範例 payload 包含工業點位欄位", "device_id、point、value、unit、timestamp、status 對應現場訊號、單位與狀態。", "AI_Temp_Supply value=39.2 unit=C", "IO mapping is preserved."],
-        ["example-validation", "Example", "validate_payload 建立 domain model", "缺少必要欄位、錯誤 unit、錯誤 status 都會在進入 service 前失敗。", "validate_payload(payload) -> SensorReading", "bad payload is blocked."],
-        ["example-alarm", "Example", "GatewayService 評估 alarm", "高於 threshold 會 publish warning event，保持控制邏輯可測試。", "value >= alarm_threshold_c", "alarm path is tested."],
-        ["example-failsafe", "Example", "stale 或 fault 觸發 fail-safe", "timestamp 過舊或 status fault 時，不假設讀值仍安全，改發 critical event。", "fail_safe_required=True", "unsafe stale data is handled."]
+        ["example-validation", "Example", "validate_payload 建立 domain model", "缺少必要欄位、文字欄位不是字串（None 不會變成 \"None\"）、value／timestamp 是 bool、錯誤 unit、超出 0–50 °C、錯誤 status 都會在進入 service 前失敗。", "validate_payload(payload) -> SensorReading", "bad payload is blocked."],
+        ["example-alarm", "Example", "GatewayService 評估 alarm", "達到或高於 threshold（>=）會 publish warning event，保持控制邏輯可測試。", "value >= alarm_threshold_c", "alarm path is tested."],
+        ["example-failsafe", "Example", "stale 或 fault 觸發 fail-safe", "timestamp 過舊、比閘道時鐘新超過 5 秒，或 status 為 stale／fault 時，不假設讀值仍安全，改發 critical event。", "fail_safe_required=True", "unsafe stale data is handled."]
       ],
       verification: [
-        ["verify-compile", "Verification", "py_compile 是最低成本檢查", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python -m py_compile src/type_contract_engineering/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "unittest 驗證正常與錯誤路徑", "測試要覆蓋 schema 正常、缺欄位、alarm、fail-safe 與 evidence output。", "python -m unittest discover -s tests -v", "regression tests pass."],
+        ["verify-compile", "Verification", "py_compile 是最低成本檢查", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/type_contract_engineering/*.py", "compile gate passes."],
+        ["verify-unit", "Verification", "unittest 驗證正常與錯誤路徑", "測試要覆蓋 schema 正常、缺欄位、型別不符、範圍邊界、alarm、fail-safe（含時鐘超前）與 evidence output。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "regression tests pass."],
         ["verify-report", "Verification", "contract report 是 release evidence", "報告需包含 schema version、required keys、type hints、alarm 與 fail-safe 狀態。", "type_contract_report.json", "contract evidence exists."],
         ["verify-html", "Verification", "HTML 教材也要做 script parse", "互動教材改版後，用 Node 解析 script，避免入口或卡片 JavaScript 中斷。", "new Function(script)", "tutorial scripts parse."]
       ],
