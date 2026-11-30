@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明非同步並發工程。本節示範輪詢大量設備時的三個必要控制：用 Semaphore 限制同時連線數、用 wait_for 為每台設備設定逾時，以及用 gather(return_exceptions=True) 讓一台失敗不影響其他台的結果。",
  "example_title": "併發上限、逾時與部分失敗",
  "example_desc": "8 台電表中 M05 需要 1 秒才回應，逾時設定 0.2 秒。程式記錄同時進行的連線數，確認不超過上限 3；結果分成成功與逾時兩組。",
@@ -45,6 +45,28 @@
   {
    "q": "逾時的設備應該立刻重試嗎？",
    "a": "<p>通常不應該。立刻重試會對已經很慢的設備增加負擔。可以在下一輪輪詢時再試，並在連續逾時數次後降低輪詢頻率或標記離線。</p>"
+  },
+  {
+   "q": "把範例改成 12 台電表、每台都是 0.1 秒、MAX_CONCURRENT=3、TIMEOUT=0.25，其他寫法不變。幾台會逾時？要怎麼改才能只計算設備本身的回應時間？",
+   "a": "<p>6 台逾時（M07–M12）。wait_for 包在 read_meter 外面，計時從建立請求就開始，等 Semaphore 名額的時間也算在內：M01–M03 在 0.1 秒完成，M04–M06 在 0.2 秒完成，M07–M09 要到 0.3 秒才完成，M10–M12 到 0.25 秒時還在排隊，設備從未被連線。改成在 <code>async with sem:</code> 之內再用 <code>async with asyncio.timeout(TIMEOUT):</code>，只計算拿到名額後的讀取時間，12 台全部成功，總耗時約 0.4 秒（CPython 3.15.2 實測）。排隊太久本身也是問題，應另外監控佇列長度，而不是讓它變成「設備逾時」。</p>"
+  },
+  {
+   "q": "把 gather(*tasks, return_exceptions=True) 換成 asyncio.TaskGroup，逐一 create_task。M05 逾時時會發生什麼？",
+   "a": "<p>TaskGroup 會取消組內其他尚未完成的任務，離開 async with 時丟出 ExceptionGroup，裡面包著 TimeoutError；main() 走不到印出結果的那幾行。範例中其他 7 台在 0.01 秒就完成了，所以只是拿不到彙整結果；若還有讀取中的設備，它們會被取消（另以小程式實測：仍在 sleep 的任務 cancelled() 為 True）。TaskGroup 適合「一個失敗整組就沒意義」的工作；輪詢多台設備、要保留部分結果時用 gather(return_exceptions=True)，或在每個任務內自行捕捉例外。可用 <code>except* TimeoutError</code> 分辨例外種類。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "8 台電表的併發讀取序列",
+   "file": "diagram-meter-sequence.svg",
+   "caption": "對應範例程式：Semaphore(3) 讓最多 3 個 read_meter 同時執行，finally 在成功與取消時都把 active 減一、釋放名額。M05 在 0.2 秒被 wait_for 取消，TimeoutError 由 gather(return_exceptions=True) 當成結果收下，其他 7 台不受影響。"
+  },
+  {
+   "kind": "flow",
+   "title": "單台電表請求的逾時與結果分類流程",
+   "file": "diagram-timeout-flow.svg",
+   "caption": "wait_for 包在外層時，計時從建立請求就開始，排隊等名額的時間也算在內。左側數字由練習 5 的改寫程式在 CPython 3.15.2 實測：12 台各 0.1 秒、上限 3、逾時 0.25 秒，外層計時有 6 台在排隊中逾時；逾時移到 async with sem 之內則 12 台全部成功。"
   }
  ]
 }

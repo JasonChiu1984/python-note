@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。",
  "example_title": "Outbox 模式與冪等消費",
  "example_desc": "change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。",
@@ -45,6 +45,28 @@
   {
    "q": "消費端 consumed 表的 event_id 為什麼可以當成去重依據？",
    "a": "<p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p>"
+  },
+  {
+   "q": "把 dispatch() 改成先 UPDATE sent=1、再 deliver()，並在兩步之間崩潰。重啟後 audit 有幾筆？這是哪一種送達保證？",
+   "a": "<p>audit 只有 1 筆（CH-02）。事件 1 已被標記 sent=1 但沒送出，重啟後查不到它，CH-01 的變更就此遺失。這是至多一次（at-most-once）：不會重複，但可能遺漏。稽核、計費、設定下發這類不能漏的資料，要用範例的順序（先送再標記）並在消費端去重。（以改寫的範例實際執行驗證。）</p>"
+  },
+  {
+   "q": "消費端把 INSERT INTO consumed 改成 INSERT OR IGNORE INTO consumed，其他不變。重跑範例，audit 會是幾筆？為什麼？",
+   "a": "<p>3 筆，事件 1 被寫入兩次。INSERT OR IGNORE 遇到主鍵衝突時不丟例外，只是不插入，程式就無法得知「這個事件處理過了」，接著照樣寫 audit。去重靠的是「重複時會失敗」這個訊號；若要用 OR IGNORE，就必須檢查受影響的列數（cursor.rowcount 為 0 代表重複）再決定是否處理。（以改寫的範例實際執行驗證。）</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "派送器在標記前崩潰時的重送序列",
+   "file": "diagram-crash-sequence.svg",
+   "caption": "對應範例輸出：事件 1 送達後、標記 sent 前崩潰；重啟後事件 1 仍是 sent=0 而被重送，消費端的 consumed 主鍵衝突、ROLLBACK 略過。最後 outbox 未送 0 筆，audit 2 筆。"
+  },
+  {
+   "kind": "state",
+   "title": "outbox 事件列的狀態變化",
+   "file": "diagram-outbox-state.svg",
+   "caption": "上排是範例採用的至少一次：在「已送達、未標記」崩潰只會造成重送，由消費端去重。下排是錯誤順序：先標記再送，崩潰時事件停在「已標記、未送出」，重啟後不會再送；改寫範例實測 audit 只剩 1 筆（見練習 5）。"
   }
  ]
 }

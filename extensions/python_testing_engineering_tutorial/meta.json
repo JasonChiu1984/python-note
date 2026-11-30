@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明測試策略。本節示範設備邏輯最難測的兩個部分：時間與通訊。用假時鐘與假通訊取代真實設備，就能在毫秒內測完「連續高溫 60 秒才告警」與「通訊逾時不應誤報高溫」。",
  "example_title": "假時鐘與假通訊測試告警延遲",
  "example_desc": "HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。四個測試涵蓋延遲告警、短暫尖峰、剛好等於門檻，以及逾時重置。範例以 unittest 執行並整理輸出。",
@@ -49,6 +49,28 @@
   {
    "q": "FakeModbus 用清單依序回傳值。若被呼叫的次數多於清單長度會怎樣？這是好事嗎？",
    "a": "<p>pop(0) 會丟出 IndexError，測試失敗。這是好事：代表被測程式讀取次數超出預期，可能有重複讀取或迴圈錯誤。</p>"
+  },
+  {
+   "q": "run_sequence([29, 29, 29, 29]) 的結果是什麼？告警之後仍然高溫，poll() 會一直回傳 alarm 嗎？",
+   "a": "<p>['pending', 'pending', 'alarm', 'alarm']（實際執行驗證）。第 3 次讀值距離 since 剛好 60 秒，條件是 ≥，所以告警；之後 since 不變，持續高溫就一直是 alarm。若告警系統每次收到 alarm 都送通知，會變成每 30 秒通知一次，所以通常在 alarm 的「進入」時送一次，或另外記錄已通知狀態，並為此寫測試。</p>"
+  },
+  {
+   "q": "有人把 except TimeoutError 分支裡的 self.since = None 刪掉。哪個測試會失敗？實際回傳的序列是什麼？",
+   "a": "<p>test_timeout_resets_and_is_not_alarm 失敗。序列 [29, 逾時, 29, 29] 變成 ['pending', 'comm_fail', 'alarm', 'alarm']：since 停在 0 秒，第 3 次讀值時已過 60 秒就直接告警，但中間有 30 秒其實不知道溫度（以改寫的類別實際執行驗證）。這正是測試要鎖住的設計決定；若現場要求逾時也要延續計時，要先改測試、寫明理由，再改程式。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "HighTempAlarm 的依賴注入：正式環境與單元測試",
+   "file": "diagram-injection-arch.svg",
+   "caption": "HighTempAlarm 只依賴注入的 clock.now() 與 dev.read()。測試端換成 FakeClock 與 FakeModbus，所以「60 秒延遲」與「通訊逾時」都能在毫秒內測完；正式端為示意，設備相容性另用整合測試驗證。"
+  },
+  {
+   "kind": "state",
+   "title": "HighTempAlarm.poll() 的狀態機",
+   "file": "diagram-alarm-state.svg",
+   "caption": "四種回傳值與轉移條件都取自 poll() 的程式碼：v ≤ 28.0 一律回 normal，TimeoutError 回 comm_fail 並清除 since。下方兩組序列為實際執行 run_sequence 與改寫版的結果（見練習 5、6）。"
   }
  ]
 }

@@ -531,7 +531,132 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>故障要能被定位，不要讓 queue 默默卡死</h2><p>queue lag、DLQ 堆積、重複事件與順序錯亂都需要清楚的診斷步驟與保守處理。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>可靠性結論必須來自證據，不是口頭保證</h2><p>事件驅動設計應產生可追溯的交付證據，能被 release note、營運 runbook 與事故檢討直接引用。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。</p><h3>可實跑範例：Outbox 模式與冪等消費</h3><p>change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。</p><p><a class="button" download href="extensions/python_event_driven_reliability_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Outbox 模式：業務資料與待送事件同一交易寫入，派送器至少送一次，消費端以事件 ID 去重（標準函式庫 sqlite3）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 640" role="img" aria-labelledby="dg-eds-title dg-eds-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-eds-title">派送器在標記前崩潰時的重送序列</title>
+  <desc id="dg-eds-desc">對應範例程式的輸出。change_setpoint 在同一個交易內更新 setpoint 並寫入 outbox，CH-01 與 CH-02 各產生事件 1、2。派送器查詢 sent=0 的事件並依 id 排序，送出事件 1；消費端在同一交易寫入 consumed(1) 與 audit。派送器在標記 sent 之前崩潰。重啟後再次查詢，事件 1 仍是 sent=0，所以重送；消費端寫入 consumed 時主鍵衝突，ROLLBACK 並略過。派送器接著標記事件 1，送出事件 2、標記事件 2。最後 outbox 未送 0 筆，audit 2 筆，沒有遺漏也沒有重複。</desc>
+  <defs>
+    <marker id="dg-eds-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="20" width="160" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="250" y="20" width="160" height="44" rx="6"/>
+    <rect class="dg-box" x="480" y="20" width="160" height="44" rx="6"/>
+    <rect class="dg-box" x="710" y="20" width="170" height="44" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="100" y1="64" x2="100" y2="560"/>
+    <line x1="330" y1="64" x2="330" y2="560"/>
+    <line x1="560" y1="64" x2="560" y2="560"/>
+    <line x1="795" y1="64" x2="795" y2="560"/>
+  </g>
+  <rect class="dg-orange" x="240" y="290" width="650" height="190" rx="6" fill="none" stroke="#e07b1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-eds-arrow)">
+    <line x1="100" y1="105" x2="327" y2="105"/>
+    <line x1="560" y1="150" x2="333" y2="150"/>
+    <line x1="560" y1="195" x2="792" y2="195"/>
+    <line x1="560" y1="335" x2="333" y2="335"/>
+    <line x1="560" y1="380" x2="792" y2="380"/>
+    <line x1="560" y1="455" x2="333" y2="455"/>
+    <line x1="560" y1="500" x2="792" y2="500"/>
+    <line x1="560" y1="540" x2="333" y2="540"/>
+  </g>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="2" fill="none">
+    <rect x="770" y="210" width="50" height="22" rx="4"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="2.5" fill="none">
+    <line x1="546" y1="236" x2="574" y2="264"/>
+    <line x1="574" y1="236" x2="546" y2="264"/>
+    <rect x="770" y="395" width="50" height="22" rx="4"/>
+  </g>
+  <rect class="dg-green" x="20" y="576" width="860" height="50" rx="6" fill="none" stroke="#2f9e5b" stroke-width="1.5"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="100" y="40" font-weight="700">change_setpoint</text>
+    <text x="100" y="56" font-size="12">設定 API</text>
+    <text x="330" y="40" font-weight="700">SQLite</text>
+    <text x="330" y="56" font-size="12">setpoint＋outbox</text>
+    <text x="560" y="40" font-weight="700">dispatch()</text>
+    <text x="560" y="56" font-size="12">派送器</text>
+    <text x="795" y="40" font-weight="700">deliver()</text>
+    <text x="795" y="56" font-size="12">consumed＋audit</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="215" y="91">BEGIN：UPSERT＋INSERT outbox</text>
+    <text x="215" y="124">COMMIT（事件 1、2）</text>
+    <text x="445" y="143">SELECT sent=0 ORDER BY id</text>
+    <text x="677" y="188">deliver(1, CH-01)</text>
+    <text x="795" y="226">寫入</text>
+    <text x="677" y="226">同一交易</text>
+    <text x="677" y="242">consumed＋audit</text>
+    <text x="445" y="254" fill="#d64545">崩潰：sent 還沒標記</text>
+    <text x="565" y="310" font-weight="700">重啟派送器</text>
+    <text x="445" y="328">事件 1 仍是 sent=0</text>
+    <text x="677" y="373">deliver(1) 重送</text>
+    <text x="795" y="411">略過</text>
+    <text x="677" y="432">consumed 主鍵衝突</text>
+    <text x="677" y="448">→ ROLLBACK</text>
+    <text x="445" y="448">UPDATE sent=1（1）</text>
+    <text x="677" y="493">deliver(2, CH-02)</text>
+    <text x="445" y="533">UPDATE sent=1（2）</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="597" font-weight="700">outbox 未送 0 筆；audit 2 筆</text>
+    <text x="450" y="616" font-size="12">at-least-once 派送＋事件 ID 去重 = 不遺漏也不重複處理</text>
+  </g>
+</svg><figcaption><strong>序列圖｜派送器在標記前崩潰時的重送序列</strong>：對應範例輸出：事件 1 送達後、標記 sent 前崩潰；重啟後事件 1 仍是 sent=0 而被重送，消費端的 consumed 主鍵衝突、ROLLBACK 略過。最後 outbox 未送 0 筆，audit 2 筆。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="dg-eos-title dg-eos-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-eos-title">outbox 事件列的狀態變化</title>
+  <desc id="dg-eos-desc">事件由 change_setpoint 在同一交易寫入 outbox，狀態為待送（sent=0）。派送器 deliver 成功後進入「已送達、未標記」，再 UPDATE sent=1 變成已標記，之後依稽核保留期限歸檔或刪除。若在已送達、未標記時崩潰，事件回到待送，重啟後重送，由消費端的 consumed 主鍵去重，這是範例採用的至少一次。下方是錯誤順序：先標記 sent=1 再 deliver，若在兩步之間崩潰，事件停在「已標記、未送出」，重啟後不會再送，事件遺失，變成至多一次；改寫範例實測 audit 只剩 1 筆。</desc>
+  <defs>
+    <marker id="dg-eos-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="30" cy="123" r="8" fill="currentColor"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="70" y="95" width="170" height="56" rx="24" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="350" y="95" width="190" height="56" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-green" x="660" y="95" width="200" height="56" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="200" y="300" width="210" height="56" rx="24" stroke="#d64545"/>
+    <rect class="dg-red" x="540" y="300" width="320" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <rect class="dg-box" x="660" y="210" width="200" height="46" rx="24" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-eos-arrow)">
+    <line x1="38" y1="123" x2="68" y2="123"/>
+    <line x1="240" y1="123" x2="348" y2="123"/>
+    <line x1="540" y1="123" x2="658" y2="123"/>
+    <line x1="760" y1="151" x2="760" y2="208"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" marker-end="url(#dg-eos-arrow)">
+    <polyline points="445,151 445,200 175,200 175,153" stroke-dasharray="6 4"/>
+    <polyline points="110,151 110,328 198,328"/>
+    <line x1="410" y1="328" x2="538" y2="328"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="155" y="20" font-weight="700" font-size="14">範例採用：至少一次（at-least-once）</text>
+    <text x="155" y="119" font-weight="700">待送</text>
+    <text x="155" y="137" font-size="12">sent=0</text>
+    <text x="445" y="119" font-weight="700">已送達、未標記</text>
+    <text x="445" y="137" font-size="12">消費端已寫入 consumed</text>
+    <text x="760" y="119" font-weight="700">已標記</text>
+    <text x="760" y="137" font-size="12">sent=1</text>
+    <text x="760" y="238" font-weight="700">歸檔或刪除</text>
+    <text x="305" y="324" font-weight="700">已標記、未送出</text>
+    <text x="305" y="342" font-size="12">重啟後查不到 sent=0</text>
+    <text x="700" y="324" font-weight="700">事件遺失：至多一次（at-most-once）</text>
+    <text x="700" y="342" font-size="12">改寫範例實測：audit 只剩 1 筆（CH-02）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="30" y="80">同一交易寫入</text>
+    <text x="295" y="115" text-anchor="middle">deliver()</text>
+    <text x="600" y="115" text-anchor="middle">UPDATE</text>
+    <text x="772" y="186">依稽核保留期限</text>
+    <text x="310" y="220" text-anchor="middle" fill="#d64545">崩潰 → 重啟後重送，consumed 主鍵去重</text>
+    <text x="120" y="268">錯誤順序：</text>
+    <text x="120" y="286">先標記再送</text>
+    <text x="474" y="320" text-anchor="middle" fill="#d64545">崩潰</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜outbox 事件列的狀態變化</strong>：上排是範例採用的至少一次：在「已送達、未標記」崩潰只會造成重送，由消費端去重。下排是錯誤順序：先標記再送，崩潰時事件停在「已標記、未送出」，重啟後不會再送；改寫範例實測 audit 只剩 1 筆（見練習 5）。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：Outbox 模式與冪等消費</h3><p>change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。</p><p><a class="button" download href="extensions/python_event_driven_reliability_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Outbox 模式：業務資料與待送事件同一交易寫入，派送器至少送一次，消費端以事件 ID 去重（標準函式庫 sqlite3）。&quot;&quot;&quot;
 import json
 import sqlite3
 
@@ -594,7 +719,7 @@ if __name__ == &quot;__main__&quot;:
 重啟派送器：
   事件 1 重送，已處理過，略過
   消費事件 2：{&#x27;device&#x27;: &#x27;CH-02&#x27;, &#x27;value&#x27;: 7.0}
-outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設定點改了，稽核系統卻沒收到事件</h3><p>某系統先更新資料庫的設定點，再呼叫訊息佇列發送「設定點已變更」事件。兩步之間程序被重啟，資料庫已改但事件沒送出，稽核系統完全沒有這次變更的紀錄。反過來先送事件再寫資料庫，失敗時又會出現沒有實際發生的變更紀錄。</p><p>Outbox 模式把事件當成業務資料的一部分，在同一個交易寫入 outbox 表，由獨立的派送器負責送出。範例中派送器在送出事件 1 後、標記前崩潰，重啟後重送事件 1，消費端以事件 ID 辨識並略過，最終稽核筆數正確為 2。</p><ol><li>找出所有「寫資料庫＋發事件」的地方，改成同交易寫入 outbox。</li><li>派送器依 ID 順序送出，成功後才標記；失敗重試要有上限與死信處理。</li><li>消費端以事件 ID 建立唯一鍵，去重與業務處理在同一交易。</li><li>監控 outbox 中未送出的事件數量與最舊事件的年齡。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>SQLite 自 3.24 起支援 UPSERT（ON CONFLICT … DO UPDATE），Python 內建的 sqlite3 在目前支援的版本中皆已滿足。訊息系統若改用 Kafka、RabbitMQ 等，Outbox 與冪等消費的原則不變。 <a href="https://www.sqlite.org/lang_upsert.html">來源：SQLite：UPSERT</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若消費端先寫 audit、再寫 consumed，而且兩者不在同一交易，重送事件 1 會發生什麼？</p><details><summary>看解答</summary><p>若在寫完 audit、寫 consumed 前崩潰，重送時 consumed 沒有紀錄，audit 會被寫入第二次。去重標記與業務寫入必須在同一個交易裡。</p></details></li><li><p>為什麼派送器要依 id 排序送出？</p><details><summary>看解答</summary><p>同一台設備的多次變更若亂序送達，消費端可能把舊值當成最新值。依 id 排序能保持同一來源的順序；若有多個派送器並行，需要依設備分區以保持各分區內的順序。</p></details></li><li><p>outbox 表會一直變大。要怎麼處理？</p><details><summary>看解答</summary><p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可改成送出後直接刪除，但要確保刪除與標記是同一操作。</p></details></li><li><p>消費端 consumed 表的 event_id 為什麼可以當成去重依據？</p><details><summary>看解答</summary><p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p></details></li></ol></section><!-- extension:end -->
+outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設定點改了，稽核系統卻沒收到事件</h3><p>某系統先更新資料庫的設定點，再呼叫訊息佇列發送「設定點已變更」事件。兩步之間程序被重啟，資料庫已改但事件沒送出，稽核系統完全沒有這次變更的紀錄。反過來先送事件再寫資料庫，失敗時又會出現沒有實際發生的變更紀錄。</p><p>Outbox 模式把事件當成業務資料的一部分，在同一個交易寫入 outbox 表，由獨立的派送器負責送出。範例中派送器在送出事件 1 後、標記前崩潰，重啟後重送事件 1，消費端以事件 ID 辨識並略過，最終稽核筆數正確為 2。</p><ol><li>找出所有「寫資料庫＋發事件」的地方，改成同交易寫入 outbox。</li><li>派送器依 ID 順序送出，成功後才標記；失敗重試要有上限與死信處理。</li><li>消費端以事件 ID 建立唯一鍵，去重與業務處理在同一交易。</li><li>監控 outbox 中未送出的事件數量與最舊事件的年齡。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>SQLite 自 3.24 起支援 UPSERT（ON CONFLICT … DO UPDATE），Python 內建的 sqlite3 在目前支援的版本中皆已滿足。訊息系統若改用 Kafka、RabbitMQ 等，Outbox 與冪等消費的原則不變。 <a href="https://www.sqlite.org/lang_upsert.html">來源：SQLite：UPSERT</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若消費端先寫 audit、再寫 consumed，而且兩者不在同一交易，重送事件 1 會發生什麼？</p><details><summary>看解答</summary><p>若在寫完 audit、寫 consumed 前崩潰，重送時 consumed 沒有紀錄，audit 會被寫入第二次。去重標記與業務寫入必須在同一個交易裡。</p></details></li><li><p>為什麼派送器要依 id 排序送出？</p><details><summary>看解答</summary><p>同一台設備的多次變更若亂序送達，消費端可能把舊值當成最新值。依 id 排序能保持同一來源的順序；若有多個派送器並行，需要依設備分區以保持各分區內的順序。</p></details></li><li><p>outbox 表會一直變大。要怎麼處理？</p><details><summary>看解答</summary><p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可改成送出後直接刪除，但要確保刪除與標記是同一操作。</p></details></li><li><p>消費端 consumed 表的 event_id 為什麼可以當成去重依據？</p><details><summary>看解答</summary><p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p></details></li><li><p>把 dispatch() 改成先 UPDATE sent=1、再 deliver()，並在兩步之間崩潰。重啟後 audit 有幾筆？這是哪一種送達保證？</p><details><summary>看解答</summary><p>audit 只有 1 筆（CH-02）。事件 1 已被標記 sent=1 但沒送出，重啟後查不到它，CH-01 的變更就此遺失。這是至多一次（at-most-once）：不會重複，但可能遺漏。稽核、計費、設定下發這類不能漏的資料，要用範例的順序（先送再標記）並在消費端去重。（以改寫的範例實際執行驗證。）</p></details></li><li><p>消費端把 INSERT INTO consumed 改成 INSERT OR IGNORE INTO consumed，其他不變。重跑範例，audit 會是幾筆？為什麼？</p><details><summary>看解答</summary><p>3 筆，事件 1 被寫入兩次。INSERT OR IGNORE 遇到主鍵衝突時不丟例外，只是不插入，程式就無法得知「這個事件處理過了」，接著照樣寫 audit。去重靠的是「重複時會失敗」這個訊號；若要用 OR IGNORE，就必須檢查受影響的列數（cursor.rowcount 為 0 代表重複）再決定是否處理。（以改寫的範例實際執行驗證。）</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
