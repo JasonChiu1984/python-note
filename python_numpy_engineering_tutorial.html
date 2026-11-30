@@ -1224,7 +1224,127 @@ with np.errstate(divide=&quot;raise&quot;, invalid=&quot;raise&quot;, over=&quot
 </ul>
 <p>文件連到官方 stable；重跑時記錄實際版號與後端。算例至少需要 NumPy 2.x；本次本機驗證結果不能當目標設備 SLA。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 NumPy 的工程用法。本節用一個 24 小時 × 6 台冰機的陣列，一次算完所有冷量與 kW/RT，示範三件事：廣播運算取代迴圈、用遮罩排除停機與缺值，以及效率指標必須以冷量加權。</p><h3>可實跑範例：向量化冰機能效與遮罩</h3><p>default_rng(42) 固定亂數種子，輸出可重現。valid 遮罩同時排除停機（kW 接近 0）、缺值（NaN）與 ΔT 過小的時段。最後對照「直接平均每小時 kW/RT」與「總 kW ÷ 總 RT」兩種算法。範例需要 NumPy 2.x。</p><p><a class="button" download href="extensions/python_numpy_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;NumPy 向量化：一次計算 24 小時 × 6 台冰機的冷量、kW/RT，並用遮罩排除無效資料（需 numpy）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 NumPy 的工程用法。本節用一個 24 小時 × 6 台冰機的陣列，一次算完所有冷量與 kW/RT，示範三件事：廣播運算取代迴圈、用遮罩排除停機與缺值，以及效率指標必須以冷量加權。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" role="img" aria-labelledby="dg-npm-title dg-npm-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-npm-title">valid 遮罩與冷量加權日平均的流程圖</title>
+  <desc id="dg-npm-desc">先以相同有效遮罩保留每筆功率與冷量，再加總。冷量必須為正才能相除。無有效冷量保留 NaN，不列排名。</desc>
+  <defs>
+    <marker id="dg-npm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="24" width="210" height="80" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="275" y="24" width="210" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="530" y="24" width="210" height="80" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="635,146 725,186 635,226 545,186" stroke="currentColor"/>
+    <rect class="dg-red" x="275" y="150" width="210" height="72" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="530" y="280" width="210" height="80" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange dg-dash" x="20" y="280" width="210" height="80" rx="6" stroke="#e07b1f" stroke-dasharray="6 4"/>
+    <rect class="dg-box" x="20" y="396" width="720" height="48" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-npm-arrow)">
+    <line x1="230" y1="64" x2="273" y2="64"/>
+    <line x1="485" y1="64" x2="528" y2="64"/>
+    <line x1="635" y1="104" x2="635" y2="144"/>
+    <line x1="545" y1="186" x2="487" y2="186"/>
+    <line x1="635" y1="226" x2="635" y2="278"/>
+    <polyline points="635,250 125,250 125,278" stroke-dasharray="6 4"/>
+    <line x1="635" y1="360" x2="635" y2="394"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="125" y="50" font-weight="700">輸入陣列 24 × 6</text>
+    <text x="125" y="70" font-size="12">flow、t_ret、t_sup、kw</text>
+    <text x="125" y="88" font-size="12">第 3 台 03–05 時停機、[10, 4] 缺值</text>
+    <text x="380" y="50" font-weight="700">廣播算冷量 rt</text>
+    <text x="380" y="70" font-size="12">flow × 4.186 × ΔT ÷ 3.517</text>
+    <text x="380" y="88" font-size="12">整個陣列一次算完，不寫迴圈</text>
+    <text x="635" y="50" font-weight="700">有效性與物理條件</text>
+    <text x="635" y="70" font-size="12">kw 有限且 &gt; 5</text>
+    <text x="635" y="88" font-size="12">RT 有限且 &gt; 0，ΔT &gt; 1</text>
+    <text x="635" y="191" font-weight="700">valid？</text>
+    <text x="380" y="178" font-weight="700">排除 3 筆</text>
+    <text x="380" y="196" font-size="12">停機 2 筆＋缺值 1 筆</text>
+    <text x="380" y="212" font-size="12">where(valid, x, 0) 分子分母都歸零</text>
+    <text x="635" y="306" font-weight="700">正確：Σkw ÷ ΣRT</text>
+    <text x="635" y="326" font-size="12">axis=0 → 每台冰機一個值</text>
+    <text x="635" y="344" font-size="12">全廠加權 0.627 kW/RT</text>
+    <text x="125" y="306" font-weight="700">對照：平均比值</text>
+    <text x="125" y="326" font-size="12">nanmean(kw_per_rt) = 0.645</text>
+    <text x="125" y="344" font-size="12">低負載時段權重被放大</text>
+    <text x="380" y="425" font-size="12">有有效冷量才排名；本例 → 冰機 6（0.601 kW/RT）最有效率；索引從 0、編號從 1</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="516" y="180" text-anchor="middle">否</text>
+    <text x="646" y="244" text-anchor="start">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜valid 遮罩與冷量加權</strong>：用同一遮罩保留有效功率及冷量。沒有有效冷量時不除以零，保留 NaN 並不列排名。此合成資料的全廠比值仍為 0.627 kW/RT。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 370" role="img" aria-labelledby="dg-npa-title dg-npa-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-npa-title">24 × 6 陣列的軸與化簡方向</title>
+  <desc id="dg-npa-desc">對應延伸範例的陣列形狀。左邊是 24 列（小時，axis 0）乘 6 欄（冰機，axis 1）的陣列，圖中把小時壓縮成 00–02、03、04、05–09、10、11–23 六列。第 3 台冰機在 03 與 04 時停機（kw[3:5, 2] 為 0），第 5 台冰機在 10 時回水溫度缺值（t_ret[10, 4] 為 NaN），這 3 格會被 valid 排除。右邊是三種化簡：沿 axis=0 以 nansum 化簡得到形狀 (6,) 的 daily，每台冰機一個日平均，nanargmax(kw_per_rt, axis=0) 也沿這個方向找每台最差的小時；沿 axis=1 得到形狀 (24,)，是每小時的全廠值（範例沒有用到）；不給 axis 則把全部有效格加總成一個純量，全廠加權 0.627 kW/RT。</desc>
+  <defs>
+    <marker id="dg-npa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="80" y="60" width="300" height="240" stroke="currentColor"/>
+    <rect class="dg-red" x="180" y="100" width="50" height="80" stroke="#d64545"/>
+    <rect class="dg-orange" x="280" y="220" width="50" height="40" stroke="#e07b1f"/>
+    <rect class="dg-green" x="470" y="40" width="270" height="80" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="470" y="150" width="270" height="72" rx="6" stroke="currentColor"/>
+    <rect class="dg-blue" x="470" y="252" width="270" height="72" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="0.75" opacity="0.5">
+    <line x1="130" y1="60" x2="130" y2="300"/>
+    <line x1="180" y1="60" x2="180" y2="300"/>
+    <line x1="230" y1="60" x2="230" y2="300"/>
+    <line x1="280" y1="60" x2="280" y2="300"/>
+    <line x1="330" y1="60" x2="330" y2="300"/>
+    <line x1="80" y1="100" x2="380" y2="100"/>
+    <line x1="80" y1="140" x2="380" y2="140"/>
+    <line x1="80" y1="180" x2="380" y2="180"/>
+    <line x1="80" y1="220" x2="380" y2="220"/>
+    <line x1="80" y1="260" x2="380" y2="260"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-npa-arrow)">
+    <line x1="30" y1="70" x2="30" y2="290"/>
+    <line x1="90" y1="330" x2="370" y2="330"/>
+    <polyline points="380,80 425,80 425,80 468,80"/>
+    <line x1="380" y1="186" x2="468" y2="186"/>
+    <polyline points="380,288 425,288 468,288"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle" font-size="12">
+    <text x="105" y="50">1</text>
+    <text x="155" y="50">2</text>
+    <text x="205" y="50">3</text>
+    <text x="255" y="50">4</text>
+    <text x="305" y="50">5</text>
+    <text x="355" y="50">6</text>
+    <text x="230" y="24" font-weight="700" font-size="13">冰機編號（索引 0–5）</text>
+    <text x="205" y="125">停機</text>
+    <text x="205" y="165">停機</text>
+    <text x="305" y="245">NaN</text>
+    <text x="230" y="352">axis=1：沿冰機方向</text>
+    <text x="605" y="66" font-weight="700" font-size="13">nansum(axis=0) → 形狀 (6,)</text>
+    <text x="605" y="86">daily：每台冰機一個日平均</text>
+    <text x="605" y="104">nanargmax(kw_per_rt, axis=0) 同方向</text>
+    <text x="605" y="178" font-weight="700" font-size="13">nansum(axis=1) → 形狀 (24,)</text>
+    <text x="605" y="198">每小時一個全廠值（範例未用）</text>
+    <text x="605" y="280" font-weight="700" font-size="13">不給 axis → 純量</text>
+    <text x="605" y="300">nansum(kw[valid]) ÷ nansum(rt[valid])</text>
+    <text x="605" y="316">全廠加權 0.627 kW/RT</text>
+  </g>
+  <g fill="currentColor" text-anchor="end" font-size="12">
+    <text x="74" y="85">00–02</text>
+    <text x="74" y="125">03</text>
+    <text x="74" y="165">04</text>
+    <text x="74" y="205">05–09</text>
+    <text x="74" y="245">10</text>
+    <text x="74" y="285">11–23</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="24" y="320" text-anchor="start">axis=0：沿時間</text>
+  </g>
+</svg><figcaption><strong>架構圖｜24 × 6 陣列的軸與化簡方向</strong>：axis=0 是小時、axis=1 是冰機。daily 沿 axis=0 化簡成每台冰機一個值；不給 axis 則得到全廠的單一數字。紅框是第 3 台 03–05 時停機的 2 格，橘框是第 5 台 10 時的缺值。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：向量化冰機能效與遮罩</h3><p>default_rng(42) 固定亂數種子，輸出可重現。valid 遮罩同時排除停機（kW 接近 0）、缺值（NaN）與 ΔT 過小的時段。最後對照「直接平均每小時 kW/RT」與「總 kW ÷ 總 RT」兩種算法。範例需要 NumPy 2.x。</p><p><a class="button" download href="extensions/python_numpy_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;NumPy 向量化：一次計算 24 小時 × 6 台冰機的冷量、kW/RT，並用遮罩排除無效資料（需 numpy）。&quot;&quot;&quot;
 import numpy as np
 
 rng = np.random.default_rng(42)                 # 固定種子，輸出可重現
@@ -1236,18 +1356,33 @@ kw = rng.uniform(120, 190, (hours, chillers))
 kw[3:5, 2] = 0.0                               # 第 3 台在 03:00–05:00 停機
 t_ret[10, 4] = np.nan                          # 感測器缺值
 
+def valid_samples(kw, rt, delta_t):
+    return np.isfinite(kw) &amp; (kw &gt; 5) &amp; np.isfinite(rt) &amp; (rt &gt; 0) &amp; (delta_t &gt; 1.0)
+
+
+def weighted_efficiency(kw, rt, valid, axis=None):
+    power = np.sum(np.where(valid, kw, 0.0), axis=axis)
+    cooling = np.sum(np.where(valid, rt, 0.0), axis=axis)
+    return np.divide(power, cooling, out=np.full_like(cooling, np.nan, dtype=float),
+                     where=cooling &gt; 0)
+
+
 if __name__ == &quot;__main__&quot;:
     print(&quot;numpy&quot;, np.__version__.split(&quot;.&quot;)[0] + &quot;.x&quot;)
     rt = flow * 4.186 * (t_ret - t_sup) / 3.517              # 廣播運算：整個 24×6 陣列一次算完
-    valid = (kw &gt; 5) &amp; np.isfinite(rt) &amp; (t_ret - t_sup &gt; 1.0)
-    kw_per_rt = np.where(valid, kw / np.where(rt &gt; 0, rt, np.nan), np.nan)
+    valid = valid_samples(kw, rt, t_ret - t_sup)
+    kw_per_rt = np.divide(kw, rt, out=np.full_like(rt, np.nan), where=valid)
     print(&quot;無效筆數：&quot;, int((~valid).sum()), &quot;（停機 2 筆 + 缺值 1 筆）&quot;)
-    daily = np.nansum(np.where(valid, kw, 0), axis=0) / np.nansum(np.where(valid, rt, 0), axis=0)
+    daily = weighted_efficiency(kw, rt, valid, axis=0)
     for i, v in enumerate(daily, 1):
-        print(f&quot;冰機 {i}：日平均 {v:.3f} kW/RT&quot;)
-    best = int(np.nanargmin(daily)) + 1
-    print(f&quot;最有效率：冰機 {best}；全廠加權 {np.nansum(kw[valid]) / np.nansum(rt[valid]):.3f} kW/RT&quot;)
-    print(f&quot;錯誤示範：直接平均每小時 kW/RT = {np.nanmean(kw_per_rt):.3f}（未以冷量加權）&quot;)
+        print(f&quot;冰機 {i}：日平均 {v:.3f} kW/RT&quot; if np.isfinite(v) else f&quot;冰機 {i}：無有效冷量，不列排名&quot;)
+    if np.isfinite(daily).any():
+        best = int(np.nanargmin(daily)) + 1
+        plant = weighted_efficiency(kw, rt, valid)
+        print(f&quot;最有效率：冰機 {best}；全廠加權 {plant:.3f} kW/RT&quot;)
+        print(f&quot;錯誤示範：直接平均每小時 kW/RT = {np.nanmean(kw_per_rt):.3f}（未以冷量加權）&quot;)
+    else:
+        print(&quot;沒有足夠資料計算全廠 kW/RT，也不列排名。&quot;)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，需先 pip install numpy</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>numpy 2.x
 無效筆數： 3 （停機 2 筆 + 缺值 1 筆）
 冰機 1：日平均 0.614 kW/RT
@@ -1257,7 +1392,7 @@ if __name__ == &quot;__main__&quot;:
 冰機 5：日平均 0.635 kW/RT
 冰機 6：日平均 0.601 kW/RT
 最有效率：冰機 6；全廠加權 0.627 kW/RT
-錯誤示範：直接平均每小時 kW/RT = 0.645（未以冷量加權）</code></pre><h3>工程現場案例：冰機效率排名每天都在變，因為停機時段被算進去</h3><p>某冰水廠每天產生冰機效率排名，用的是每小時 kW/RT 的平均。冰機停機時 kW 很小、冷量接近零，除出來的 kW/RT 可能是 0、無限大或 NaN，排名因此每天亂跳。</p><p>範例先以遮罩排除無效時段，再以總電力除以總冷量計算日平均（相當於以冷量加權）。直接平均每小時 kW/RT 得到 0.645，加權後是 0.627，差異來自低負載時效率較差的時段被給了和高負載時段相同的權重。</p><ol><li>把每台設備每個時段的資料排成二維陣列，用廣播一次計算所有指標。</li><li>定義有效資料的條件（運轉中、無缺值、ΔT 合理），做成布林遮罩。</li><li>比值類指標以分子、分母各自加總後再相除，不平均比值。</li><li>固定亂數種子產生測試資料，讓分析結果可重現。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 NumPy 最新版為 2.5.5。NumPy 2 起許多純量運算的型別提升規則（NEP 50）改變，混用 Python float 與 float32 陣列時結果型別可能與 1.x 不同。 <a href="https://pypi.org/project/numpy/">來源：PyPI：numpy</a> <a href="https://numpy.org/neps/nep-0050-scalar-promotion.html">來源：NEP 50</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 kw / rt 外面還要包一層 np.where(rt > 0, rt, np.nan)？</p><details><summary>看解答</summary><p>避免除以零。冷量為 0 或負值（ΔT 異常）時直接除會產生無限大或負的 kW/RT 並觸發警告；先把分母換成 NaN，結果就是 NaN，後續用 nan 系列函式自動略過。</p></details></li><li><p>把 valid 中的 (t_ret - t_sup &gt; 1.0) 拿掉，結果會有什麼變化？</p><details><summary>看解答</summary><p>此例的合成資料 ΔT 都遠大於 1 °C，結果不會變。但實際資料中低負載時 ΔT 很小，溫度感測器的誤差占比很大，算出的冷量不可靠，保留這個條件可以排除這類時段。</p></details></li><li><p>np.nanargmin(daily) 為什麼要加 1？</p><details><summary>看解答</summary><p>陣列索引從 0 開始，冰機編號從 1 開始。顯示給人看的編號與程式索引要明確轉換，避免報表上差一號。</p></details></li><li><p>若想看每台冰機在哪個小時效率最差，要用哪個函式與 axis？</p><details><summary>看解答</summary><p>np.nanargmax(kw_per_rt, axis=0)，沿時間軸（axis=0）找每一欄最大值的索引，得到 6 個小時編號。</p></details></li></ol></section><!-- extension:end -->
+錯誤示範：直接平均每小時 kW/RT = 0.645（未以冷量加權）</code></pre><h3>工程現場案例：冰機效率排名每天都在變，因為停機時段被算進去</h3><p>某冰水廠每天產生冰機效率排名，用的是每小時 kW/RT 的平均。冰機停機時 kW 很小、冷量接近零，除出來的 kW/RT 可能是 0、無限大或 NaN，排名因此每天亂跳。</p><p>範例先以遮罩排除無效時段，再以總電力除以總冷量計算日平均（相當於以冷量加權）。直接平均每小時 kW/RT 得到 0.645，加權後是 0.627，差異來自低負載時效率較差的時段被給了和高負載時段相同的權重。</p><ol><li>把每台設備每個時段的資料排成二維陣列，用廣播一次計算所有指標。</li><li>定義有效資料的條件（運轉中、無缺值、ΔT 合理），做成布林遮罩。</li><li>比值類指標以分子、分母各自加總後再相除，不平均比值。</li><li>固定亂數種子產生測試資料，讓分析結果可重現。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 NumPy 最新版為 2.5.5。NumPy 2 起許多純量運算的型別提升規則（NEP 50）改變，混用 Python float 與 float32 陣列時結果型別可能與 1.x 不同。 <a href="https://pypi.org/project/numpy/">來源：PyPI：numpy</a> <a href="https://numpy.org/neps/nep-0050-scalar-promotion.html">來源：NEP 50</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>沒有有效冷量時，為什麼不用 0 kW/RT？</p><details><summary>看解答</summary><p>沒有可用分母不代表效率完美。將輸出先設為 NaN，再由 np.divide 的 where 選擇有效分母；全無有效值時跳過排名。</p></details></li><li><p>把 valid 中的 (t_ret - t_sup &gt; 1.0) 拿掉，結果會有什麼變化？</p><details><summary>看解答</summary><p>此例的合成資料 ΔT 都遠大於 1 °C，結果不會變。但實際資料中低負載時 ΔT 很小，溫度感測器的誤差占比很大，算出的冷量不可靠，保留這個條件可以排除這類時段。</p></details></li><li><p>np.nanargmin(daily) 為什麼要加 1？</p><details><summary>看解答</summary><p>陣列索引從 0 開始，冰機編號從 1 開始。顯示給人看的編號與程式索引要明確轉換，避免報表上差一號。</p></details></li><li><p>若想看每台冰機在哪個小時效率最差，要用哪個函式與 axis？</p><details><summary>看解答</summary><p>np.nanargmax(kw_per_rt, axis=0)，沿時間軸（axis=0）找每一欄最大值的索引，得到 6 個小時編號。全 NaN 的欄須先排除，否則會拋出 ValueError。</p></details></li><li><p>若只把分子套上遮罩、分母仍用整天的冷量，也就是 nansum(where(valid, kw, 0), axis=0) / nansum(rt, axis=0)，排名會怎樣？</p><details><summary>看解答</summary><p>實際執行後，冰機 3 從 0.660 變成 0.599，反而比冰機 6（0.601）更低，被排成「最有效率」。原因是合成資料中停機的 2 小時仍有流量與溫差，分母多算了這 2 小時的冷量、分子卻沒有對應的耗電。比值類指標的分子與分母必須套用同一個遮罩；現場停機時若冰水泵仍在運轉，也會出現同樣的偏差。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
 
