@@ -29,6 +29,9 @@ select,button,.button{max-width:100%;font:inherit;border-radius:.45rem;padding:.
 header :is(p,ul),main section :is(p,ul:not([class]),ol:not([class])),main figure figcaption,footer :is(p,ul){max-inline-size:var(--lesson-prose-width)}
 /* These list elements are visual diagrams, not paragraph columns. */
 main section :is(.flow,.bars,.segments,.bar-row){max-inline-size:none}
+.aqi-narrow-table {max-inline-size:30rem}.aqi-narrow-table table{min-width:0}
+.aqi-compare{max-inline-size:44rem}.aqi-compare .track i{display:block;height:100%;background:#167d69}
+#aqi-research .chain li{overflow-wrap:anywhere}
 </style>
 </head>
 <body><main>
@@ -36,7 +39,7 @@ main section :is(.flow,.bars,.segments,.bar-row){max-inline-size:none}
 <p class="eyebrow">PYTHON × HVAC · 空氣品質資料工程</p>
 <h1>空氣品質指標：先確認量到什麼，再算平均</h1>
 <p>室內儀表板用 CO₂、PM、溫濕度與資料品質理解現場；臺灣室外 AQI 另外顯示環境部發布值。這堂課用合成資料練習時間窗、缺值、過期與資料涵蓋率，不把單筆讀值換成 AQI。</p>
-<nav aria-label="教材章節"><a href="index.html">回教材入口</a><a href="#indicators">指標與單位</a><a href="#architecture">監測架構</a><a href="#workflow">處理流程</a><a href="#lab">互動圖表</a><a href="#code">Python 程式</a><a href="#aqi">室外 AQI</a><a href="#operations">驗收</a></nav>
+<nav aria-label="教材章節"><a href="index.html">回教材入口</a><a href="#indicators">指標與單位</a><a href="#architecture">監測架構</a><a href="#workflow">處理流程</a><a href="#lab">互動圖表</a><a href="#code">Python 程式</a><a href="#aqi">室外 AQI</a><a href="#aqi-research">AQI 深度計算</a><a href="#operations">驗收</a></nav>
 </header>
 <section id="indicators"><h2>1. 室內要看哪些指標？</h2>
 <div class="card"><div class="table-scroll" tabindex="0" aria-label="室內監測指標比較，可左右捲動"><table>
@@ -112,9 +115,71 @@ assert round(summarize_slots(pm25, 0.5)[0], 2) == 14.33</code></pre>
 </div></section>
 <section id="aqi"><h2>6. 臺灣官方 AQI：外部觀測資料，不是室內自製分數</h2>
 <div class="grid">
-<article class="card"><h3>官方指標怎麼來？</h3><p>環境部依測站的 O₃、PM2.5、PM10、CO、SO₂、NO₂ 等污染物濃度及各自時間基準換算副指標，取規則下最大的副指標。日值與即時發布值的統計時間和有效筆數規則不同，不能互換。</p><p>官方依據自 2025-01-01（民國 114 年 1 月 1 日）調整相關濃度門檻，本頁不抄寫門檻，也不產生官方 AQI。要解讀分類和時間規則，請查 <a href="https://airtw.moenv.gov.tw/cht/Information/Standard/AirQualityIndicatorNew.aspx">環境部現行 AQI 說明</a>。</p></article>
+<article class="card"><h3>官方指標怎麼來？</h3><p>環境部依測站的 O₃、PM2.5、PM10、CO、SO₂、NO₂ 等污染物濃度及各自時間基準換算副指標，取規則下最大的副指標。日值與即時發布值的統計時間和有效筆數規則不同，不能互換。</p><p>官方依據自 2025-01-01（民國 114 年 1 月 1 日）調整相關濃度門檻，下節以現行級距示範離線複算，但不產生官方 AQI。要解讀完整分類和時間規則，請查 <a href="https://airtw.moenv.gov.tw/cht/Information/Standard/AirQualityIndicatorNew.aspx">環境部現行 AQI 說明</a>。</p></article>
 <article class="card"><h3>怎麼放進儀表板？</h3><p>從 <a href="https://data.moenv.gov.tw/dataset/detail/aqx_p_432">官方空氣品質指標資料集（AQX_P_432）</a> 讀取已發布的 AQI、測站、指標污染物、狀態及發布時間；日值另用 <a href="https://data.moenv.gov.tw/dataset/detail/aqx_p_434">官方日 AQI（AQX_P_434）</a>。保留原始資料時間與抓取時間，避免快取舊值卻仍標成即時。</p><p>站點需標「室外官方測站」；站在幾公里外也未必代表建物進氣口。找不到與時間對齊的官方資料就顯示未取得、過期或不適用。官方 AQI 不接受 CO₂、溫度、RH 或單筆室內 PM 作替代輸入。</p></article>
 </div></section>
+<section id="aqi-research" aria-labelledby="aqi-research-title">
+<h2 id="aqi-research-title">空污指標計算深度研究：從測站濃度到臺灣 AQI</h2>
+<p><strong>資料與規則校閱：</strong><time datetime="2026-12-01">2026-12-01（臺灣）</time>。本節採環境部自 2025 年 1 月 1 日起調整的級距。<a href="https://airtw.moenv.gov.tw/CHT/Information/Standard/AirQualityIndicatorNew.aspx">現行濃度級距與作業說明</a> · <a href="https://airtw.moenv.gov.tw/CHT/Information/Standard/AirQualityIndicator.aspx">歷史級距，不可與新制混算</a>。</p>
+<div class="card"><h3>架構圖｜保留「公布值」和「工程複算」兩條路</h3>
+<ol class="chain" role="list"><li><strong>測站與時間</strong><small>站碼、時區、測項、單位與品質</small></li><li><strong>固定時間窗</strong><small>完整小時槽、缺測不補零</small></li><li><strong>分段插補</strong><small>套用當期級距、選指標污染物</small></li><li><strong>兩路並列</strong><small>官方發布值；離線估算另標版本與覆蓋率</small></li></ol>
+<p>上線通常直接讀環境部發布的 AQI。原始濃度用於稽核、學習和找出差異，不覆蓋官方值，也不把室內資料灌進同一公式。</p></div>
+<div class="card"><h3>流程圖｜先選對時間統計，再換算副指標</h3>
+<ol class="chain" role="list"><li><strong>正規化</strong><small>同一測站；時間戳轉 UTC，顯示轉臺灣時間</small></li><li><strong>查時間窗</strong><small>前 4／8／12／24 小時</small></li><li><strong>查資料有效性</strong><small>計數、維護、無效碼與缺測</small></li><li><strong>取最大值</strong><small>不是平均；並列可保留多個指標物</small></li></ol>
+<div class="table-scroll" tabindex="0" role="region" aria-label="污染物時間統計比較，可左右捲動"><table>
+<thead><tr><th scope="col">污染物</th><th scope="col">換算單位</th><th scope="col">即時統計</th><th scope="col">日 AQI 的濃度統計</th></tr></thead>
+<tbody>
+<tr><th scope="row">PM₂.₅、PM₁₀</th><td>μg/m³</td><td>0.5 × 前 12 h 平均 + 0.5 × 前 4 h 平均；分別至少 6／2 筆有效，兩窗是重疊的。</td><td>當日 24 h 平均；不是即時副指標的平均。</td></tr>
+<tr><th scope="row">O₃</th><td>ppm（API 為 ppb）</td><td>前 8 h 移動平均；高值另依 1 h 級距，只比較適用的副指標。</td><td>日內最大 8 h 移動平均，另考慮適用的 1 h 最大值。</td></tr>
+<tr><th scope="row">CO</th><td>ppm</td><td>前 8 h 移動平均。</td><td>日內最大 8 h 移動平均。</td></tr>
+<tr><th scope="row">SO₂</th><td>ppb</td><td>通常採即時 1 h；高指標依 24 h 級距，不能拿 1 h 外推。</td><td>日最大小時濃度；高指標須查 24 h 濃度。</td></tr>
+<tr><th scope="row">NO₂</th><td>ppb</td><td>即時 1 h。</td><td>日最大小時濃度。</td></tr>
+</tbody></table></div>
+<p>10:00 發布時，「前 8 小時」對應 02:00 至 09:00 各小時槽，也就是半開區間 [02:00, 10:00)。時鐘往前移而不是取「最近八筆」；若 04:00 缺測，不可把 01:00 偷補進來。日值用環境部 <a href="https://data.moenv.gov.tw/dataset/detail/AQX_P_434">AQX_P_434</a>，不用即時 AQI 做日平均。</p>
+</div>
+<div class="card"><h3>PM₂.₅ 濃度斷點與手算過程</h3>
+<div class="table-scroll aqi-narrow-table" tabindex="0" role="region" aria-label="PM2.5 新制濃度級距"><table>
+<thead><tr><th scope="col">AQI</th><th scope="col">PM₂.₅（μg/m³）</th></tr></thead><tbody>
+<tr><th scope="row">0–50</th><td>0.0–12.4</td></tr><tr><th scope="row">51–100</th><td>12.5–30.4</td></tr>
+<tr><th scope="row">101–150</th><td>30.5–50.4</td></tr><tr><th scope="row">151–200</th><td>50.5–125.4</td></tr>
+<tr><th scope="row">201–300</th><td>125.5–225.4</td></tr><tr><th scope="row">301–400</th><td>225.5–325.4</td></tr>
+<tr><th scope="row">401–500</th><td>325.5–500.4</td></tr>
+</tbody></table></div>
+<ol>
+<li><strong>聚合濃度：</strong>較早八小時各為 20，近四小時各為 46。12 h 平均是 28.666…，4 h 平均是 46，所以加權得 37.333… μg/m³。</li>
+<li><strong>依測項取位：</strong>PM₂.₅ 即時移動平均取到小數一位，得 37.3。37.3 不是 AQI；單位仍是 μg/m³。</li>
+<li><strong>找級距並插補：</strong>37.3 位於 30.5–50.4，對應 101–150。令 <code>I = I低 + (C − C低) × (I高 − I低) ÷ (C高 − C低)</code>，得 <code>101 + (37.3 − 30.5) × 49 ÷ 19.9 ≈ 117.74</code>，教學程式四捨五入為 118。</li>
+<li><strong>做跨版本對照：</strong>同濃度套歷史表的 35.5–54.4／101–150 約為 106。差異來自級距版本，不代表空氣變好或變差。保存 ruleset 與資料日期，歷史圖表不要把兩條規則無標記地接在一起。</li>
+</ol>
+<figure class="aqi-compare"><figcaption>合成測站｜各污染物副指標，色尺共同採 0–150</figcaption>
+<ul class="bars" role="list">
+<li><strong>PM₂.₅</strong><span class="track"><i style="width:78.67%"></i></span><b>118 · 最大</b></li>
+<li><strong>PM₁₀</strong><span class="track"><i style="width:61.33%"></i></span><b>92</b></li>
+<li><strong>O₃</strong><span class="track"><i style="width:44.67%"></i></span><b>67</b></li>
+<li><strong>NO₂</strong><span class="track"><i style="width:43.33%"></i></span><b>65</b></li>
+<li><strong>SO₂</strong><span class="track"><i style="width:20.67%"></i></span><b>31</b></li>
+<li><strong>CO</strong><span class="track"><i style="width:6%"></i></span><b>9</b></li></ul></figure>
+<p><strong>結果：</strong>AQI 教學估值 118，指標污染物 PM₂.₅；其他五種副指標不加總、不平均。表的 0–500 級距之外不自行外推。O₃ 的 AQI 301 起用適用 1 h 值；SO₂ 的高值使用 24 h 級距。</p>
+</div>
+<div class="card"><h3>單位、缺值與報表指標</h3>
+<ul>
+<li><strong>單位先正規化再查表：</strong><code>O3_8hr = 60 ppb</code> 要除以 1,000 為 <code>0.060 ppm</code>。CO 原已是 ppm；SO₂、NO₂ 的臺灣 AQI 表用 ppb；PM 用質量濃度，不能把氣體體積濃度直接當 μg/m³。若另需氣體質量濃度，須記錄物種分子量、壓力與溫度等參考條件。</li>
+<li><strong>缺測不等於乾淨：</strong>12 h 有 9 筆但近 4 h 僅 1 筆，PM₂.₅ 仍不可算。保留 <code>valid_hours</code>、缺測原因與規則版本；其餘污染物最大值只標「可得副指標最大值」，不當成完整 AQI。</li>
+<li><strong>站日統計：</strong>以「有效站日中 AQI &gt; 100 的站日」除以「有效站日數」× 100%；例如 3÷29＝10.34%，不是除以 30 個日曆日。另報涵蓋率 29÷30＝96.67%。若跨站，先定義分母是站日或區域日，並固定有效性規則。</li>
+<li><strong>現場解讀：</strong>外站與室內若同時升高，先排時間對齊、室外條件及外氣狀態；室內單點獨升則檢查局部活動與儀器。CO₂、濕度、壓差不進官方 AQI；室內公告場所及採樣時段以<a href="https://oaout.moenv.gov.tw/Law/LawContent.aspx?id=FL068252">室內空氣品質標準</a>與適用規定另行判讀。單一感測器、單筆峰值與 AQI 都不能單獨拿來宣告合規或驅動外氣設備。</li>
+</ul></div>
+<div class="card"><h3>可執行 Python 與 API 對照</h3>
+<p><a href="python_taiwan_aqi_research_lab.py" download>下載 Python 程式</a> · <a href="python_taiwan_aqi_hourly_sample.csv" download>下載 24 筆合成小時值</a>。兩檔放同目錄；只用標準庫，不連網、不需要 API 金鑰。</p>
+<pre><code>python3 python_taiwan_aqi_research_lab.py --test
+python3 python_taiwan_aqi_research_lab.py python_taiwan_aqi_hourly_sample.csv   --as-of '2026-12-01T10:00:00+08:00'</code></pre>
+<ol><li><code>read_hours()</code> 驗欄名、足時時間戳、重複小時與非負有限值。空欄保留缺測，不把 0 當缺測。</li>
+<li><code>window()</code> 以時間戳逐槽找資料；先算有效筆數，再算平均，不讓間隔錯位。</li>
+<li><code>subindex()</code> 用 <code>Decimal</code> 取位、查斷點與插補；超出可定義級距則不硬給分數。</li>
+<li><code>report()</code> 分開輸出 6 種污染物、原始統計覆蓋及最大副指標；資料不足時完整估值是 <code>null</code>。</li></ol>
+<p class="callout"><strong>實作邊界：</strong>這是離線即時公式示範，不是官方發布程式的重建。範例的氣體移動平均要求時窗每小時都有效；未見官方頁完整列出的取位、極值、缺測細節，不假裝具備逐筆官方一致性。它不重算日 AQI，也不取代公告值。</p>
+<p><strong>正式取值：</strong>以 <a href="https://data.moenv.gov.tw/dataset/detail/AQX_P_432">AQX_P_432 即時 AQI</a> 的 <code>SiteId</code> 與 <code>publishtime</code> 對齊；保留 <code>AQI</code>、<code>Pollutant</code>、<code>Status</code>、<code>PM2.5_AVG</code> 和原始單位。原始小時濃度另參考 <a href="https://data.moenv.gov.tw/dataset/detail/AQX_P_15">AQX_P_15</a>。報表標示資料年齡、來源、更新頻率與缺測，不使用未公開的金鑰。</p>
+</div>
+</section>
 <section id="operations"><h2>7. 上線驗收：先組證據，再判斷設備狀態</h2>
 <div class="card"><ol>
 <li><strong>量測驗收：</strong>核對點位、位置、單位、比例、校驗紀錄與更新間隔；確認壓差接管及符號、風門命令與實際回饋分開。</li>
