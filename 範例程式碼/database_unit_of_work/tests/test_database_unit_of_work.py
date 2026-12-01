@@ -53,5 +53,33 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
                 uow.commit()
 
 
+    def test_timeout_is_not_overwritten(self) -> None:
+        with UnitOfWork.open(self.database_path, timeout=0.050) as uow:
+            self.assertIsNotNone(uow._conn)
+            assert uow._conn is not None
+            self.assertEqual(uow._conn.execute("PRAGMA busy_timeout").fetchone()[0], 50)
+
+    def test_read_only_connection_rejects_writes_before_rollback(self) -> None:
+        self.service.create_note("existing")
+        with UnitOfWork.open(self.database_path, read_only=True) as uow:
+            with self.assertRaises(sqlite3.OperationalError) as cm:
+                uow.notes.add("must not be inserted")
+            self.assertEqual(cm.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
+            self.assertEqual([note.title for note in uow.notes.list_by_status()], ["existing"])
+
+    def test_read_only_open_does_not_create_missing_database(self) -> None:
+        missing = self.database_path.with_name("missing.db")
+        with self.assertRaises(sqlite3.OperationalError):
+            with UnitOfWork.open(missing, read_only=True):
+                self.fail("missing read-only database opened")
+        self.assertFalse(missing.exists())
+
+    def test_read_only_uri_keeps_literal_path_characters(self) -> None:
+        path = self.database_path.with_name("備註 #1% notes.db")
+        service = NoteService(path)
+        service.create_note("existing")
+        self.assertEqual([note.title for note in service.list_open_notes()], ["existing"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -215,7 +215,7 @@
           <ol class="db-chain">
             <li class="db-node"><strong>01 · API / CLI</strong><span>接收請求、解析輸入，把結果轉成回應。</span></li>
             <li class="db-node"><strong>02 · Service</strong><span>執行使用案例：新增筆記，同時寫入稽核紀錄。</span></li>
-            <li class="db-node"><strong>03 · Unit of Work（UoW）</strong><span>開啟同一條連線與交易；正常離開才提交，例外則回滾。</span></li>
+            <li class="db-node"><strong>03 · Unit of Work（UoW）</strong><span>開啟同一條連線與交易；寫入需明確 <code>commit()</code>，離開時若尚未提交就回滾。</span></li>
             <li class="db-node"><strong>04 · Repository</strong><span>封裝 SQL 與參數綁定；所有操作共用 UoW 連線，不自行 commit。</span></li>
             <li class="db-node"><strong>05 · Database / SQLite</strong><span>執行 SQL、檢查約束，保存已提交的資料。</span></li>
           </ol>
@@ -341,7 +341,7 @@ python python_database_common_errors_lab.py --test</code></pre>
       </section>
       <section class="section-block" id="testing" data-group="testing"><div class="section-head"><div><span class="eyebrow">Testing</span><h2>資料庫測試要隔離、可重跑、可診斷</h2><p>測試不是只跑 happy path，要覆蓋 constraint、rollback、concurrency 與 query regression。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="delivery" data-group="delivery"><div class="section-head"><div><span class="eyebrow">Delivery</span><h2>交付時要保留資料庫證據</h2><p>release note 應包含 migration、seed、backup、restore drill、query plan 與 rollback 限制。</p></div></div><div class="cards"></div></section>
-      <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>SQLite Unit of Work 範例專案</h2><p>`範例程式碼/database_unit_of_work/` 示範如何用標準庫 sqlite3 建立 schema、repository、transaction boundary 與 unittest。 <a href="範例程式碼/database_unit_of_work/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/database_unit_of_work
+      <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>SQLite Unit of Work 範例專案</h2><p>`範例程式碼/database_unit_of_work/` 示範如何用標準庫 sqlite3 建立 schema、repository、transaction boundary 與 unittest。<code>timeout</code> 只設定 SQLite 等鎖預算；WAL 在初始化時設定。讀取使用 <code>mode=ro</code>，SQL 寫入在執行時即被拒絕，而非等到離開才回滾。部署唯讀 WAL 時仍須確認 <a href="https://www.sqlite.org/wal.html#read_only_databases">側檔與目錄條件</a>。 <a href="範例程式碼/database_unit_of_work/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/database_unit_of_work
 PYTHONPATH=src python3 -m database_unit_of_work.demo
 PYTHONPATH=src python3 -m unittest discover -s tests -v</code></pre><div class="cards"></div>
 <div class="course-example" id="example-database-unit-of-work">
@@ -527,7 +527,6 @@ class UnitOfWork:
         conn = sqlite3.connect(str(database_path), timeout=timeout)
         try:
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("PRAGMA journal_mode = WAL")
             initialize_database(conn)
         finally:
@@ -544,16 +543,20 @@ class UnitOfWork:
         return cls(database_path, read_only=read_only, timeout=timeout)
 
     def __enter__(self) -&gt; "UnitOfWork":
+        if self._read_only:
+            target = self._database_path.resolve().as_uri() + "?mode=ro"
+        else:
+            target = str(self._database_path)
+
         conn = sqlite3.connect(
-            str(self._database_path),
+            target,
             isolation_level=None,
             timeout=self._timeout,
+            uri=self._read_only,
         )
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
         except BaseException:
             conn.close()
@@ -656,6 +659,34 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
         with UnitOfWork.open(self.database_path, read_only=True) as uow:
             with self.assertRaises(RuntimeError):
                 uow.commit()
+
+
+    def test_timeout_is_not_overwritten(self) -&gt; None:
+        with UnitOfWork.open(self.database_path, timeout=0.050) as uow:
+            self.assertIsNotNone(uow._conn)
+            assert uow._conn is not None
+            self.assertEqual(uow._conn.execute("PRAGMA busy_timeout").fetchone()[0], 50)
+
+    def test_read_only_connection_rejects_writes_before_rollback(self) -&gt; None:
+        self.service.create_note("existing")
+        with UnitOfWork.open(self.database_path, read_only=True) as uow:
+            with self.assertRaises(sqlite3.OperationalError) as cm:
+                uow.notes.add("must not be inserted")
+            self.assertEqual(cm.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
+            self.assertEqual([note.title for note in uow.notes.list_by_status()], ["existing"])
+
+    def test_read_only_open_does_not_create_missing_database(self) -&gt; None:
+        missing = self.database_path.with_name("missing.db")
+        with self.assertRaises(sqlite3.OperationalError):
+            with UnitOfWork.open(missing, read_only=True):
+                self.fail("missing read-only database opened")
+        self.assertFalse(missing.exists())
+
+    def test_read_only_uri_keeps_literal_path_characters(self) -&gt; None:
+        path = self.database_path.with_name("備註 #1% notes.db")
+        service = NoteService(path)
+        service.create_note("existing")
+        self.assertEqual([note.title for note in service.list_open_notes()], ["existing"])
 
 
 if __name__ == "__main__":

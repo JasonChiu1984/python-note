@@ -34,7 +34,6 @@ class UnitOfWork:
         conn = sqlite3.connect(str(database_path), timeout=timeout)
         try:
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("PRAGMA journal_mode = WAL")
             initialize_database(conn)
         finally:
@@ -51,16 +50,20 @@ class UnitOfWork:
         return cls(database_path, read_only=read_only, timeout=timeout)
 
     def __enter__(self) -> "UnitOfWork":
+        if self._read_only:
+            target = self._database_path.resolve().as_uri() + "?mode=ro"
+        else:
+            target = str(self._database_path)
+
         conn = sqlite3.connect(
-            str(self._database_path),
+            target,
             isolation_level=None,
             timeout=self._timeout,
+            uri=self._read_only,
         )
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
         except BaseException:
             conn.close()
