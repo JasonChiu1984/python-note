@@ -150,6 +150,25 @@
 .ot-study-evidence{display:grid;gap:.55rem}.ot-study-evidence>div{background:#f2f7fb;border:1px solid var(--ot-line);border-radius:9px;padding:.6rem}.ot-study-evidence dt{font-weight:750;color:var(--ot-ink)}.ot-study-evidence dd{margin:.2rem 0}.ot-study pre{max-width:100%;overflow:auto}.ot-study a{color:#124c74;text-decoration:underline;text-underline-offset:.15em}
 @media(max-width:700px){.ot-study-arch li:not(:last-child)::after{content:"↓";top:auto;right:48%;bottom:-1.15rem}.ot-study-arch,.ot-study-flow{grid-template-columns:1fr}.ot-study-bar{grid-template-columns:minmax(5rem,1.3fr) minmax(0,1fr) minmax(3rem,max-content);gap:.3rem}}
 </style>
+  <style>
+    #heartbeat { --hb-blue:#23618f; --hb-edge:#527996; overflow-wrap:anywhere; }
+    #heartbeat .hb-paper { min-width:0; padding:clamp(.75rem,2.5vw,1.35rem); border:1px solid var(--line,#bdcddd); border-radius:.7rem; margin:1rem 0; }
+    #heartbeat .hb-map { list-style:none; display:grid; gap:0; max-width:44rem; margin:1rem auto; padding:0; }
+    #heartbeat .hb-node { min-width:0; padding:.65rem 1rem; margin:0; border:1px solid var(--line,#bdcddd); border-inline-start:4px solid var(--hb-blue); border-radius:.55rem; overflow-wrap:anywhere; }
+    #heartbeat .hb-node strong { display:block; }
+    #heartbeat .hb-node small { display:block; font-size:clamp(.83rem,2.3vw,.95rem); }
+    #heartbeat .hb-arrow { display:grid; justify-items:center; padding:.1rem 0; margin:0; list-style:none; }
+    #heartbeat .hb-arrow svg { display:block; width:22px; height:23px; color:var(--hb-edge); }
+    #heartbeat .hb-arrow span { text-align:center; font-size:.84rem; opacity:.9; }
+    #heartbeat .hb-table { overflow:auto; max-width:100%; border:1px solid var(--line,#bdcddd); border-radius:.55rem; }
+    #heartbeat .hb-table table { width:100%; min-width:34rem; border-collapse:collapse; margin:0; }
+    #heartbeat .hb-table :is(td,th) { padding:.55rem; text-align:start; vertical-align:top; }
+    #heartbeat .hb-parallel { display:grid; gap:.7rem; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    @media(max-width:520px) { #heartbeat .hb-parallel { grid-template-columns:minmax(0,1fr); } }
+    #heartbeat .hb-paper h3 { margin-top:0; }
+    #heartbeat pre { overflow:auto; max-width:100%; }
+    #heartbeat a:focus-visible, #heartbeat .hb-table:focus-visible { outline:2px solid var(--hb-blue); outline-offset:3px; }
+  </style>
 </head>
 <body>
   <div class="layout">
@@ -177,6 +196,7 @@
           </div>
           <div class="gateway-nav-group" role="group" aria-label="部署與離線實作"><strong>部署與離線實作</strong>
             <a href="#operations">故障情境、補送與驗收</a>
+            <a href="#heartbeat">Python Heartbeat 與無 Ping 探測</a>
             <a href="#sample">Python 離線範例</a>
             <a href="#example-industrial-data-gateway">查看範例原始碼</a>
           </div>
@@ -346,6 +366,102 @@ mokutil --sb-state</code></pre>
 <p><strong>驗收情境：</strong>拔除單站的模擬連線，其餘站照常；模擬北向離線與重新啟動，資料年齡及優先政策可追溯；重送同一 ID 不重複入庫；模擬憑證過期、時鐘飄移與磁碟滿時不悄悄報 GOOD。任何測試應先在隔離環境；正式消防、急停等驗收由現場安全流程管理。</p>
 </div>
 <div class="cards"></div></section>
+<section class="section-block" id="heartbeat" aria-labelledby="heartbeat-title">
+
+  <div class="section-head"><div><span class="eyebrow">HEARTBEAT / PLC · 伺服器 · 2026-12-01</span>
+    <h2 id="heartbeat-title">Python Heartbeat：伺服器、Gateway 與控制器怎麼判定失聯</h2>
+    <p>冰水泵案例：Python 服務負責監控與上位協調；PLC／DDC 負責現場控制和失聯後的降級。服務可以回應、控制迴圈有沒有執行、資料有沒有更新，是三件不同的事。</p>
+  </div></div>
+  <div class="hb-paper">
+    <h3>先分清楚要回答的問題</h3>
+    <div class="hb-table" role="region" tabindex="0" aria-label="心跳訊號與處置比較">
+    <table><thead><tr><th scope="col">訊號</th><th scope="col">能證明什麼</th><th scope="col">故障時誰處理</th></tr></thead><tbody>
+      <tr><th scope="row">程序活性／本機 Watchdog</th><td>服務的關鍵本機迴圈能在預算內前進；外部資料庫故障不應直接被判為程序卡死。</td><td>systemd 或部署平台，按重啟策略處理。</td></tr>
+      <tr><th scope="row">外部 HTTPS Readiness</th><td>從所選探測位置，經 DNS／TLS／代理可走到 API，且服務宣告願意接流量。</td><td>負載平衡器撤流；從獨立探測位置告警與定位，不直接重啟。</td></tr>
+      <tr><th scope="row">PLC／DDC 業務心跳</th><td>受監督的掃描任務確實完成，或上位交握在時效內；不能證明馬達有轉、閥有動。</td><td>PLC 本地預設策略；現場回授與連鎖是獨立條件。伺服器記錄離線與資料品質。</td></tr>
+      <tr><th scope="row">資料新鮮度</th><td>個別點位具備可接受的來源時間與品質；固定值不等於停止更新。</td><td>Gateway／SCADA 標註 stale 或 bad；不得把最後好值、缺值或 0 當作即時值。</td></tr>
+    </tbody></table></div>
+  </div>
+  <figure class="hb-paper" aria-labelledby="hb-arch-title"><h3 id="hb-arch-title">架構圖｜伺服器、Gateway 與 PLC 的責任邊界</h3><ol class="hb-map"><li><div class="hb-node"><strong>PLC／DDC：本地閉迴路與保護</strong><small>每次有效控制掃描遞增 CtrlSeq；獨立判斷 ServerSeq 是否到期。</small></div></li><li class="hb-arrow"><span>上送 CtrlSeq／設備回授</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>OT Gateway：驗證並分流</strong><small>採集 CtrlSeq 和設備品質；若另有經核准的控制鏈路，原樣轉送上位租期，不代為續期。</small></div></li><li class="hb-arrow"><span>跨區上送至監控端</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>Python 伺服器：監控與協調</strong><small>判斷 PLC 活性及每筆資料的新鮮度；不直接接管消防與本地保護。</small></div></li><li class="hb-arrow"><span>發布品質、時間與告警</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>SCADA／FMCS：告警與操作</strong><small>顯示健康、疑似、離線與重新驗證；操作員復歸須走核准的控制權限。</small></div></li></ol><figcaption>箭頭是監控資料的上送方向。選配的上位監督租期採獨立、明確授權的回程，而不是打開 IT 到 PLC 的通用寫入。</figcaption></figure>
+  <figure class="hb-paper" aria-labelledby="hb-flow-title"><h3 id="hb-flow-title">流程圖｜從收到心跳到遠端控制恢復</h3><ol class="hb-map"><li><div class="hb-node"><strong>① 等待新訊息或本地判斷週期</strong><small>開機先標為 UNKNOWN；沒有訊息時仍持續做逾時判定。</small></div></li><li class="hb-arrow"><span>以新訊息或週期喚醒</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>② 核對身分、世代、時效和序號</strong><small>有效才更新最後有效接收時間；重複、舊包或來源不符則保留原時間。</small></div></li><li class="hb-arrow"><span>接受或拒絕後都判定</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>③ 用本地單調時鐘判定</strong><small>到預警門檻標 DEGRADED；到掉線門檻標 OFFLINE；兩者均撤銷遠端控制許可。</small></div></li><li class="hb-arrow"><span>狀態恢復不等於控制恢復</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>④ 連續有效樣本重新驗證</strong><small>收齊才回 HEALTHY；本地條件和操作員復歸分開判斷，不自動啟動。</small></div></li></ol><figcaption>本迴路持續重複。收不到訊息仍會走逾時路徑；設備結果以本地控制與回授為準。</figcaption></figure>
+  <figure class="hb-paper" aria-labelledby="hb-probe-title"><h3 id="hb-probe-title">無 Ping 架構與流程｜兩路觀測、分開計時、最後交叉判讀</h3><ol class="hb-map"><li class="hb-parallel"><div class="hb-node"><strong>路徑 A：獨立外部探測器</strong><small>DNS → TCP → TLS → GET /health/ready；比對 HTTP 200 與 JSON 身分，記錄失敗階段。</small></div><div class="hb-node"><strong>路徑 B：服務主動回報</strong><small>Python 以關鍵業務迴圈進度發序號；接收器用自身時鐘驗證和計時。</small></div></li><li class="hb-arrow"><span>A 與 B 各自回報，供關聯判讀</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>監控端匯合 A、B 結果</strong><small>每路各有週期、逾時和資料年齡；沒有觀測不等於正常。</small></div></li><li class="hb-arrow"><span>通知維運並依故障矩陣查證</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>告警路由及次級查證</strong><small>一邊失敗先查相應的路徑；兩邊失敗另用第二網段或管理面確認，不直接宣告主機斷電。</small></div></li></ol><figcaption>A、B 獨立並行，各有自己的失敗計數及期限，不依賴另一條路的結果才執行。</figcaption></figure>
+  <figure class="hb-paper" aria-labelledby="hb-probe-flow-title"><h3 id="hb-probe-flow-title">無 Ping 流程圖｜一次 HTTPS 探測與告警判定</h3><ol class="hb-map"><li><div class="hb-node"><strong>① 每五秒由站外啟動探測</strong><small>單次預算 2 秒；保留探測點與開始時間。</small></div></li><li class="hb-arrow"><span>使用信任的 CA 與正確名稱</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>② 驗證端到端 HTTP 回應</strong><small>DNS、TCP、TLS、HTTP 或內容錯誤分開記錄；不能以 301 或代理快取代替 200。</small></div></li><li class="hb-arrow"><span>成功或失敗皆記錄</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>③ 按結果更新連敗與觀測期限</strong><small>預期內容成功就清除連敗；失敗則累加；長時間沒有探測結果另標 UNKNOWN。</small></div></li><li class="hb-arrow"><span>每個探測點獨立累計</span><svg viewBox="0 0 22 23" aria-hidden="true" focusable="false"><path d="M11 1v17m-5-5 5 6 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li><li><div class="hb-node"><strong>④ 到門檻才送出告警</strong><small>連續三次失敗就發告警並與主動心跳比對；未達門檻則排下一次。</small></div></li></ol><figcaption>例示門檻僅供啟動調校；告警清除和流量恢復可另外要求連續成功避免震盪。</figcaption></figure>
+  <div class="hb-paper" id="heartbeat-no-ping">
+    <h3>不用 Ping：HTTPS 端到端探測 ＋ 服務主動心跳</h3>
+    <p><strong>我會用雙路。</strong>獨立探測器從使用者或負載平衡器所在網段呼叫 <code>GET /health/ready</code>；Python 服務另外以獨立身分送業務心跳到監控接收器。共用入口的服務不能只靠自己回報；接收器本身也應有獨立監控。若要證明的是「整台主機仍在線」而非「服務可用」，再加主機代理或管理網 BMC 的獨立訊號；HTTPS 失敗本身無法區分主機斷電、網路分區或服務掛掉。</p>
+    <ul>
+      <li><strong><code>/health/live</code>：</strong>程序／事件迴圈的本機健康，不做慢速外查；<strong><code>/health/ready</code>：</strong>能否接流量，以短預算內更新的依賴狀態判斷，未就緒回 <code>503</code>；<strong>唯讀合成交易：</strong>低頻驗證「真實路由能讀到預期結果」，使用測試身分與合成資料，不向現場設備寫入。</li>
+      <li>精確驗證 <code>200</code>、JSON 型別及服務身分；TLS 驗證名稱與憑證鏈，不跟隨轉址，不接受代理快取的健康頁。服務回 <code>Cache-Control: no-store</code>，健康路由設定不快取。分別記錄 DNS/TCP/TLS/HTTP／內容驗證／總時延；逾時要有全程上限。</li>
+      <li>避免一斷就喊：例如週期 5 秒、總逾時 2 秒、連續 3 次失敗後告警；若任一外部觀測點連續 60 秒不回報，該點標為 <strong>UNKNOWN</strong>，不是 <strong>HEALTHY</strong>。分開部署兩個探測點，用第二路結果判讀是局部路徑或服務範圍故障。這些是起始值，不是設備控制 SLA。</li>
+    </ul>
+    <pre><code># 把 service.example 與信任 CA 換成測試環境；不使用 -k 或 -L。
+if result=$(curl --silent --show-error --connect-timeout 1 --max-time 2 \
+    --cacert /path/to/ca.pem --output ready.json --write-out '%{http_code}' \
+    https://service.example/health/ready) &amp;&amp; [ "$result" = 200 ] &amp;&amp; \
+    jq -e '.service == "pump-gateway" and .ready == true' ready.json &gt;/dev/null
+then
+    printf '%s\n' READY
+else
+    printf '%s\n' NOT_READY_OR_PATH_FAILURE
+    exit 1
+fi</code></pre>
+    <p>上例是一次性診斷。不要多個排程共用 <code>ready.json</code>；正式探測器應限制回應大小、依結果分級記錄，不回傳憑證資訊、內部拓樸或密鑰。</p>
+    <div class="hb-table" role="region" tabindex="0" aria-label="主動心跳與外部探測故障矩陣">
+    <table><thead><tr><th scope="col">外部 HTTPS</th><th scope="col">主動業務心跳</th><th scope="col">優先查什麼</th></tr></thead><tbody>
+      <tr><td>正常</td><td>新鮮</td><td>入口與回報路徑正常；必要時以唯讀合成交易確認業務。</td></tr>
+      <tr><td>失敗</td><td>新鮮</td><td>先查 DNS、TLS、代理、入口 ACL，或 readiness 依賴。不是主機死機的證據。</td></tr>
+      <tr><td>正常</td><td>過期</td><td>先查發送任務、關鍵工作迴圈、出口網路、接收器和資料時間。回 200 不代表業務心跳正常。</td></tr>
+      <tr><td>失敗</td><td>過期</td><td>從第二網段或管理平面查主機、共同依賴、網路分區或電源；仍不能僅憑兩個訊號斷定根因。</td></tr>
+    </tbody></table></div>
+  </div>
+  <div class="hb-paper" id="heartbeat-timing">
+    <h3>時序預算：判斷用收件端單調時鐘，查舊包用來源時效</h3>
+    <p>例：每 1 秒發送一次（H），容許漏 2 次，假定健康時總波動上界 0.5 秒（J），預警門檻可從 <code>(2 + 1) × H + J = 3.5 s</code> 起算。若最大健康間距可<strong>剛好</strong>達 3.5 秒，而程式採 <code>≥</code>，就要再留一點餘裕。試用掉線門檻 6.5 秒，PLC 任務每 100 ms 判斷，則從最後一次收到有效心跳起，掉線約在 6.5 至 6.6 秒被看見（前提：實測的最長掃描間距不超過 100 ms）。此上界不含致動或機械停轉時間；若故障前最後一包仍在傳輸中，也要加在途時間。量測 p95/p99 和最大掃描間距後再定門檻。</p>
+    <p>用 <code>monotonic() - last_rx</code> 判定接收端多久沒收到新訊號，不拿兩台設備的單調時間相減。來源 UTC 只用於拒絕太舊或超前的訊息；若時鐘失準、無法信任來源時間，不能單靠序號擋住遲到的「新序號」，改做受驗證的挑戰回覆與短窗，或將狀態降為未知。訊息爆量時，回復應要求不同預期週期的有效樣本與最短觀察時間，不能把同一批補送算成三個健康週期。</p>
+    <p><code>epoch</code> 識別經授權的會話或開機世代，不是密碼。來源重啟會換世代，接收端重啟從 <code>UNKNOWN</code> 開始；教學程式不會自動信任新世代。正式系統用受驗證的重新註冊與租期、持久序號高水位或挑戰回覆防止重啟重播；雙主切換要有單一寫方與 fencing。32 位無號序號以模數比較，僅接受 <code>0 &lt; Δ &lt; 2³¹</code>，超出視為不明而非直接恢復。</p>
+  </div>
+  <div class="hb-paper">
+    <h3>伺服器端和控制器端各要寫什麼？</h3>
+    <ol>
+      <li><strong>Python 服務：</strong>同一個關鍵 worker 完成一輪後記錄進度；排程任務只在進度合理時發出健康狀態，不能讓與業務無關的 thread 永遠餵狗。設定單次送出死線與有界重試，不把業務心跳塞進離線補送佇列。systemd <code>Type=notify</code> 完成啟動才送 <code>READY=1</code>；使用 <code>WatchdogSec=</code> 時依 <code>WATCHDOG_USEC</code> 週期餵狗，一般以一半作排程起點，並確認本機 watchdog 與遠端 readiness 的責任分開。</li>
+      <li><strong>PLC／DDC：</strong>在實際控制任務中累加 <code>CtrlSeq</code>，另以本機接收計時器驗證上位的 <code>ServerSeq</code>。不只是「每秒翻轉一個 bit」：輪詢剛好錯過偶數次變化會誤判。PLC 沒有 Python 執行環境時，用原生 ST 或廠商功能方塊；適合常駐 Python 的 Linux 控制器才考慮同一架構，硬即時與安全迴路仍用經評估的平台。</li>
+      <li><strong>回復控制：</strong>偵測到斷線或疑似老化時撤除遠端許可，依現場核准的因果矩陣移交本地控制、維持限定時間或切換備援。工業冷卻不應一律斷線就停泵。心跳、狀態鎖與本地必要條件同時滿足後，才接受新的操作員復歸；復歸也不是啟動命令。</li>
+    </ol>
+    <pre><code>(* ST 示意邏輯；新會話與新序號由通訊配接層驗證 *)
+IF AcceptedFreshBeat THEN
+    LastValidRxMs := LocalElapsedMs;
+    HadValidBeat := TRUE;
+END_IF;
+IF NOT HadValidBeat OR LocalElapsedMs - LastValidRxMs &gt;= SoftTimeoutMs
+   OR NOT LocalPermissives OR NOT HealthyRun THEN
+    RemoteArmed := FALSE;
+ELSIF OperatorResetEdge THEN
+    RemoteArmed := TRUE;
+END_IF;
+RemotePermit := RemoteArmed AND LocalPermissives AND HealthyRun;
+(* 實機須依 PLC 手冊處理計時器型別、回繞與掃描週期。 *)</code></pre>
+  </div>
+  <div class="hb-paper">
+    <h3>協定實作與現場驗收</h3>
+    <div class="hb-table" role="region" tabindex="0" aria-label="工業協定的心跳與限制比較">
+    <table><thead><tr><th scope="col">通道</th><th scope="col">實作方式</th><th scope="col">不能省略的檢查</th></tr></thead><tbody>
+      <tr><th scope="row">Modbus TCP／RTU</th><td>用一組連續暫存器放計數、世代、狀態；固定雙字順序、PDU 位址與讀／寫功能碼，給每個方向獨立寄存器及唯一寫方。</td><td>確認 PLC scan 是否以一致快照提交；多暫存器 FC03/FC16 不是跨 PLC 任務原子性保證。必要時用提交序號和驗證重讀。傳統 Modbus 不具訊息身分驗證，應受 OT 分區、ACL 及可信配接層保護。</td></tr>
+      <tr><th scope="row">OPC UA</th><td>訂閱專用 <code>CycleSeq</code> 並看 StatusCode、來源時間和訂閱狀態。請查 Server 修訂後的 publishing interval 與 keep-alive count。</td><td>可收到 keep-alive 但掃描計數沒動；keep-alive 不是資料更新。恢復訂閱後先確認目前世代、序號與點位品質，不用重播通知作復歸依據。</td></tr>
+      <tr><th scope="row">BACnet</th><td>COV 訂閱專用計數或低頻輪詢；統一監視端紀錄的取樣來源及時效。</td><td>COV 無通知不等於離線。續訂及回退輪詢要用相同的新鮮度條件，不重複累計健康樣本。</td></tr>
+      <tr><th scope="row">MQTT 5／HTTPS</th><td>北向可用短期、非 retained 的心跳，MQTT 5 設 Message Expiry Interval，HTTPS 用短逾時，兩者都保留應用層序號與時效。</td><td>MQTT Keep Alive 或 Will 只反映連線與 broker 行為，不是 PLC 控制週期；QoS 1 可重發。正式使用 mTLS／身分驗證、最小 ACL，來源身分要與狀態資料繫結。</td></tr>
+    </tbody></table></div>
+    <p><strong>量測建議：</strong>分開記錄 <code>heartbeat_last_valid_age_seconds</code>、來源資料年齡、心跳拒絕原因、狀態切換及控制器本地備援是否生效。不要把序號或會話 ID 當成監控標籤。驗收至少涵蓋：終止 worker 但讓 HTTPS 繼續回應、只中斷入口、只中斷心跳出口、凍結 PLC 計數、延遲與亂序、32 位回繞、重開機、時間漂移、同一來源雙寫、故障解除後未復歸仍無遠端許可。先離線／試驗盤後再進值班變更流程。</p>
+  </div>
+  <div class="hb-paper">
+    <h3>可重現範例與原始規格</h3>
+    <p><a href="python_heartbeat_monitor_lab.py" download>下載 Python 離線範例</a> · <a href="python_heartbeat_architecture.drawio" download>下載可編輯圖稿（draw.io）</a> · <a href="python_observability_operations_tutorial.html#health">看健康檢查與維運章節</a>。範例未建立網路服務、沒有寫入設備，也不取代保護或安全連鎖。</p>
+    <pre><code>python python_heartbeat_monitor_lab.py
+python python_heartbeat_monitor_lab.py --test</code></pre>
+    <p>預期時序：第 3 秒 HEALTHY；第 4 秒重送同序號不延長有效期；第 6.5 秒 DEGRADED；第 9.5 秒 OFFLINE；第 10 秒舊包被拒；第 13 秒恢復 HEALTHY，但遠端許可仍為 False。</p>
+    <p><a href="https://docs.python.org/3/library/time.html#time.monotonic">Python 單調時鐘</a> · <a href="https://www.freedesktop.org/software/systemd/man/258/systemd.service.html">systemd.service</a> · <a href="https://www.freedesktop.org/software/systemd/man/256/sd_watchdog_enabled.html">systemd 餵狗週期</a> · <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">Kubernetes 三種探測</a> · <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/5.14.1">OPC UA Subscription</a> · <a href="https://www.modbus.org/modbus-specifications">Modbus 規格</a> · <a href="https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html">MQTT 5.0</a> · <a href="https://csrc.nist.gov/pubs/sp/800/82/r3/final">NIST OT 安全指南</a>。</p>
+  </div>
+</section>
+
       <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>Industrial Data Gateway 範例專案</h2><p><code>範例程式碼/industrial_data_gateway/</code> 示範 離線模擬 Modbus 暫存器、資料品質、告警與 payload。所謂 fail-safe 欄位是模擬決策，不寫入 PLC、不代表安全控制；本範例不部署防火牆、簽章或持久佇列。 <a href="範例程式碼/industrial_data_gateway/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/industrial_data_gateway
 python3 -m py_compile src/industrial_data_gateway/*.py scripts/run_gateway_smoke.py
 PYTHONPATH=src python3 -m unittest discover -s tests -v
