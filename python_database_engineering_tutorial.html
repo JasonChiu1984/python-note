@@ -341,7 +341,7 @@ python python_database_common_errors_lab.py --test</code></pre>
       </section>
       <section class="section-block" id="testing" data-group="testing"><div class="section-head"><div><span class="eyebrow">Testing</span><h2>資料庫測試要隔離、可重跑、可診斷</h2><p>測試不是只跑 happy path，要覆蓋 constraint、rollback、concurrency 與 query regression。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="delivery" data-group="delivery"><div class="section-head"><div><span class="eyebrow">Delivery</span><h2>交付時要保留資料庫證據</h2><p>release note 應包含 migration、seed、backup、restore drill、query plan 與 rollback 限制。</p></div></div><div class="cards"></div></section>
-      <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>SQLite Unit of Work 範例專案</h2><p>`範例程式碼/database_unit_of_work/` 示範如何用標準庫 sqlite3 建立 schema、repository、transaction boundary 與 unittest。<code>timeout</code> 只設定 SQLite 等鎖預算；WAL 在初始化時設定。讀取使用 <code>mode=ro</code>，SQL 寫入在執行時即被拒絕，而非等到離開才回滾。部署唯讀 WAL 時仍須確認 <a href="https://www.sqlite.org/wal.html#read_only_databases">側檔與目錄條件</a>。 <a href="範例程式碼/database_unit_of_work/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/database_unit_of_work
+      <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>SQLite Unit of Work 範例專案</h2><p>`範例程式碼/database_unit_of_work/` 示範如何用標準庫 sqlite3 建立 schema、repository、transaction boundary 與 unittest。<code>timeout</code> 只設定 SQLite 等鎖預算；WAL 在初始化時設定。讀取使用 <code>mode=ro</code>，SQL 寫入在執行時即被拒絕，而非等到離開才回滾。每個 <code>with</code> 區塊管理一筆交易；<code>commit()</code> 成功或呼叫 <code>rollback()</code> 後即關閉連線，先前取得的 Repository 也不能再用。需要繼續讀寫時請開新區塊。部署唯讀 WAL 時仍須確認 <a href="https://www.sqlite.org/wal.html#read_only_databases">側檔與目錄條件</a>。 <a href="範例程式碼/database_unit_of_work/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/database_unit_of_work
 PYTHONPATH=src python3 -m database_unit_of_work.demo
 PYTHONPATH=src python3 -m unittest discover -s tests -v</code></pre><div class="cards"></div>
 <div class="course-example" id="example-database-unit-of-work">
@@ -514,12 +514,11 @@ class UnitOfWork:
         self._timeout = timeout
         self._conn: sqlite3.Connection | None = None
         self._notes: NoteRepository | None = None
-        self._committed = False
 
     @property
     def notes(self) -&gt; NoteRepository:
         if self._notes is None:
-            raise RuntimeError("UnitOfWork must be entered via 'with' before accessing repositories")
+            raise RuntimeError("UnitOfWork has no active transaction; open a new with block")
         return self._notes
 
     @classmethod
@@ -543,6 +542,8 @@ class UnitOfWork:
         return cls(database_path, read_only=read_only, timeout=timeout)
 
     def __enter__(self) -&gt; "UnitOfWork":
+        if self._conn is not None:
+            raise RuntimeError("UnitOfWork already has an active transaction")
         if self._read_only:
             target = self._database_path.resolve().as_uri() + "?mode=ro"
         else:
@@ -564,7 +565,6 @@ class UnitOfWork:
 
         self._conn = conn
         self._notes = NoteRepository(conn)
-        self._committed = False
         return self
 
     def commit(self) -&gt; None:
@@ -573,11 +573,24 @@ class UnitOfWork:
         if self._read_only:
             raise RuntimeError("cannot commit a read-only UnitOfWork")
         self._conn.commit()
-        self._committed = True
+        self._close()
 
     def rollback(self) -&gt; None:
-        if self._conn is not None and self._conn.in_transaction:
-            self._conn.rollback()
+        conn = self._conn
+        if conn is None:
+            return
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        finally:
+            self._close()
+
+    def _close(self) -&gt; None:
+        conn = self._conn
+        self._conn = None
+        self._notes = None
+        if conn is not None:
+            conn.close()
 
     def __exit__(
         self,
@@ -585,15 +598,7 @@ class UnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -&gt; None:
-        if self._conn is None:
-            return
-        try:
-            if exc_type is not None or self._read_only or not self._committed:
-                self.rollback()
-        finally:
-            self._conn.close()
-            self._conn = None
-            self._notes = None
+        self.rollback()
 </code></pre></details>
 <details class="example-file"><summary><code>src/database_unit_of_work/__init__.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/database_unit_of_work/src/database_unit_of_work/__init__.py">在 GitHub 查看此檔案</a></p>
@@ -687,6 +692,43 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
         service = NoteService(path)
         service.create_note("existing")
         self.assertEqual([note.title for note in service.list_open_notes()], ["existing"])
+
+
+    def test_commit_ends_transaction_and_invalidates_retained_handle(self) -&gt; None:
+        with self.assertRaisesRegex(ValueError, "after commit"):
+            with UnitOfWork.open(self.database_path) as uow:
+                repo = uow.notes
+                repo.add("kept")
+                uow.commit()
+                with self.assertRaises(RuntimeError):
+                    _ = uow.notes
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    repo.add("must not escape")
+                raise ValueError("after commit")
+
+        self.assertEqual([note.title for note in self.service.list_open_notes()], ["kept"])
+
+    def test_rollback_ends_transaction_and_invalidates_retained_handle(self) -&gt; None:
+        with UnitOfWork.open(self.database_path) as uow:
+            repo = uow.notes
+            repo.add("discarded")
+            uow.rollback()
+            with self.assertRaises(RuntimeError):
+                _ = uow.notes
+            with self.assertRaises(sqlite3.ProgrammingError):
+                repo.add("must not escape")
+
+        self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_active_unit_of_work_cannot_be_reentered(self) -&gt; None:
+        with UnitOfWork.open(self.database_path) as uow:
+            with self.assertRaisesRegex(RuntimeError, "active transaction"):
+                with uow:
+                    self.fail("nested entry must not replace outer transaction")
+            uow.notes.add("kept")
+            uow.commit()
+
+        self.assertEqual([note.title for note in self.service.list_open_notes()], ["kept"])
 
 
 if __name__ == "__main__":

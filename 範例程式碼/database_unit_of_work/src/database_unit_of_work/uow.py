@@ -21,12 +21,11 @@ class UnitOfWork:
         self._timeout = timeout
         self._conn: sqlite3.Connection | None = None
         self._notes: NoteRepository | None = None
-        self._committed = False
 
     @property
     def notes(self) -> NoteRepository:
         if self._notes is None:
-            raise RuntimeError("UnitOfWork must be entered via 'with' before accessing repositories")
+            raise RuntimeError("UnitOfWork has no active transaction; open a new with block")
         return self._notes
 
     @classmethod
@@ -50,6 +49,8 @@ class UnitOfWork:
         return cls(database_path, read_only=read_only, timeout=timeout)
 
     def __enter__(self) -> "UnitOfWork":
+        if self._conn is not None:
+            raise RuntimeError("UnitOfWork already has an active transaction")
         if self._read_only:
             target = self._database_path.resolve().as_uri() + "?mode=ro"
         else:
@@ -71,7 +72,6 @@ class UnitOfWork:
 
         self._conn = conn
         self._notes = NoteRepository(conn)
-        self._committed = False
         return self
 
     def commit(self) -> None:
@@ -80,11 +80,24 @@ class UnitOfWork:
         if self._read_only:
             raise RuntimeError("cannot commit a read-only UnitOfWork")
         self._conn.commit()
-        self._committed = True
+        self._close()
 
     def rollback(self) -> None:
-        if self._conn is not None and self._conn.in_transaction:
-            self._conn.rollback()
+        conn = self._conn
+        if conn is None:
+            return
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        finally:
+            self._close()
+
+    def _close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._notes = None
+        if conn is not None:
+            conn.close()
 
     def __exit__(
         self,
@@ -92,12 +105,4 @@ class UnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if self._conn is None:
-            return
-        try:
-            if exc_type is not None or self._read_only or not self._committed:
-                self.rollback()
-        finally:
-            self._conn.close()
-            self._conn = None
-            self._notes = None
+        self.rollback()

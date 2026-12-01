@@ -81,5 +81,42 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
         self.assertEqual([note.title for note in service.list_open_notes()], ["existing"])
 
 
+    def test_commit_ends_transaction_and_invalidates_retained_handle(self) -> None:
+        with self.assertRaisesRegex(ValueError, "after commit"):
+            with UnitOfWork.open(self.database_path) as uow:
+                repo = uow.notes
+                repo.add("kept")
+                uow.commit()
+                with self.assertRaises(RuntimeError):
+                    _ = uow.notes
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    repo.add("must not escape")
+                raise ValueError("after commit")
+
+        self.assertEqual([note.title for note in self.service.list_open_notes()], ["kept"])
+
+    def test_rollback_ends_transaction_and_invalidates_retained_handle(self) -> None:
+        with UnitOfWork.open(self.database_path) as uow:
+            repo = uow.notes
+            repo.add("discarded")
+            uow.rollback()
+            with self.assertRaises(RuntimeError):
+                _ = uow.notes
+            with self.assertRaises(sqlite3.ProgrammingError):
+                repo.add("must not escape")
+
+        self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_active_unit_of_work_cannot_be_reentered(self) -> None:
+        with UnitOfWork.open(self.database_path) as uow:
+            with self.assertRaisesRegex(RuntimeError, "active transaction"):
+                with uow:
+                    self.fail("nested entry must not replace outer transaction")
+            uow.notes.add("kept")
+            uow.commit()
+
+        self.assertEqual([note.title for note in self.service.list_open_notes()], ["kept"])
+
+
 if __name__ == "__main__":
     unittest.main()
