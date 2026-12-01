@@ -17,6 +17,22 @@
 
 全站內嵌原始碼同步、教材目錄與六套 ZIP 檢查通過。273 項測試、22 項子測試與 13 項心跳自測通過。另在 macOS arm64、CPython 3.14.7、Cython 3.3.2 編譯並執行擴充範例，驗證一般輸入、負數、溢位防護與唯讀緩衝區。
 
+## GitHub Pages 部署與線上重驗
+
+GitHub Pages 部署提交為 `40fe61e8348eaf9357130afcd29dcb6dd3cfb1d6`，於 2026 年 12 月 1 日 12:21:12（台北時間）成功完成。線上重驗結束時，GitHub `main` 指向同一提交。［[GitHub Actions 部署紀錄](https://github.com/JasonChiu1984/python-note/actions/runs/46575018141)］
+
+用 Chrome 直接開啟四個 GitHub Pages 頁面，確認 HTTP 回應均為 200，線上 HTML 與部署提交的檔案逐位元組一致。逐份點開再收合程式碼，並將瀏覽器顯示的內容與 GitHub `main` 上對應的原始碼逐字比對。
+
+| 線上教材 | 可展開與收合 | 與 GitHub 原始碼一致 |
+| --- | ---: | ---: |
+| [資料庫工程](https://jasonchiu1984.github.io/python-note/python_database_engineering_tutorial.html) | 7/7 | 7/7 |
+| [工業資料閘道](https://jasonchiu1984.github.io/python-note/python_industrial_data_gateway_tutorial.html) | 5/5 | 5/5 |
+| [發布工程](https://jasonchiu1984.github.io/python-note/python_packaging_release_engineering_tutorial.html) | 13/13 | 13/13 |
+| [測試工程](https://jasonchiu1984.github.io/python-note/python_testing_engineering_tutorial.html) | 8/8 | 8/8 |
+| 合計 | 33/33 | 33/33 |
+
+四頁在上述操作期間均無 JavaScript 頁面例外。
+
 ## GitHub 副本整合與重驗
 
 整合基準為 GitHub `main` 的 `5a6dd60`。此版已包含心跳監測與服務健康檢查更新，以及七門課的正確總數、能源導覽、下載檔、平行通道本機樣式與新版 Release Note。佇列採用監督式關閉，非預期例外會回報呼叫端並終止批次。以下結果對應 Git 副本。
