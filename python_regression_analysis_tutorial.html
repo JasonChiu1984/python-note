@@ -38,7 +38,7 @@
 <tr><th scope="row">E22</th><td><code>=C22-D22</code>（有號殘差，填到 E29）</td></tr>
 <tr><th scope="row">F22</th><td><code>=ABS(E22)</code>（絕對誤差，填到 F29）</td></tr>
 <tr><th scope="row">MAE</th><td><code>=AVERAGE(F22:F29)</code></td></tr>
-<tr><th scope="row">測試 R²</th><td><code>=IF(DEVSQ(C22:C29)=0,NA(),1-SUMSQ(E22:E29)/DEVSQ(C22:C29))</code>。不要用預測與實際值的相關係數平方冒充這項測試分數。</td></tr></tbody></table><p>另存 UTF-8 CSV，欄名用 <code>date,outdoor_c,cooling_kwh</code>，日期格式 <code>2026-07-01</code>。原始檔留存、清理規則另存；若資料是累積電表讀值，先處理差分、歸零和缺漏，再建日耗電目標。</p></section>
+<tr><th scope="row">測試 R²</th><td><code>=IF(DEVSQ(C22:C29)=0,NA(),1-SUMSQ(E22:E29)/DEVSQ(C22:C29))</code>。不要用預測與實際值的相關係數平方冒充這項測試分數。</td></tr></tbody></table><p>另存 UTF-8 CSV，欄名用 <code>date,outdoor_c,cooling_kwh</code>，日期格式 <code>2026-07-01</code>。欄名不可重複，資料列須與表頭有相同欄數；欄位順序可互換。可明列額外的備註欄（不參與計算）；無備註仍保留該欄的空值，不可省略欄位。原始檔留存、清理規則另存；若資料是累積電表讀值，先處理差分、歸零和缺漏，再建日耗電目標。</p></section>
 <section id="code"><h2>05　Python 可重跑範例</h2><p><a href="python_regression_analysis_lab.py" download>下載 Python 範例</a>。只用標準函式庫。直接執行可重算本頁圖表的資料及指標；自己的資料可用保留筆數調整測試期間。</p>
 <pre><code>python3 python_regression_analysis_lab.py
 python3 python_regression_analysis_lab.py --self-test
@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from math import isfinite, isclose
 from statistics import mean
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import argparse
 import csv
 import json
@@ -77,9 +79,14 @@ def load_csv(path):
     with open(path, encoding=&quot;utf-8-sig&quot;, newline=&quot;&quot;) as file:
         reader = csv.DictReader(file)
         required = {&quot;date&quot;, &quot;outdoor_c&quot;, &quot;cooling_kwh&quot;}
-        if not required.issubset(reader.fieldnames or ()):
+        fields = reader.fieldnames or ()
+        if len(set(fields)) != len(fields):
+            raise ValueError(&quot;CSV 欄名不可重複&quot;)
+        if not required.issubset(fields):
             raise ValueError(&quot;CSV 缺少 date、outdoor_c 或 cooling_kwh&quot;)
         for n, row in enumerate(reader, start=2):
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f&quot;第 {n} 筆 CSV 記錄的欄位數與表頭不符&quot;)
             try:
                 parsed = Row(date.fromisoformat(row[&quot;date&quot;]),
                              float(row[&quot;outdoor_c&quot;]), float(row[&quot;cooling_kwh&quot;]))
@@ -174,6 +181,34 @@ class Checks(unittest.TestCase):
         self.assertEqual((len(train), len(test)), (20, 8))
         self.assertEqual(sum(m.outside_training(r.outdoor_c) for r in test), 1)
         self.assertLess(result[&quot;mae_kwh_per_day&quot;], baseline[&quot;mae_kwh_per_day&quot;])
+
+    def load_fixture_csv(self, text):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / &quot;test.csv&quot;
+            path.write_text(text, encoding=&quot;utf-8&quot;)
+            return load_csv(path)
+
+    def test_duplicate_csv_header_rejected(self):
+        with self.assertRaisesRegex(ValueError, &quot;欄名不可重複&quot;):
+            self.load_fixture_csv(&quot;date,outdoor_c,outdoor_c,cooling_kwh\n&quot;
+                                  &quot;2026-07-01,26,35,610\n&quot;)
+
+    def test_inconsistent_csv_record_width_rejected(self):
+        normal = &quot;date,outdoor_c,cooling_kwh&quot;
+        for header, row in ((normal, &quot;2026-07-01,26,610,extra&quot;),
+                            (normal, &quot;2026-07-01,26&quot;),
+                            (normal + &quot;,note&quot;, &quot;2026-07-01,26,610&quot;)):
+            with self.subTest(header=header, row=row):
+                with self.assertRaisesRegex(ValueError, &quot;第 2 筆 CSV 記錄&quot;):
+                    self.load_fixture_csv(f&quot;{header}\n{row}\n&quot;)
+
+    def test_reordered_csv_with_bom_and_optional_column(self):
+        rows = self.load_fixture_csv(
+            &#x27;\ufeffcooling_kwh,note,date,outdoor_c\n&#x27;
+            &#x27;610,&quot;檢修,完畢&quot;,2026-07-01,26\n&#x27;
+            &#x27;650,,2026-07-02,27\n&#x27;)
+        self.assertEqual(rows, [Row(date(2026, 7, 1), 26, 610),
+                                Row(date(2026, 7, 2), 27, 650)])
 
     def test_duplicate_date_rejected(self):
         rows = fixture()

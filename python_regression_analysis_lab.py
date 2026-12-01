@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from math import isfinite, isclose
 from statistics import mean
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import argparse
 import csv
 import json
@@ -32,9 +34,14 @@ def load_csv(path):
     with open(path, encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
         required = {"date", "outdoor_c", "cooling_kwh"}
-        if not required.issubset(reader.fieldnames or ()):
+        fields = reader.fieldnames or ()
+        if len(set(fields)) != len(fields):
+            raise ValueError("CSV 欄名不可重複")
+        if not required.issubset(fields):
             raise ValueError("CSV 缺少 date、outdoor_c 或 cooling_kwh")
         for n, row in enumerate(reader, start=2):
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"第 {n} 筆 CSV 記錄的欄位數與表頭不符")
             try:
                 parsed = Row(date.fromisoformat(row["date"]),
                              float(row["outdoor_c"]), float(row["cooling_kwh"]))
@@ -129,6 +136,34 @@ class Checks(unittest.TestCase):
         self.assertEqual((len(train), len(test)), (20, 8))
         self.assertEqual(sum(m.outside_training(r.outdoor_c) for r in test), 1)
         self.assertLess(result["mae_kwh_per_day"], baseline["mae_kwh_per_day"])
+
+    def load_fixture_csv(self, text):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.csv"
+            path.write_text(text, encoding="utf-8")
+            return load_csv(path)
+
+    def test_duplicate_csv_header_rejected(self):
+        with self.assertRaisesRegex(ValueError, "欄名不可重複"):
+            self.load_fixture_csv("date,outdoor_c,outdoor_c,cooling_kwh\n"
+                                  "2026-07-01,26,35,610\n")
+
+    def test_inconsistent_csv_record_width_rejected(self):
+        normal = "date,outdoor_c,cooling_kwh"
+        for header, row in ((normal, "2026-07-01,26,610,extra"),
+                            (normal, "2026-07-01,26"),
+                            (normal + ",note", "2026-07-01,26,610")):
+            with self.subTest(header=header, row=row):
+                with self.assertRaisesRegex(ValueError, "第 2 筆 CSV 記錄"):
+                    self.load_fixture_csv(f"{header}\n{row}\n")
+
+    def test_reordered_csv_with_bom_and_optional_column(self):
+        rows = self.load_fixture_csv(
+            '\ufeffcooling_kwh,note,date,outdoor_c\n'
+            '610,"檢修,完畢",2026-07-01,26\n'
+            '650,,2026-07-02,27\n')
+        self.assertEqual(rows, [Row(date(2026, 7, 1), 26, 610),
+                                Row(date(2026, 7, 2), 27, 650)])
 
     def test_duplicate_date_rejected(self):
         rows = fixture()
