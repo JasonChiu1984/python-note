@@ -349,18 +349,22 @@ def check_coverage_policy(covered_items: int, total_items: int, floor: int = 80)
     return CheckResult("coverage_policy", passed, f"coverage model {percent}% &gt;= {floor}%")
 
 
-def check_runtime_matrix(stable: str, beta: str) -&gt; tuple[CheckResult, CheckResult]:
+def check_runtime_matrix(stable: str, latest: str, preview: str) -&gt; tuple[CheckResult, CheckResult, CheckResult]:
+    # stable、latest 是已正式發布且宣稱支援的版本，失敗就擋下發布；
+    # preview 是下一版的預發布（例如 3.16 alpha），只產生相容性預警。
     stable_ok = stable.startswith("3.14")
-    beta_ok = beta.startswith("3.15")
+    latest_ok = latest.startswith("3.15") and "-dev" not in latest
+    preview_ok = preview.startswith("3.16")
     return (
         CheckResult("stable_runtime", stable_ok, f"stable runtime lane {stable}", blocking=True),
-        CheckResult("beta_runtime", beta_ok, f"beta preview lane {beta}", blocking=False),
+        CheckResult("latest_runtime", latest_ok, f"latest release lane {latest}", blocking=True),
+        CheckResult("preview_runtime", preview_ok, f"pre-release preview lane {preview}", blocking=False),
     )
 
 
 def check_workflow_contract(path: Path) -&gt; CheckResult:
     text = path.read_text(encoding="utf-8")
-    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15-dev", "compile", "test"]
+    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15", "3.16-dev", "compile", "test"]
     missing = [item for item in required if item not in text]
     if missing:
         return CheckResult("workflow_contract", False, f"missing workflow tokens: {', '.join(missing)}")
@@ -380,7 +384,7 @@ def evaluate_gate(project_root: Path, version: str, commit: str) -&gt; GateRepor
         check_coverage_policy(covered_items=9, total_items=10, floor=80),
         check_workflow_contract(project_root / ".github" / "workflows" / "python-ci.yml"),
     ]
-    results.extend(check_runtime_matrix(stable="3.14", beta="3.15-dev"))
+    results.extend(check_runtime_matrix(stable="3.14", latest="3.15", preview="3.16-dev"))
     return GateReport(version=version, commit=commit, results=tuple(results))
 </code></pre></details>
 <details class="example-file"><summary><code>src/ci_quality_gate/pipeline.py</code></summary>
@@ -456,11 +460,17 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertTrue(result.blocking)
 
-    def test_runtime_matrix_marks_beta_non_blocking(self) -&gt; None:
-        stable, beta = check_runtime_matrix("3.14", "3.15-dev")
-        self.assertTrue(stable.passed)
-        self.assertTrue(beta.passed)
-        self.assertFalse(beta.blocking)
+    def test_runtime_matrix_marks_only_preview_non_blocking(self) -&gt; None:
+        stable, latest, preview = check_runtime_matrix("3.14", "3.15", "3.16-dev")
+        self.assertTrue(stable.passed and latest.passed and preview.passed)
+        self.assertTrue(stable.blocking)
+        self.assertTrue(latest.blocking)
+        self.assertFalse(preview.blocking)
+
+    def test_released_version_left_in_preview_lane_is_flagged(self) -&gt; None:
+        # 3.15 已正式發布；若 preview lane 還寫 3.15-dev，代表矩陣沒有跟著發布週期更新。
+        _, _, preview = check_runtime_matrix("3.14", "3.15", "3.15-dev")
+        self.assertFalse(preview.passed)
 
     def test_gate_report_allows_non_blocking_failure(self) -&gt; None:
         report = GateReport(
@@ -468,7 +478,7 @@ class QualityGateTests(unittest.TestCase):
             commit="abc123",
             results=(
                 CheckResult("unit", True, "ok"),
-                CheckResult("beta", False, "preview failed", blocking=False),
+                CheckResult("preview", False, "preview failed", blocking=False),
             ),
         )
         self.assertTrue(report.passed)
@@ -482,7 +492,7 @@ class QualityGateTests(unittest.TestCase):
     def test_workflow_contract_detects_required_tokens(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "python-ci.yml"
-            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15-dev\ncompile\ntest\n", encoding="utf-8")
+            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15\n3.16-dev\ncompile\ntest\n", encoding="utf-8")
             self.assertTrue(check_workflow_contract(path).passed)
 
     def test_pipeline_stops_on_blocking_failure(self) -&gt; None:
@@ -520,7 +530,149 @@ if entry.get(&quot;revision&quot;) != expected_revision:
     failures.append(name + &quot;:revision&quot;)</code></pre>
 <p>官方資料：<a href="https://docs.github.com/en/actions/concepts/security/artifact-attestations">GitHub：artifact attestations 的定位</a>、<a href="https://docs.python.org/3/library/hashlib.html">Python：hashlib</a>。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明以風險決定閘門。本節把決策寫成程式：依變更的檔案判斷風險等級，對應不同的必過項目，並用成品雜湊確認測試過的就是要部署的那一份。</p><h3>可實跑範例：依風險等級判定品質閘門</h3><p>risk_of() 依檔案路徑分出文件、一般程式與會寫入設備的控制程式三級；decide() 檢查必過項目是否全部通過，並比對建置成品與測試成品的 SHA-256。風險分類規則請依專案目錄調整。</p><p><a class="button" download href="extensions/python_ci_quality_gate_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;品質閘門判定：依變更風險決定必過項目，並以成品雜湊確認測試的是同一份成品（標準函式庫）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明以風險決定閘門。本節把決策寫成程式：依變更的檔案判斷風險等級，對應不同的必過項目，並用成品雜湊確認測試過的就是要部署的那一份。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" role="img" aria-labelledby="dg-cqf-title dg-cqf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-cqf-title">risk_of() 分級與 decide() 的三道檢查順序</title>
+  <desc id="dg-cqf-desc">上半部是 risk_of()：變更檔案只要有一個在 src/bms/control/ 或 src/bms/write/ 底下就是 control，必過 lint、typecheck、unit、integration 與 manual_review 五項；否則若全部是 .md 或 .txt 就是 docs，只要 lint；其餘是 normal，必過 lint、typecheck、unit。注意 all() 遇到空清單回傳 True，所以空的變更清單會被判成 docs。下半部是 decide()，依序檢查：建置成品雜湊與測試成品雜湊不同就阻擋，不重跑測試；任一必過項目結果為 False 就阻擋；任一必過項目沒有結果（None）也阻擋，因為漏跑不等於通過；三關都過才可以部署。範例五個情境分別落在通過、通過、尚未執行、未通過與雜湊不同。</desc>
+  <defs>
+    <marker id="dg-cqf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="16" width="280" height="46" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="160,90 300,126 160,162 20,126" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="160,202 300,238 160,274 20,238" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="350" y="100" width="300" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="350" y="212" width="300" height="52" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="20" y="306" width="280" height="46" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="140,428 260,468 140,508 20,468" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="420,428 540,468 420,508 300,468" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="700,428 820,468 700,508 580,468" stroke="#3b82f6"/>
+    <rect class="dg-green" x="852" y="440" width="96" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="20" y="560" width="800" height="64" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <polyline points="650,126 900,126 900,390"/>
+    <line x1="650" y1="238" x2="900" y2="238"/>
+    <line x1="300" y1="329" x2="900" y2="329"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-cqf-arrow)">
+    <line x1="160" y1="62" x2="160" y2="88"/>
+    <line x1="300" y1="126" x2="348" y2="126"/>
+    <line x1="160" y1="162" x2="160" y2="200"/>
+    <line x1="300" y1="238" x2="348" y2="238"/>
+    <line x1="160" y1="274" x2="160" y2="304"/>
+    <polyline points="900,390 140,390 140,426"/>
+    <line x1="260" y1="468" x2="298" y2="468"/>
+    <line x1="540" y1="468" x2="578" y2="468"/>
+    <line x1="820" y1="468" x2="850" y2="468"/>
+    <line x1="140" y1="508" x2="140" y2="558"/>
+    <line x1="420" y1="508" x2="420" y2="558"/>
+    <line x1="700" y1="508" x2="700" y2="558"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="160" y="36" font-weight="700">changed（變更檔案清單）</text>
+    <text x="160" y="54" font-size="12">risk_of(changed)</text>
+    <text x="160" y="122" font-weight="700">任一檔在 control/</text>
+    <text x="160" y="139" font-weight="700">或 write/ 底下？</text>
+    <text x="160" y="234" font-weight="700">全部是</text>
+    <text x="160" y="251" font-weight="700">.md／.txt？</text>
+    <text x="500" y="122" font-weight="700" fill="#e07b1f">control：五項必過</text>
+    <text x="500" y="141" font-size="12">lint typecheck unit integration 審查</text>
+    <text x="500" y="234" font-weight="700">docs：只要 lint</text>
+    <text x="500" y="253" font-size="12" fill="#d64545">all([]) 為 True：空清單也落在這裡</text>
+    <text x="160" y="326" font-weight="700">normal：三項必過</text>
+    <text x="160" y="344" font-size="12">lint、typecheck、unit</text>
+    <text x="140" y="464" font-weight="700">built_hash ==</text>
+    <text x="140" y="481" font-weight="700">tested_hash？</text>
+    <text x="420" y="464" font-weight="700">有必過項目</text>
+    <text x="420" y="481" font-weight="700">結果是 False？</text>
+    <text x="700" y="464" font-weight="700">有必過項目</text>
+    <text x="700" y="481" font-weight="700">結果是 None？</text>
+    <text x="900" y="464" font-weight="700" fill="#2f9e5b">通過</text>
+    <text x="900" y="482" font-size="12">可以部署</text>
+    <text x="140" y="586" font-weight="700" fill="#d64545">阻擋：雜湊不同</text>
+    <text x="140" y="606" font-size="12">直接查原因，不重跑測試</text>
+    <text x="420" y="586" font-weight="700" fill="#d64545">阻擋：[…] 未通過</text>
+    <text x="420" y="606" font-size="12">例：unit 為 False</text>
+    <text x="700" y="586" font-weight="700" fill="#d64545">阻擋：[…] 尚未執行</text>
+    <text x="700" y="606" font-size="12">漏跑不等於通過</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="308" y="118">是</text>
+    <text x="308" y="230">是</text>
+    <text x="170" y="186">否</text>
+    <text x="170" y="294">否</text>
+    <text x="520" y="382" text-anchor="middle">依 GATES[risk] 取必過項目，進入 decide()</text>
+    <text x="264" y="460">相同</text>
+    <text x="546" y="460">沒有</text>
+    <text x="824" y="460">沒有</text>
+    <text x="150" y="538">不同</text>
+    <text x="430" y="538">有</text>
+    <text x="710" y="538">有</text>
+  </g>
+</svg><figcaption><strong>流程圖｜risk_of() 分級與 decide() 的三道檢查順序</strong>：上半部對應 risk_of() 的 any() 與 all()，下半部是 decide() 的判斷順序：雜湊先於測試結果，所以成品被替換時即使測試也失敗，訊息仍是雜湊不同。範例五個情境依序落在通過、通過、尚未執行、未通過與雜湊不同。紅字標出空清單的問題（練習 5）。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 460" role="img" aria-labelledby="dg-cqa-title dg-cqa-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-cqa-title">建置一次：測試與部署使用同一份成品</title>
+  <desc id="dg-cqa-desc">PR 的變更檔案先由 risk_of() 分級，再由 GATES[risk] 決定必過項目。成品只建置一次，算出 SHA-256 作為 built_hash。所有測試工作都使用這同一份 wheel：一般變更跑 lint、typecheck、unit，控制類變更再加 integration 與人工審查，並回報各項結果與 tested_hash。decide() 比對雜湊與結果，通過後部署的就是那一份 wheel，閘門結果與雜湊一起寫入稽核紀錄。若部署腳本又重新建置一次，或成品在傳遞中被替換，雜湊與 built_hash 不同，decide() 直接阻擋，不能部署。</desc>
+  <defs>
+    <marker id="dg-cqa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="30" width="180" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-blue" x="240" y="30" width="200" height="60" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="500" y="30" width="180" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="720" y="30" width="160" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="240" y="164" width="320" height="96" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="620" y="170" width="260" height="80" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="20" y="170" width="180" height="80" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+    <rect class="dg-box" x="240" y="320" width="320" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="620" y="320" width="260" height="60" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-cqa-arrow)">
+    <line x1="200" y1="60" x2="238" y2="60"/>
+    <line x1="680" y1="60" x2="718" y2="60"/>
+    <line x1="340" y1="90" x2="340" y2="162"/>
+    <polyline points="590,90 590,130 480,130 480,162"/>
+    <line x1="800" y1="90" x2="800" y2="168"/>
+    <line x1="560" y1="212" x2="618" y2="212"/>
+    <polyline points="660,250 660,290 400,290 400,318"/>
+  </g>
+  <line x1="800" y1="250" x2="800" y2="318" class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" marker-end="url(#dg-cqa-arrow)"/>
+  <polyline points="110,250 110,420 750,420 750,392" class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="6 4"/>
+  <line x1="736" y1="392" x2="764" y2="392" class="dg-line-red" stroke="#d64545" stroke-width="3"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="56" font-weight="700">PR 變更檔案</text>
+    <text x="110" y="76" font-size="12">changed</text>
+    <text x="340" y="56" font-weight="700">risk_of() 分級</text>
+    <text x="340" y="76" font-size="12">GATES[risk] 決定必過項目</text>
+    <text x="590" y="56" font-weight="700">只建置一次</text>
+    <text x="590" y="76" font-size="12">bmsgateway-2.4.1 wheel</text>
+    <text x="800" y="56" font-weight="700">SHA-256</text>
+    <text x="800" y="76" font-size="12">built_hash</text>
+    <text x="400" y="190" font-weight="700">測試工作（都用同一份 wheel）</text>
+    <text x="400" y="214" font-size="12">lint、typecheck、unit</text>
+    <text x="400" y="232" font-size="12">control 再加 integration、人工審查</text>
+    <text x="400" y="250" font-size="12">回報 results 與 tested_hash →</text>
+    <text x="750" y="198" font-weight="700" fill="#e07b1f">decide() 閘門</text>
+    <text x="750" y="218" font-size="12">雜湊相同？有 False？有 None？</text>
+    <text x="750" y="236" font-size="12">三關都過才放行</text>
+    <text x="110" y="196" font-weight="700" fill="#d64545">部署時又重新建置</text>
+    <text x="110" y="216" font-size="12">或傳遞中被替換</text>
+    <text x="110" y="236" font-size="12">雜湊 ≠ built_hash</text>
+    <text x="400" y="346" font-weight="700">稽核紀錄</text>
+    <text x="400" y="366" font-size="12">閘門結果＋成品雜湊一起保存</text>
+    <text x="750" y="346" font-weight="700" fill="#2f9e5b">部署那一份 wheel</text>
+    <text x="750" y="366" font-size="12">與測試過的是同一個雜湊</text>
+  </g>
+  <g font-size="12">
+    <text x="535" y="124" text-anchor="middle" fill="currentColor">同一份成品</text>
+    <text x="810" y="134" fill="currentColor">built_hash</text>
+    <text x="810" y="290" fill="#2f9e5b">通過</text>
+    <text x="430" y="412" text-anchor="middle" fill="#d64545">✗ 這份成品被 decide() 擋下，到不了部署</text>
+  </g>
+</svg><figcaption><strong>架構圖｜建置一次：測試與部署使用同一份成品</strong>：對應案例的步驟：成品只建置一次並記下 SHA-256，所有測試都拿同一份 wheel，decide() 通過後部署的仍是那一份，結果與雜湊一起寫入稽核紀錄。左側虛線是案例提到的漏洞：部署時重新建置或成品被替換，雜湊對不上就被擋下。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：依風險等級判定品質閘門</h3><p>risk_of() 依檔案路徑分出文件、一般程式與會寫入設備的控制程式三級；decide() 檢查必過項目是否全部通過，並比對建置成品與測試成品的 SHA-256。風險分類規則請依專案目錄調整。</p><p><a class="button" download href="extensions/python_ci_quality_gate_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;品質閘門判定：依變更風險決定必過項目，並以成品雜湊確認測試的是同一份成品（標準函式庫）。&quot;&quot;&quot;
 import hashlib
 
 GATES = {   # 風險等級: 必過項目
@@ -570,7 +722,7 @@ if __name__ == &quot;__main__&quot;:
 一般程式       風險 normal  → 通過，可以部署
 控制程式缺審查    風險 control → 阻擋：[&#x27;manual_review&#x27;] 尚未執行
 單元測試失敗     風險 normal  → 阻擋：[&#x27;unit&#x27;] 未通過
-成品被替換      風險 normal  → 阻擋：測試的成品與要部署的成品雜湊不同</code></pre><h3>工程現場案例：修改冰機寫入邏輯的 PR，只跑了單元測試就部署</h3><p>某專案所有 PR 都使用同一套檢查。一個修改冰機設定點寫入邏輯的 PR 通過單元測試後直接部署，但單元測試用的是 mock，沒有發現寫入的暫存器位址錯誤。若依風險分級，控制程式必須再通過整合測試（接模擬器或測試設備）與人工審查。</p><p>另一個常見漏洞是「測的和部署的不是同一份」：CI 測試完後，部署腳本又重新建置一次，或成品在傳遞過程被替換。比對成品雜湊可以確保部署的就是通過測試的那一份。</p><ol><li>依目錄或標籤定義風險等級，對應必過項目，寫成可審查的設定。</li><li>建置一次、產生成品雜湊，後續所有測試與部署都使用同一份成品。</li><li>控制類變更加上整合測試與指定審查者。</li><li>閘門結果與成品雜湊一起記錄，作為部署稽核的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時常用工具版本：pytest 9.2.0、ruff 0.17.6、mypy 2.4.1。GitHub Actions 等平台提供成品證明（artifact attestations），可用來證明成品由指定工作流程建置。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>一個 PR 同時修改 README.md 與 src/bms/control/setpoint.py，風險等級是什麼？</p><details><summary>看解答</summary><p>control。risk_of() 先檢查是否有控制程式，有就直接判為最高等級；混合變更以最高風險為準。</p></details></li><li><p>為什麼「尚未執行」也要阻擋，而不是視為通過？</p><details><summary>看解答</summary><p>缺少結果可能是工作流程設定錯誤或檢查被跳過。把未執行當成通過，會讓設定錯誤悄悄放行；明確要求每一項都有結果才安全。</p></details></li><li><p>若想讓文件變更也跑拼字檢查，要怎麼改？</p><details><summary>看解答</summary><p>在 GATES['docs'] 加入 'spellcheck'，並讓 CI 產生對應的結果。所有等級的必過項目集中在一個字典，修改與審查都容易。</p></details></li><li><p>成品雜湊不一致時，應該重新跑測試還是直接阻擋？</p><details><summary>看解答</summary><p>直接阻擋並調查原因。雜湊不一致代表部署流程中有東西改了成品，可能是重新建置的不確定性，也可能是被竄改；重跑測試只會掩蓋問題。</p></details></li></ol></section><!-- extension:end -->
+成品被替換      風險 normal  → 阻擋：測試的成品與要部署的成品雜湊不同</code></pre><h3>工程現場案例：修改冰機寫入邏輯的 PR，只跑了單元測試就部署</h3><p>某專案所有 PR 都使用同一套檢查。一個修改冰機設定點寫入邏輯的 PR 通過單元測試後直接部署，但單元測試用的是 mock，沒有發現寫入的暫存器位址錯誤。若依風險分級，控制程式必須再通過整合測試（接模擬器或測試設備）與人工審查。</p><p>另一個常見漏洞是「測的和部署的不是同一份」：CI 測試完後，部署腳本又重新建置一次，或成品在傳遞過程被替換。比對成品雜湊可以確保部署的就是通過測試的那一份。</p><ol><li>依目錄或標籤定義風險等級，對應必過項目，寫成可審查的設定。</li><li>建置一次、產生成品雜湊，後續所有測試與部署都使用同一份成品。</li><li>控制類變更加上整合測試與指定審查者。</li><li>閘門結果與成品雜湊一起記錄，作為部署稽核的依據。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時常用工具版本：pytest 9.2.0、ruff 0.17.6、mypy 2.4.1。GitHub Actions 等平台提供成品證明（artifact attestations），可用來證明成品由指定工作流程建置。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a></li><li>Python 3.15.0 已於 2026-10-09 正式發布，依 PEP 790 先有約兩年 bugfix，安全修正到約 2031-10；3.16 預計 2027 年 10 月發布（PEP 826），目前仍是預發布版。正文範例專案（範例程式碼/ci_quality_gate）已於 2026-11-30 改為 3.14、3.15 兩條必過 lane，加上 3.16-dev 的非阻擋預覽 lane。 <a href="https://peps.python.org/pep-0790/">來源：PEP 790：Python 3.15 發布時程</a> <a href="https://www.python.org/downloads/release/python-3150/">來源：python.org：Python 3.15.0 發布頁</a> <a href="https://peps.python.org/pep-0826/">來源：PEP 826：Python 3.16 發布時程</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>一個 PR 同時修改 README.md 與 src/bms/control/setpoint.py，風險等級是什麼？</p><details><summary>看解答</summary><p>control。risk_of() 先檢查是否有控制程式，有就直接判為最高等級；混合變更以最高風險為準。</p></details></li><li><p>為什麼「尚未執行」也要阻擋，而不是視為通過？</p><details><summary>看解答</summary><p>缺少結果可能是工作流程設定錯誤或檢查被跳過。把未執行當成通過，會讓設定錯誤悄悄放行；明確要求每一項都有結果才安全。</p></details></li><li><p>若想讓文件變更也跑拼字檢查，要怎麼改？</p><details><summary>看解答</summary><p>在 GATES['docs'] 加入 'spellcheck'，並讓 CI 產生對應的結果。所有等級的必過項目集中在一個字典，修改與審查都容易。</p></details></li><li><p>成品雜湊不一致時，應該重新跑測試還是直接阻擋？</p><details><summary>看解答</summary><p>直接阻擋並調查原因。雜湊不一致代表部署流程中有東西改了成品，可能是重新建置的不確定性，也可能是被竄改；重跑測試只會掩蓋問題。</p></details></li><li><p>CI 取得變更檔案的指令失敗，changed 變成空清單。decide([], {"lint": True}, h, h) 會得到什麼？</p><details><summary>看解答</summary><p>實際結果是 ('docs', '通過，可以部署')。risk_of() 的 any() 遇到空清單回傳 False，all() 遇到空清單卻回傳 True，所以空清單被判成風險最低的 docs，只跑 lint 就放行。這是「失敗時放行」：取資料的步驟出錯，門檻反而降低。修正方式是在 risk_of() 開頭加上 if not changed: return "control"，或直接拋出例外讓 CI 失敗；判斷不出來時，應該走最嚴格的路線。</p></details></li><li><p>正文範例的 check_runtime_matrix(stable, latest, preview) 中，若 3.15 正式發布後忘了更新矩陣，分別呼叫 ('3.14', '3.15', '3.15-dev') 與 ('3.14', '3.15-dev', '3.16-dev')，GateReport 會不會通過？</p><details><summary>看解答</summary><p>第一組會通過：只有 preview_runtime 失敗，但它是 blocking=False，只留下預警。第二組不通過：latest_runtime 的 "3.15-dev" 含有 -dev，被判為失敗且它是 blocking=True，整份報告 passed 為 False（已實際執行驗證）。重點是：版本正式發布後要移到必過的 lane；留在 continue-on-error 的 preview lane，等於「宣稱支援卻從不擋關」。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -589,7 +741,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       matrix: [
         ["matrix-stable", "Matrix", "Stable runtime lane 是正式交付基準", "此例以 3.14 作為部署基準。CI 要列出全部宣稱支援的版本。", "python-version: 3.14", "production baseline is clear."],
-        ["matrix-beta", "Matrix", "依支援範圍決定 3.15 的發布條件", "Python 3.15 已正式發布。已承諾支援時，它必須通過；若仍在評估，可另設試行工作。", "python-version: ['3.13', '3.14', '3.15']", "advertised runtime support is verified."],
+        ["matrix-beta", "Matrix", "正式版必過、預發布版只預警", "Python 3.15 已於 2026-10-09 正式發布，範例把它列為必過的 blocking lane；下一版 3.16 仍是 alpha，以 3.16-dev 試行並設 continue-on-error。版本正式發布後要把它移出 preview lane，否則宣稱支援的版本其實沒被擋關。", "python-version: ['3.14', '3.15', '3.16-dev']", "advertised runtime support is verified."],
         ["matrix-os", "Matrix", "OS matrix 要跟部署環境對齊", "Linux service、Windows tool、macOS desktop package 的 matrix 不應完全相同。", "runs-on: ubuntu-latest", "CI reflects deployment target."],
         ["matrix-dependency", "Matrix", "Dependency matrix 不要無限制膨脹", "只挑風險最高的 Python 與 dependency 組合，避免 CI 太慢失去回饋價值。", "minimum + deployed + supported target", "feedback remains practical."]
       ],
@@ -614,7 +766,7 @@ if __name__ == &quot;__main__&quot;:
       sample: [
         ["sample-compile", "Sample", "範例執行 py_compile gate", "run_ci_gate.py 會編譯 src 與 scripts，先排除語法錯誤。", "run_py_compile(paths)", "compile gate passes."],
         ["sample-tests", "Sample", "範例執行 unittest gate", "範例測試 coverage policy、matrix policy、non-blocking failure 與 pipeline fail-fast。", "python -m unittest discover -s tests -v", "unit gate passes."],
-        ["sample-workflow", "Sample", "範例檢查 workflow contract", "workflow contract 會確認 trigger、stable/beta matrix、compile 與 test token。", "check_workflow_contract(path)", "workflow contract is present."],
+        ["sample-workflow", "Sample", "範例檢查 workflow contract", "workflow contract 會確認 trigger、stable／latest／preview matrix（3.14、3.15、3.16-dev）、compile 與 test token。", "check_workflow_contract(path)", "workflow contract is present."],
         ["sample-evidence", "Sample", "範例輸出 evidence manifest", "ci_gate_evidence.json 保存版本、commit、每個 gate 結果與 blocking 狀態。", "build_release_evidence(report)", "release evidence is written."]
       ]
     };

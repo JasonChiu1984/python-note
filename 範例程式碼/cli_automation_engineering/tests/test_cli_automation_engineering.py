@@ -69,5 +69,38 @@ class CliAutomationEngineeringTest(unittest.TestCase):
         self.assertEqual(code, EXIT_SUCCESS)
 
 
+    def test_string_false_is_rejected_not_executed(self) -> None:
+        # bool("false") is True, so a quoted "false" must not mean enabled.
+        self.write_manifest(
+            [{"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops", "enabled": "false"}]
+        )
+        code = run(["apply", "--manifest", str(self.manifest), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_duplicate_item_id_returns_validation_exit_code(self) -> None:
+        item = {"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops"}
+        self.write_manifest([item, dict(item, target="gateway-b")])
+        code = run(["plan", "--manifest", str(self.manifest), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_missing_manifest_file_returns_validation_exit_code(self) -> None:
+        code = run(["plan", "--manifest", str(self.root / "absent.json"), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+        self.assertFalse(self.report.exists())
+
+    def test_report_with_missing_fields_returns_validation_exit_code(self) -> None:
+        self.report.write_text(json.dumps({"mode": "apply"}), encoding="utf-8")
+        code = run(["report", "--input", str(self.report)])
+        self.assertEqual(code, EXIT_VALIDATION)
+
+    def test_unwritable_output_returns_partial_exit_code(self) -> None:
+        self.write_manifest([{"id": "job-1", "action": "sync", "target": "gateway-a", "owner": "ops"}])
+        blocker = self.root / "not-a-directory"
+        blocker.write_text("", encoding="utf-8")
+        code = run(["plan", "--manifest", str(self.manifest), "--output", str(blocker / "report.json")])
+        self.assertEqual(code, EXIT_PARTIAL)
+
 if __name__ == "__main__":
     unittest.main()

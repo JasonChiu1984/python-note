@@ -45,6 +45,17 @@ class InMemoryEventStore:
         self.pending.append(OutboxEntry(event=event))
 
 
+def _positive_int(name: str, value: object) -> int:
+    # bool 是 int 的子類別，True 會被當成 1，要先排除。
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def _describe(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 class EventPipeline:
     def __init__(
         self,
@@ -57,8 +68,8 @@ class EventPipeline:
         self.store = InMemoryEventStore()
         self.broker = broker
         self.consumer = consumer
-        self.max_delivery_attempts = max_delivery_attempts
-        self.dispatch_batch_size = dispatch_batch_size
+        self.max_delivery_attempts = _positive_int("max_delivery_attempts", max_delivery_attempts)
+        self.dispatch_batch_size = _positive_int("dispatch_batch_size", dispatch_batch_size)
         self.report = ReliabilityReport()
 
     def enqueue_change(self, event: DomainEvent) -> None:
@@ -73,70 +84,87 @@ class EventPipeline:
             payload=event.payload,
         )
 
+    def blocked_streams(self) -> set[str]:
+        """DLQ 裡還有事件的 stream：後續事件要等 replay 完成才可送出。"""
+        return {entry.event.stream_key for entry in self.store.dlq}
+
     def dispatch_pending(self) -> None:
         remaining: list[OutboxEntry] = []
+        blocked = self.blocked_streams()
         for entry in self.store.pending[: self.dispatch_batch_size]:
+            if entry.event.stream_key in blocked:
+                # 同一 stream 前面的事件還沒成功，先送後面的會亂序。
+                self.report.held_for_order += 1
+                remaining.append(entry)
+                continue
             envelope = self._to_envelope(entry.event)
             try:
                 self.broker.publish(envelope)
-                self.report.dispatched += 1
-                if self._consume_entry(entry, envelope):
-                    remaining.append(entry)
-            except RuntimeError as exc:
-                entry.delivery_attempts += 1
-                entry.last_error = str(exc)
+            except Exception as exc:
                 self.report.publish_failures += 1
-                if entry.delivery_attempts >= self.max_delivery_attempts:
-                    self.store.dlq.append(entry)
-                    self.report.dlq_count = len(self.store.dlq)
-                else:
-                    remaining.append(entry)
+                self._record_failure(entry, exc, remaining)
+                blocked.add(entry.event.stream_key)
+                continue
+            self.report.dispatched += 1
+            if not self._consume_entry(entry, envelope, remaining):
+                blocked.add(entry.event.stream_key)
         remaining.extend(self.store.pending[self.dispatch_batch_size :])
         self.store.pending = remaining
-        self.report.processed_event_ids = sorted(self.consumer.processed_event_ids)
+        self._sync_report()
 
-    def _consume_entry(self, entry: OutboxEntry, envelope: EventEnvelope) -> bool:
+    def _record_failure(self, entry: OutboxEntry, exc: Exception, remaining: list[OutboxEntry]) -> None:
+        entry.delivery_attempts += 1
+        entry.last_error = _describe(exc)
+        if entry.delivery_attempts >= self.max_delivery_attempts:
+            self.store.dlq.append(entry)
+        else:
+            remaining.append(entry)
+
+    def _consume_entry(self, entry: OutboxEntry, envelope: EventEnvelope, remaining: list[OutboxEntry]) -> bool:
         try:
             consumed = self.consumer.consume(envelope)
-        except RuntimeError as exc:
-            entry.delivery_attempts += 1
-            entry.last_error = str(exc)
-            if entry.delivery_attempts >= self.max_delivery_attempts:
-                self.store.dlq.append(entry)
-                self.report.dlq_count = len(self.store.dlq)
-            else:
-                return True
+        except Exception as exc:
+            # 任何 handler 例外都算這則訊息失敗；只接 RuntimeError 的話，
+            # KeyError 之類的壞資料會讓 dispatcher 每輪崩潰，永遠進不了 DLQ。
+            self.report.consume_failures += 1
+            self._record_failure(entry, exc, remaining)
             return False
         if consumed:
             self.report.processed += 1
-        else:
-            self.report.duplicate_skips = self.consumer.duplicate_skips
-        return False
+        return True
 
     def replay_dlq(self, index: int, replay_reason: str) -> None:
+        if not isinstance(replay_reason, str) or not replay_reason.strip():
+            raise ValueError("replay_reason is required for the audit trail")
         entry = self.store.dlq.pop(index)
         entry.replay_count += 1
         entry.last_error = None
         entry.delivery_attempts = 0
         envelope = self._to_envelope(entry.event)
+        self.report.last_replay_reason = replay_reason
         try:
-            self.consumer.consume(envelope)
-        except RuntimeError as exc:
-            entry.last_error = str(exc)
-            self.store.dlq.append(entry)
+            consumed = self.consumer.consume(envelope)
+        except Exception as exc:
+            entry.last_error = _describe(exc)
+            self.store.dlq.insert(index, entry)
             self.report.replay_failures += 1
-            self.report.dlq_count = len(self.store.dlq)
-            self.report.last_replay_reason = replay_reason
+            self._sync_report()
             return
         self.report.replayed += 1
-        self.report.processed += 1
+        if consumed:
+            self.report.processed += 1
+        self._sync_report()
+
+    def _sync_report(self) -> None:
+        # 計數一律從實際狀態重算，避免直接呼叫 consumer.consume() 後報告停在舊值。
+        self.report.duplicate_skips = self.consumer.duplicate_skips
         self.report.dlq_count = len(self.store.dlq)
-        self.report.last_replay_reason = replay_reason
         self.report.processed_event_ids = sorted(self.consumer.processed_event_ids)
 
     def snapshot_report(self) -> dict[str, object]:
+        self._sync_report()
         data = asdict(self.report)
         data["pending_count"] = len(self.store.pending)
-        data["dlq_count"] = len(self.store.dlq)
+        data["blocked_streams"] = sorted(self.blocked_streams())
         data["handled_order"] = list(self.consumer.handled)
         return data

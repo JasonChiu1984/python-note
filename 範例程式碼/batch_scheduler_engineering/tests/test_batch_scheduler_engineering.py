@@ -81,3 +81,16 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         seen: list[int] = []
         self.runner.run_job(self.job, [0, 1, 2, 3, 4, 5, 6], "normal", seen.append)
         self.assertEqual(seen, [5, 6])
+
+    def test_report_lists_only_this_runs_dead_letters(self) -> None:
+        def broken_item_1(item: int) -> None:
+            if item == 1:
+                raise SchedulerExecutionError("broken item")
+
+        first = self.runner.run_job(self.job, [0, 1, 2], "worker-a", broken_item_1)
+        self.assertEqual(first["dead_letter_count"], 1)
+        self.assertEqual(first["last_checkpoint"], 2)
+        second = self.runner.run_job(self.job, [0, 1, 2, 3], "worker-a", lambda _: None)
+        self.assertEqual(second["dead_letter_count"], 0)
+        self.assertEqual(second["dead_letters"], [])
+        self.assertEqual(len(self.runner.dead_letters()), 1)

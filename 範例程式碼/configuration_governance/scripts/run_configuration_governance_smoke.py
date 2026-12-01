@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+from datetime import date
 from pathlib import Path
 
 from configuration_governance.report import write_config_report
@@ -22,13 +23,17 @@ def main() -> None:
             cli_overrides={"request_timeout_seconds": 7.5},
         )
         report_path = tmpdir_path / "config_report.json"
-        write_config_report(report_path, loaded)
+        write_config_report(report_path, loaded, as_of=date.today())
         payload = report_path.read_text(encoding="utf-8")
         if "***REDACTED***" not in payload:
             raise RuntimeError("config report must redact api_token")
+        if "prod-secret-token" in payload or "env-token" in payload:
+            raise RuntimeError("config report leaked a secret value")
         print("configuration governance smoke passed: precedence + validation + redaction")
-        print(report_path)
-
+        # The temporary directory is removed on exit, so print the redacted
+        # report itself as evidence instead of a path that will not exist.
+        print("config_report.json:")
+        print(payload, end="")
 
 if __name__ == "__main__":
     main()

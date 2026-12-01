@@ -4,11 +4,27 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
-SENSITIVE_KEYS = {"password", "token", "secret", "authorization"}
+# Matched as substrings of the normalised key, so access_token, X-Api-Key and
+# client_secret are covered too. A false positive (token_count) only hides a
+# value; a false negative leaks one.
+SENSITIVE_MARKERS = ("password", "passwd", "token", "secret", "authorization", "api_key", "apikey", "cookie")
+
+
+def _is_sensitive(key: object) -> bool:
+    normalised = str(key).lower().replace("-", "_")
+    return any(marker in normalised for marker in SENSITIVE_MARKERS)
+
+
+def _redact_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return redact(value)
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item) for item in value]
+    return value
 
 
 def redact(fields: dict[str, Any]) -> dict[str, Any]:
-    return {key: ("***" if key.lower() in SENSITIVE_KEYS else value) for key, value in fields.items()}
+    return {key: ("***" if _is_sensitive(key) else _redact_value(value)) for key, value in fields.items()}
 
 
 @dataclass

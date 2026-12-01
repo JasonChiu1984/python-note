@@ -28,9 +28,10 @@ python3 scripts/run_type_contract_smoke.py
 | 設定 | 預設值 | 用途 |
 |---|---|---|
 | schema version | `1.0` | payload contract 版本 |
-| temperature range | `0-50°C` | dashboard 與 alarm 預設範圍 |
+| temperature range | `0-50°C` | `SensorReading` 的安全範圍（`TEMPERATURE_RANGE_C`），超出、NaN、±inf 都拒收 |
 | stale timeout | `30s` | 通訊逾時與 fail-safe 判定 |
-| alarm threshold | `38°C` | 高溫告警門檻 |
+| alarm threshold | `38°C` | 高溫告警門檻（`>=` 即告警） |
+| max future skew | `5s` | 時間戳比閘道時鐘新超過此秒數時視為時鐘不同步，觸發 fail-safe |
 
 ## Verification
 
@@ -45,9 +46,9 @@ type contract smoke passed: schema + alarm + fail-safe + evidence
 | 問題 | 處理方式 |
 |---|---|
 | `ModuleNotFoundError` | 使用 `PYTHONPATH=src` 或直接執行 `scripts/run_type_contract_smoke.py` |
-| payload validation 失敗 | 檢查 `device_id`、`point`、`value`、`unit`、`timestamp`、`status` 是否存在 |
-| alarm 未觸發 | 檢查 `unit` 是否為 `C` 且 value 是否高於 threshold |
-| fail-safe 未啟動 | 檢查 timestamp 與 stale timeout 的差距 |
+| payload validation 失敗 | 檢查 `device_id`、`point`、`value`、`unit`、`timestamp`、`status` 是否存在；文字欄位必須是字串（`None` 不會被轉成 `"None"`），`value`／`timestamp` 不接受 `true`／`false` |
+| alarm 未觸發 | 檢查 value 是否達到 threshold（`>=`）；`unit` 不是 `C` 會在 validation 階段就被拒收，不會走到 alarm |
+| fail-safe 未啟動 | 檢查 timestamp 與 stale timeout 的差距；時間戳比閘道時鐘新超過 5 秒也會觸發 |
 
 ## Best Practices
 

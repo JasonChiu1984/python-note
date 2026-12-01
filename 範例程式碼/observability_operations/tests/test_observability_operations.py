@@ -40,6 +40,16 @@ class ObservabilityOperationsTests(unittest.TestCase):
         self.assertEqual(report["ready"], "fail")
         self.assertEqual(report["status"], "degraded")
 
+    def test_optional_dependency_failure_degrades_without_blocking_readiness(self) -> None:
+        report = build_health_report([
+            DependencyState(name="orders-db", ok=True, latency_ms=20),
+            DependencyState(name="report-cache", ok=False, latency_ms=0, required=False),
+        ])
+
+        self.assertEqual(report["live"], "ok")
+        self.assertEqual(report["ready"], "ok")
+        self.assertEqual(report["status"], "degraded")
+
     def test_slo_evaluation_fails_when_error_rate_is_too_high(self) -> None:
         collector = TelemetryCollector()
         service = ObservedService(collector)

@@ -1172,7 +1172,116 @@ python3.14 -m cProfile -s cumulative examples/hvac_monitor_314.py
 <h2 id="section-37">Part VI — Verification Record</h2>
 <p>The examples were run on macOS arm64 with a standard <strong>CPython 3.14.7</strong> build and the GIL enabled. The runtime and documentation versions are recorded separately. The run covered functional behavior. See <a href="verification.json">verification.json</a> for detailed results.</p>
 <p>See the <a href="https://docs.python.org/3.14/whatsnew/changelog.html">official changelog</a> for the full list of changes.</p>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>Further practice: runnable example, field case and self-check</h2><p>Three 3.14 features are especially useful in engineering code: t-strings (PEP 750) let interpolations be handled safely, annotations are now evaluated lazily (PEP 649/749), and the standard library gains Zstandard compression (PEP 784).</p><h3>Runnable example：t-string parameterised SQL, deferred annotations and zstd</h3><p>A t-string does not produce a str but a Template; to_sql() replaces every interpolation with ? and moves the value into a parameter list, so hostile input is treated purely as data. poll()'s annotations can name classes that do not exist yet. zstd compresses highly repetitive CSV records.</p><p><a class="button" download href="extension-example-en.py">Download example extension-example-en.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Python 3.14: t-strings (PEP 750) for safe SQL, deferred annotations (PEP 649), compression.zstd (needs 3.14+).&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>Further practice: runnable example, field case and self-check</h2><p>Three 3.14 features are especially useful in engineering code: t-strings (PEP 750) let interpolations be handled safely, annotations are now evaluated lazily (PEP 649/749), and the standard library gains Zstandard compression (PEP 784).</p><h3>Diagrams</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-labelledby="dg-p314ea-title dg-p314ea-desc" font-family="system-ui, sans-serif" font-size="13">
+  <title id="dg-p314ea-title">How to_sql() turns a t-string into a parameterised query</title>
+  <desc id="dg-p314ea-desc">Matches to_sql() in the extension example and the field case. Evaluating the t-string gives a Template object, not a str: strings holds three parts, the last one empty, and interpolations holds two, the point name containing an apostrophe and the timestamp. for part in t walks them in order and skips empty strings, so there are 4 parts. For each part, if it is an Interpolation, append a question mark to sql and part.value to params; otherwise it is plain text and goes into sql unchanged. The result is SELECT value FROM reading WHERE point = ? AND ts > ? with two parameters. Passing both to execute(sql, params) lets the driver bind the values, so hostile input is only data. Contrast: with an f-string the value is joined into the string before the call, and the apostrophe changes the SQL. to_sql() reads only value, so a !r conversion or format spec on an interpolation is ignored.</desc>
+  <defs>
+    <marker id="dg-p314ea-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="230" y="14" width="440" height="40" rx="20" stroke="#3b82f6"/>
+    <rect class="dg-box" x="230" y="82" width="440" height="56" rx="6"/>
+    <rect class="dg-box" x="230" y="166" width="440" height="40" rx="6"/>
+    <path class="dg-box" d="M450,232 L610,264 L450,296 L290,264 Z"/>
+    <rect class="dg-box" x="20" y="324" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="630" y="324" width="250" height="56" rx="6"/>
+    <rect class="dg-box" x="230" y="408" width="440" height="40" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="230" y="470" width="440" height="40" rx="20" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="700" y="14" width="180" height="70" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="690" y="150" width="190" height="56" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-p314ea-arrow)">
+    <line x1="450" y1="54" x2="450" y2="78"/>
+    <line x1="450" y1="138" x2="450" y2="162"/>
+    <line x1="450" y1="206" x2="450" y2="228"/>
+    <path d="M610,264 L755,264 L755,320"/>
+    <path d="M290,264 L145,264 L145,320"/>
+    <path d="M755,380 L755,394 L465,394 L465,404"/>
+    <path d="M145,380 L145,394 L435,394 L435,404"/>
+    <line x1="450" y1="448" x2="450" y2="466"/>
+    <line x1="670" y1="34" x2="696" y2="34" stroke-dasharray="5 4"/>
+    <line x1="840" y1="206" x2="840" y2="320" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="39" font-weight="700">t"... point = {name} AND ts > {1795800000}"</text>
+    <text x="450" y="106" font-weight="700">You get a Template, not a str</text>
+    <text x="450" y="126" font-size="12">3 strings (the last is empty), 2 interpolations</text>
+    <text x="450" y="191">for part in t: in order, empty strings skipped → 4 parts</text>
+    <text x="450" y="269">isinstance(part, Interpolation)?</text>
+    <text x="755" y="348" font-weight="700">append "?" to sql</text>
+    <text x="755" y="368" font-size="12">append part.value to params</text>
+    <text x="145" y="348" font-weight="700">Plain text</text>
+    <text x="145" y="368" font-size="12">append as-is to sql</text>
+    <text x="450" y="433">After 4 parts: "... point = ? AND ts > ?", 2 params</text>
+    <text x="450" y="495" font-weight="700">execute(sql, params): hostile text is only data</text>
+    <text x="790" y="40" font-weight="700">With f"..."</text>
+    <text x="790" y="60" font-size="12">value joined first</text>
+    <text x="790" y="76" font-size="12">apostrophe alters SQL</text>
+    <text x="785" y="174" font-weight="700">Reads value only</text>
+    <text x="785" y="194" font-size="12">!r and format spec ignored</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="620" y="256">yes</text>
+    <text x="268" y="256">no</text>
+  </g>
+</svg><figcaption><strong>Flow｜How to_sql() turns a t-string into a parameterised query</strong>: Matches the example's to_sql() and the field case: every interpolation becomes ? and its value travels separately to execute(), so a point name with an apostrophe is only data; an f-string joins the value in first. to_sql() reads only value, so !r and format specs have no effect.</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" role="img" aria-labelledby="dg-p314eb-title dg-p314eb-desc" font-family="system-ui, sans-serif" font-size="13">
+  <title id="dg-p314eb-title">PEP 649: when poll()'s annotations are evaluated and what each read returns</title>
+  <desc id="dg-p314eb-desc">Matches poll(device: GatewayDevice) -> Reading in the extension example. Up to 3.13, annotations are evaluated when the function is defined, so an undefined class raises NameError immediately unless from __future__ import annotations is used. From 3.14 the compiler only emits an __annotate__ function and evaluates nothing at definition time, so the def succeeds. Later, annotationlib.get_annotations chooses by format: STRING returns {'device': 'GatewayDevice', 'return': 'Reading'}, which is the example's output; FORWARDREF returns a ForwardRef('GatewayDevice') object for names that are still undefined; VALUE, the default and the behaviour of __annotations__, raises NameError while a name is undefined and returns the real classes once they have been defined. Type checkers read source code and are unaffected by when evaluation happens at run time.</desc>
+  <defs>
+    <marker id="dg-p314eb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="250" y="14" width="400" height="40" rx="20" stroke="#3b82f6"/>
+    <rect class="dg-box" x="250" y="96" width="400" height="56" rx="6"/>
+    <rect class="dg-box" x="250" y="194" width="400" height="40" rx="6"/>
+    <rect class="dg-box" x="20" y="280" width="260" height="56" rx="6"/>
+    <rect class="dg-box" x="320" y="280" width="260" height="56" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="690" y="14" width="190" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="620" y="280" width="260" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="620" y="366" width="260" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="20" y="96" width="200" height="56" rx="6" stroke="currentColor" stroke-dasharray="5 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-p314eb-arrow)">
+    <line x1="650" y1="34" x2="686" y2="34" stroke-dasharray="5 4"/>
+    <line x1="450" y1="54" x2="450" y2="92"/>
+    <line x1="450" y1="152" x2="450" y2="190"/>
+    <path d="M330,234 L150,276"/>
+    <line x1="450" y1="234" x2="450" y2="276"/>
+    <path d="M570,234 L750,276"/>
+    <line x1="750" y1="336" x2="750" y2="362" stroke-dasharray="5 4"/>
+    <line x1="250" y1="34" x2="120" y2="34" stroke-dasharray="5 4"/>
+    <line x1="120" y1="34" x2="120" y2="92" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="39" font-weight="700">def poll(device: GatewayDevice) -&gt; Reading</text>
+    <text x="785" y="38" font-weight="700">3.13 and earlier</text>
+    <text x="785" y="58" font-size="12">evaluated at def → NameError</text>
+    <text x="450" y="120" font-weight="700">3.14: compiler emits only __annotate__</text>
+    <text x="450" y="140" font-size="12">nothing evaluated; def works without the classes</text>
+    <text x="450" y="219">annotationlib.get_annotations(poll, format=…)</text>
+    <text x="150" y="304" font-weight="700">STRING</text>
+    <text x="150" y="324" font-size="12">{'device': 'GatewayDevice', …} (example)</text>
+    <text x="450" y="304" font-weight="700">FORWARDREF</text>
+    <text x="450" y="324" font-size="12">undefined → ForwardRef('GatewayDevice')</text>
+    <text x="750" y="304" font-weight="700">VALUE (default / __annotations__)</text>
+    <text x="750" y="324" font-size="12">name still undefined → NameError</text>
+    <text x="750" y="388" font-weight="700">Read again after the classes exist</text>
+    <text x="750" y="406" font-size="12">returns the real GatewayDevice, Reading</text>
+    <text x="120" y="120" font-weight="700">Type checkers</text>
+    <text x="120" y="140" font-size="12">read source; unaffected</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="760" y="354">later</text>
+  </g>
+</svg><figcaption><strong>Architecture｜PEP 649: when poll()'s annotations are evaluated and what each read returns</strong>: Matches the example's poll() and annotationlib.get_annotations(format=STRING): on 3.14 defining the function evaluates nothing; later each format returns strings, ForwardRef objects or real objects, and VALUE still raises NameError while a name is undefined.</figcaption></figure><!-- diagram:end --><h3>Runnable example：t-string parameterised SQL, deferred annotations and zstd</h3><p>A t-string does not produce a str but a Template; to_sql() replaces every interpolation with ? and moves the value into a parameter list, so hostile input is treated purely as data. poll()'s annotations can name classes that do not exist yet. zstd compresses highly repetitive CSV records.</p><p><a class="button" download href="extension-example-en.py">Download example extension-example-en.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Python 3.14: t-strings (PEP 750) for safe SQL, deferred annotations (PEP 649), compression.zstd (needs 3.14+).&quot;&quot;&quot;
 import annotationlib
 from compression import zstd
 from string.templatelib import Interpolation, Template
@@ -1205,7 +1314,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">How to run：<code>python extension-example-en.py</code>, needs Python 3.14 or later</p><h4>Expected output (captured from a real run on Python 3.14)</h4><pre><code>SQL: SELECT value FROM reading WHERE point = ? AND ts &gt; ?
 Params: [&quot;AHU1_SAT&#x27; OR &#x27;1&#x27;=&#x27;1&quot;, 1795800000]
 Annotations (as strings): {&#x27;device&#x27;: &#x27;GatewayDevice&#x27;, &#x27;return&#x27;: &#x27;Reading&#x27;}
-zstd: 70,000 bytes compressed below 1% of the original: True; round trip ok: True</code></pre><h3>Field case：A point name with an apostrophe breaks the query</h3><p>A reporting tool built SQL with f-strings and failed as soon as the point name O'Neil_AHU appeared; with web input, injection is the bigger risk. An f-string mixes value and SQL the moment it is created, so no function downstream can tell them apart. A t-string keeps the structure and lets a processing function decide how each interpolation is handled.</p><p>Lazy annotations remove the need for from __future__ import annotations or string annotations when modules reference each other's types, and zstd makes archive compression available without a third-party package.</p><ol><li>Always parameterise database queries; a t-string with a processing function is one way to wrap this.</li><li>Find code that relies on __annotations__ being evaluated eagerly and switch it to annotationlib.</li><li>Evaluate zstd for log and history archives, comparing ratio and speed.</li><li>Run the full test suite on 3.14 before upgrading.</li></ol><h3>Version and regulation updates (checked 2026-11-28)</h3><ul><li>Python 3.14 is in full (bugfix) support; extension output was rechecked on 3.14.10. 3.14.5 reverted the incremental garbage collector. <a href="https://devguide.python.org/versions/">Source：Python Developer's Guide: Status of Python versions</a> <a href="https://peps.python.org/pep-0750/">Source：PEP 750</a> <a href="https://peps.python.org/pep-0784/">Source：PEP 784</a></li></ul><h3>Exercises and self-check</h3><ol><li><p>What is the key difference between t"..." and f"..."?</p><details><summary>Show answer</summary><p>An f-string produces a str immediately. A t-string produces a Template that keeps the static strings and every interpolation (value, expression, conversion and format spec), so a processing function can decide how to combine them, for example by escaping or parameterising.</p></details></li><li><p>Does print(t"...") print the combined string?</p><details><summary>Show answer</summary><p>No, it prints the Template's repr. Templates deliberately have no default string conversion; a processing function must render them, which prevents unsafe direct use.</p></details></li><li><p>What happens if the example's poll() definition runs on 3.13?</p><details><summary>Show answer</summary><p>NameError: GatewayDevice is not defined. Before 3.14 annotations were evaluated when the function was defined, unless from __future__ import annotations or string annotations were used.</p></details></li><li><p>Why does the example compress so well?</p><details><summary>Show answer</summary><p>The data is one line repeated 2,000 times and carries almost no information. Real time-series data repeats less, so measure with your own data; zstd's strength is being faster than gzip at a similar ratio.</p></details></li></ol></section><!-- extension:end -->
+zstd: 70,000 bytes compressed below 1% of the original: True; round trip ok: True</code></pre><h3>Field case：A point name with an apostrophe breaks the query</h3><p>A reporting tool built SQL with f-strings and failed as soon as the point name O'Neil_AHU appeared; with web input, injection is the bigger risk. An f-string mixes value and SQL the moment it is created, so no function downstream can tell them apart. A t-string keeps the structure and lets a processing function decide how each interpolation is handled.</p><p>Lazy annotations remove the need for from __future__ import annotations or string annotations when modules reference each other's types, and zstd makes archive compression available without a third-party package.</p><ol><li>Always parameterise database queries; a t-string with a processing function is one way to wrap this.</li><li>Find code that relies on __annotations__ being evaluated eagerly and switch it to annotationlib.</li><li>Evaluate zstd for log and history archives, comparing ratio and speed.</li><li>Run the full test suite on 3.14 before upgrading.</li></ol><h3>Version and regulation updates (checked 2026-11-29)</h3><ul><li>Python 3.14 is in full (bugfix) support; extension output was rechecked on 3.14.10. 3.14.5 reverted the incremental garbage collector. <a href="https://devguide.python.org/versions/">Source：Python Developer's Guide: Status of Python versions</a> <a href="https://peps.python.org/pep-0750/">Source：PEP 750</a> <a href="https://peps.python.org/pep-0784/">Source：PEP 784</a> <a href="https://discuss.python.org/t/reverting-the-incremental-gc-in-python-3-14-and-3-15/107014">Source：Discussions on Python.org: Reverting the incremental GC in Python 3.14 and 3.15</a></li></ul><h3>Exercises and self-check</h3><ol><li><p>What is the key difference between t"..." and f"..."?</p><details><summary>Show answer</summary><p>An f-string produces a str immediately. A t-string produces a Template that keeps the static strings and every interpolation (value, expression, conversion and format spec), so a processing function can decide how to combine them, for example by escaping or parameterising.</p></details></li><li><p>Does print(t"...") print the combined string?</p><details><summary>Show answer</summary><p>No, it prints the Template's repr. Templates deliberately have no default string conversion; a processing function must render them, which prevents unsafe direct use.</p></details></li><li><p>What happens if the example's poll() definition runs on 3.13?</p><details><summary>Show answer</summary><p>NameError: GatewayDevice is not defined. Before 3.14 annotations were evaluated when the function was defined, unless from __future__ import annotations or string annotations were used.</p></details></li><li><p>Why does the example compress so well?</p><details><summary>Show answer</summary><p>The data is one line repeated 2,000 times and carries almost no information. Real time-series data repeats less, so measure with your own data; zstd's strength is being faster than gzip at a similar ratio.</p></details></li><li><p>The example's t-string has 3 strings and 2 interpolations. Why does list(t) have only 4 items?</p><details><summary>Show answer</summary><p>Iterating a Template skips empty strings. This t-string ends with <code>{1795800000}</code>, so the last entry of strings is '', and list(t) yields two text parts and two Interpolation objects, 4 in total (checked on 3.14.10). to_sql() therefore never sees an empty string; if you build from t.strings yourself, remember the last one may be empty.</p></details></li><li><p>What does annotationlib.get_annotations(poll) return with no format argument? And after defining class GatewayDevice and class Reading?</p><details><summary>Show answer</summary><p>The default format is VALUE and the names do not exist yet, so it raises NameError: name 'GatewayDevice' is not defined; reading poll.__annotations__ does the same. After both classes are defined it returns {'device': &lt;class '__main__.GatewayDevice'&gt;, 'return': &lt;class '__main__.Reading'&gt;}. Deferred evaluation moves the moment of evaluation later; it does not skip it (checked on 3.14.10).</p></details></li></ol></section><!-- extension:end -->
 </main>
 </div>
 <footer>Python Learning Notes · 2026-11-24</footer>

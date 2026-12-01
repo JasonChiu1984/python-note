@@ -1,0 +1,86 @@
+{
+ "lang": "zh",
+ "checked": "2026-11-29",
+ "intro": "正文用 Node.js 實際建置並量測。本節把第 07、09 節的發布規則改寫成只用 Python 標準函式庫的小模型：用內容雜湊推出 A／B 兩版檔名、比對哪些檔會變，再模擬舊分頁在兩種部署方式下抓趨勢 chunk 的結果。不需要安裝 Node.js，也可以先把發布順序想清楚。",
+ "example_title": "發布演練模型：內容雜湊、差異比對與舊分頁",
+ "example_desc": "build() 依內容算出 16 碼 SHA-256 前綴當檔名，runtime 內含趨勢 chunk 的檔名對照，所以只改趨勢標題時，趨勢檔與 runtime 都會換名，index.html 同名但內容更新，dashboard.js、CSS、SVG 不變。route() 仿 serve.py 的路由與 Cache-Control。檔案內容是合成字串，不是 webpack 的實際輸出；實際差異仍以 stats 與 SHA-256 比對為準。",
+ "run_note": "只用標準函式庫，Python 3.10 以上即可；不需要 Node.js 或 npm",
+ "case": {
+  "title": "中控室的監控頁開了一整天，發布後趨勢按鈕才壞",
+  "paragraphs": [
+   "某廠區的冷卻水監控頁部署在內網的靜態服務。新版只改了趨勢摘要的文字，發布腳本照舊先清空網站目錄再複製 dist/。新開的分頁一切正常，但中控室從早上就開著的監控頁，值班人員第一次點趨勢時出現「摘要載入失敗」，而讀點仍顯示 7.1 °C。",
+   "原因是舊分頁的 runtime 仍按 A 版的對照表去抓 A 版趨勢檔，而 A 版資產已被清掉。這不是 Python API 壞了，也不是瀏覽器快取問題。改成「新資產加到同一目錄、不刪舊檔，最後才切換 index.html」之後，同樣的發布不再影響已開啟的頁面。"
+  ],
+  "steps": [
+   "發布腳本不清空正式目錄：先寫入新資產，同名雜湊檔不覆寫，最後才切換 index.html。",
+   "前一版資產至少保留到預期的分頁存活期之後，再依清單刪除。",
+   "index.html 用 no-cache，雜湊資產用 public, max-age=31536000, immutable；/api 不落入前端 fallback。",
+   "發布後用兩個分頁驗收：一個發布前開啟、一個發布後開啟，都要點一次趨勢。",
+   "監控 ChunkLoadError 與 chunk 404 的比率，與讀點失敗率分開看。"
+  ]
+ },
+ "updates": [
+  {
+   "text": "正文實驗使用 webpack 5.113.0、Node.js 24.22.3、npm 11.19.1（2026-11-28 量測）。本節範例只用 Python 標準函式庫，不受 webpack 版本影響；output.publicPath、內容雜湊與 runtimeChunk 的行為以 webpack 官方文件為準。",
+   "sources": [
+    {
+     "title": "webpack：Caching（內容雜湊與 runtimeChunk）",
+     "url": "https://webpack.js.org/guides/caching/"
+    },
+    {
+     "title": "webpack：Public Path",
+     "url": "https://webpack.js.org/guides/public-path/"
+    }
+   ]
+  },
+  {
+   "text": "HTTP 快取語意依 RFC 9111；immutable 延伸指令依 RFC 8246。",
+   "sources": [
+    {
+     "title": "RFC 9111：HTTP Caching",
+     "url": "https://www.rfc-editor.org/rfc/rfc9111"
+    },
+    {
+     "title": "RFC 8246：HTTP Immutable Responses",
+     "url": "https://www.rfc-editor.org/rfc/rfc8246"
+    }
+   ]
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "發布 B 版時，舊分頁與新分頁各抓哪一版",
+   "file": "diagram-release-sequence.svg",
+   "caption": "對應正文第 09 節與範例輸出：舊分頁照 runtime A 的對照表抓 A 的趨勢檔，保留 A 資產回 200，清空後只放 B 回 404；讀點走 /api/reading，兩種部署都回 200。"
+  },
+  {
+   "kind": "flow",
+   "title": "serve.py 的路由與 Cache-Control",
+   "file": "diagram-route-flow.svg",
+   "caption": "對應正文第 04 節的 serve.py 與範例的 route()：入口 HTML 每次驗證，雜湊資產長期快取，API 不快取；路徑解析後必須直接位於 dist/assets 且不是 .map，否則回 404。"
+  }
+ ],
+ "exercises": [
+  {
+   "q": "依範例輸出，發布 B 版時改用「清空後只放 B」，舊分頁點趨勢與讀點各得到什麼狀態碼？要怎麼向值班人員說明？",
+   "a": "<p>趨勢 chunk 回 404，讀點 /api/reading 回 200。這說明只有前端資產跨版本失效，資料來源沒有問題；修正方式是保留前一版資產，而不是重啟 Python 服務。</p>"
+  },
+  {
+   "q": "在這個模型中，若只把 dashboard.css 改成 .panel{color:#456}（趨勢標題不變），哪些檔會換名、哪些檔內容更新？",
+   "a": "<p>實際以 build('合成趨勢', css='.panel{color:#456}') 執行並用 diff() 比對：dashboard.css 換名（只在 A、只在 B 各一個），index.html 同名但內容更新；dashboard.js、droplet.svg、runtime.js、trend.js 不變。因為本模型的 runtime 只記按需 chunk 的對照。實際 webpack 輸出是否相同，要用 stats 與 SHA-256 比對確認，不能直接套用。</p>"
+  },
+  {
+   "q": "若把 output.publicPath 誤設為 '/'，瀏覽器會向哪個路徑抓趨勢檔？serve.py 怎麼回應？",
+   "a": "<p>會抓 /assets/trend.&lt;雜湊&gt;.js，少了 /field/。範例輸出倒數第二行顯示 route() 對這個路徑回 404，因為 serve.py 只服務 /field/ 與 /field/assets/。在 Network 看完整 URL 就能定位，不需要重裝套件。</p>"
+  },
+  {
+   "q": "如果 index.html 也設成 public, max-age=31536000, immutable，發布與回退會出什麼問題？",
+   "a": "<p>瀏覽器可以在一年內不重新驗證就重用舊的入口 HTML，使用者看不到新版；回退時把 index.html 切回 A 也一樣不生效。入口必須用 no-cache（或更短的有效期）讓每次載入都指向目前的 release，只有網址會隨內容改變的雜湊資產才適合 immutable。</p>"
+  },
+  {
+   "q": "有人請求 /field/assets/..%2findex.html。serve.py 為什麼回 404？為什麼要先 resolve() 再檢查父目錄？",
+   "a": "<p>unquote 後路徑是 /field/assets/../index.html，resolve() 後變成 dist/index.html，父目錄是 dist 而不是 dist/assets，所以回 404。若只用字串前綴判斷，../ 可以跳出資產目錄讀到其他檔案；先解析成實際路徑再比對父目錄，才能擋下路徑穿越。同樣的規則也讓 dist/assets/sub/a.js 這種子目錄檔回 404。</p>"
+  }
+ ]
+}

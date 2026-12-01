@@ -256,6 +256,7 @@ python3 scripts/run_performance_smoke.py</code></pre><div class="cards"></div>
 <div class="course-example" id="example-performance-memory-engineering">
 <h3>範例程式碼 · 效能與記憶體量測</h3>
 <p>比較兩種 workload 的執行時間，對照 profiling 與記憶體預算。</p>
+<p><strong>2026-11-30 修正：</strong>舊版 smoke 呼叫 <code>evaluate_budget(candidate, baseline, ...)</code>，把兩個參數傳反，算出的是「慢版 ÷ 快版」（實測約 1.9），超過 1.15 而讓 smoke 每次都失敗。現在 <code>evaluate_budget()</code> 只接受關鍵字參數；NaN、無限大、0 或負數的中位數與門檻一律丟 <code>ValueError</code>，不會因 <code>NaN &gt; 1.15</code> 為 False 而被判通過。smoke 改從 <code>pyproject.toml</code> 讀取 1200 筆資料量與門檻（舊版寫死 1600 筆）；<code>run_memory_snapshot()</code> 不再關掉外層已啟用的 tracemalloc。測試由 6 項增為 11 項。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/performance_memory_engineering
 PYTHONPATH=src python3 scripts/run_performance_smoke.py</code></pre>
 <!-- example-source: performance_memory_engineering -->
@@ -266,6 +267,7 @@ PYTHONPATH=src python3 scripts/run_performance_smoke.py</code></pre>
 
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -278,8 +280,21 @@ from performance_memory_engineering.profiling import run_benchmark, run_memory_s
 from performance_memory_engineering.workload import build_dataset, optimized_group_totals, slow_group_totals
 
 
+def load_settings(pyproject: Path = PROJECT_ROOT / "pyproject.toml") -&gt; dict[str, float | int]:
+    """Read [tool.performance_memory_engineering] so README, config and run agree."""
+    with pyproject.open("rb") as handle:
+        table = tomllib.load(handle)["tool"]["performance_memory_engineering"]
+    expected = {"dataset_size", "max_latency_ratio", "max_peak_kib", "profile_top_n"}
+    unknown = set(table) - expected
+    missing = expected - set(table)
+    if unknown or missing:
+        raise SystemExit(f"bad settings: unknown={sorted(unknown)} missing={sorted(missing)}")
+    return table
+
+
 def main() -&gt; int:
-    readings = build_dataset(1600)
+    settings = load_settings()
+    readings = build_dataset(int(settings["dataset_size"]))
     slow_result = slow_group_totals(readings)
     optimized_result = optimized_group_totals(readings)
     if slow_result != optimized_result:
@@ -287,11 +302,24 @@ def main() -&gt; int:
 
     baseline = run_benchmark("slow_group_totals", lambda: slow_group_totals(readings))
     candidate = run_benchmark("optimized_group_totals", lambda: optimized_group_totals(readings))
-    profile = run_profile("optimized_group_totals", lambda: optimized_group_totals(readings))
+    profile = run_profile(
+        "optimized_group_totals",
+        lambda: optimized_group_totals(readings),
+        top_n=int(settings["profile_top_n"]),
+    )
     memory = run_memory_snapshot("optimized_group_totals", lambda: optimized_group_totals(readings))
-    decision = evaluate_budget(candidate, baseline, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+    decision = evaluate_budget(
+        baseline=baseline,
+        candidate=candidate,
+        memory=memory,
+        budget=PerformanceBudget(
+            max_latency_ratio=float(settings["max_latency_ratio"]),
+            max_peak_kib=float(settings["max_peak_kib"]),
+        ),
+    )
 
     report = {
+        "settings": settings,
         "baseline": baseline.__dict__,
         "candidate": candidate.__dict__,
         "profile_top_functions": profile.top_functions,
@@ -316,6 +344,7 @@ if __name__ == "__main__":
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/performance_memory_engineering/src/performance_memory_engineering/budget.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .profiling import BenchmarkResult, MemoryReport
@@ -326,6 +355,15 @@ class PerformanceBudget:
     max_latency_ratio: float = 1.15
     max_peak_kib: float = 512.0
 
+    def __post_init__(self) -&gt; None:
+        # NaN compares False with everything, so a NaN limit would pass any result.
+        for name in ("max_latency_ratio", "max_peak_kib"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if not math.isfinite(value) or value &lt;= 0:
+                raise ValueError(f"{name} must be a finite positive number")
+
 
 @dataclass(frozen=True)
 class BudgetDecision:
@@ -335,27 +373,37 @@ class BudgetDecision:
     notes: tuple[str, ...]
 
 
+def _require_positive(label: str, value: float) -&gt; None:
+    if not math.isfinite(value) or value &lt;= 0:
+        raise ValueError(f"{label} must be a finite positive number, got {value!r}")
+
+
 def evaluate_budget(
+    *,
     baseline: BenchmarkResult,
     candidate: BenchmarkResult,
     memory: MemoryReport,
     budget: PerformanceBudget,
 ) -&gt; BudgetDecision:
-    if baseline.median_seconds &lt;= 0:
-        raise ValueError("baseline median must be positive")
+    """Keyword-only: swapping baseline and candidate must not be possible silently."""
+    _require_positive("baseline median", baseline.median_seconds)
+    _require_positive("candidate median", candidate.median_seconds)
+    if not math.isfinite(memory.peak_kib) or memory.peak_kib &lt; 0:
+        raise ValueError(f"peak memory must be finite and non-negative, got {memory.peak_kib!r}")
+    if baseline.result_size != candidate.result_size:
+        raise ValueError("baseline and candidate returned different result sizes")
+
     latency_ratio = candidate.median_seconds / baseline.median_seconds
-    notes: list[str] = []
+    failures: list[str] = []
     if latency_ratio &gt; budget.max_latency_ratio:
-        notes.append(f"latency ratio {latency_ratio:.3f} exceeds {budget.max_latency_ratio:.3f}")
+        failures.append(f"latency ratio {latency_ratio:.3f} exceeds {budget.max_latency_ratio:.3f}")
     if memory.peak_kib &gt; budget.max_peak_kib:
-        notes.append(f"peak memory {memory.peak_kib:.3f} KiB exceeds {budget.max_peak_kib:.3f} KiB")
-    if not notes:
-        notes.append("performance budget passed")
+        failures.append(f"peak memory {memory.peak_kib:.3f} KiB exceeds {budget.max_peak_kib:.3f} KiB")
     return BudgetDecision(
-        passed=not any("exceeds" in note for note in notes),
+        passed=not failures,
         latency_ratio=round(latency_ratio, 3),
         peak_kib=memory.peak_kib,
-        notes=tuple(notes),
+        notes=tuple(failures) or ("performance budget passed",),
     )
 </code></pre></details>
 <details class="example-file"><summary><code>src/performance_memory_engineering/profiling.py</code></summary>
@@ -433,16 +481,26 @@ def run_profile(function_name: str, fn: Callable[[], T], top_n: int = 5) -&gt; P
 
 
 def run_memory_snapshot(function_name: str, fn: Callable[[], dict[str, float]]) -&gt; MemoryReport:
-    tracemalloc.start()
+    """Measure Python allocations made by fn() only.
+
+    If tracing is already on (PYTHONTRACEMALLOC or an outer tool), keep it on and
+    report the increase over the starting point instead of stopping it.
+    """
+    started_here = not tracemalloc.is_tracing()
+    if started_here:
+        tracemalloc.start()
+    start_current, _ = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
     try:
         result = fn()
         current, peak = tracemalloc.get_traced_memory()
     finally:
-        tracemalloc.stop()
+        if started_here:
+            tracemalloc.stop()
     return MemoryReport(
         function_name=function_name,
-        current_kib=round(current / 1024, 3),
-        peak_kib=round(peak / 1024, 3),
+        current_kib=round(max(current - start_current, 0) / 1024, 3),
+        peak_kib=round(max(peak - start_current, 0) / 1024, 3),
         result_size=len(result),
     )
 </code></pre></details>
@@ -520,10 +578,12 @@ __all__ = [
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/performance_memory_engineering/tests/test_performance_memory_engineering.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import math
+import tracemalloc
 import unittest
 
 from performance_memory_engineering.budget import PerformanceBudget, evaluate_budget
-from performance_memory_engineering.profiling import BenchmarkResult, run_benchmark, run_memory_snapshot, run_profile
+from performance_memory_engineering.profiling import BenchmarkResult, MemoryReport, run_benchmark, run_memory_snapshot, run_profile
 from performance_memory_engineering.workload import build_dataset, optimized_group_totals, slow_group_totals
 
 
@@ -554,16 +614,68 @@ class PerformanceMemoryEngineeringTests(unittest.TestCase):
         baseline = BenchmarkResult("slow", 3, 0.010, 0.009, 0.011, 4)
         candidate = BenchmarkResult("optimized", 3, 0.004, 0.003, 0.005, 4)
         memory = run_memory_snapshot("optimized", lambda: optimized_group_totals(build_dataset(100)))
-        decision = evaluate_budget(baseline, candidate, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+        decision = evaluate_budget(
+            baseline=baseline, candidate=candidate, memory=memory,
+            budget=PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512),
+        )
         self.assertTrue(decision.passed)
 
     def test_budget_fails_for_regression(self) -&gt; None:
         baseline = BenchmarkResult("baseline", 3, 0.010, 0.009, 0.011, 4)
         candidate = BenchmarkResult("candidate", 3, 0.020, 0.019, 0.021, 4)
         memory = run_memory_snapshot("candidate", lambda: optimized_group_totals(build_dataset(100)))
-        decision = evaluate_budget(baseline, candidate, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+        decision = evaluate_budget(
+            baseline=baseline, candidate=candidate, memory=memory,
+            budget=PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512),
+        )
         self.assertFalse(decision.passed)
         self.assertIn("latency ratio", decision.notes[0])
+
+
+    def test_budget_arguments_are_keyword_only(self) -&gt; None:
+        slow = BenchmarkResult("slow", 3, 0.010, 0.009, 0.011, 4)
+        fast = BenchmarkResult("fast", 3, 0.004, 0.003, 0.005, 4)
+        memory = MemoryReport("fast", 0.1, 0.2, 4)
+        with self.assertRaises(TypeError):
+            evaluate_budget(fast, slow, memory, PerformanceBudget())  # type: ignore[misc]
+
+    def test_nan_median_is_rejected_not_passed(self) -&gt; None:
+        baseline = BenchmarkResult("baseline", 3, 0.010, 0.009, 0.011, 4)
+        candidate = BenchmarkResult("candidate", 3, math.nan, 0.019, 0.021, 4)
+        memory = MemoryReport("candidate", 0.1, 0.2, 4)
+        with self.assertRaises(ValueError):
+            evaluate_budget(baseline=baseline, candidate=candidate, memory=memory, budget=PerformanceBudget())
+
+    def test_nan_or_zero_budget_is_rejected(self) -&gt; None:
+        for bad in (math.nan, math.inf, 0, -1.0):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                PerformanceBudget(max_latency_ratio=bad)
+        with self.assertRaises(TypeError):
+            PerformanceBudget(max_peak_kib=True)
+
+    def test_memory_snapshot_keeps_outer_tracing(self) -&gt; None:
+        readings = build_dataset(240)
+        tracemalloc.start()
+        try:
+            report = run_memory_snapshot("optimized", lambda: optimized_group_totals(readings))
+            self.assertTrue(tracemalloc.is_tracing())
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(report.peak_kib, 0)
+
+    def test_smoke_settings_match_pyproject(self) -&gt; None:
+        import importlib.util
+        from pathlib import Path
+
+        script = Path(__file__).resolve().parents[1] / "scripts" / "run_performance_smoke.py"
+        spec = importlib.util.spec_from_file_location("run_performance_smoke", script)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        self.assertEqual(
+            module.load_settings(),
+            {"dataset_size": 1200, "max_latency_ratio": 1.15, "max_peak_kib": 512, "profile_top_n": 5},
+        )
 
 
 if __name__ == "__main__":
@@ -643,7 +755,83 @@ if __name__ == "__main__":
     <text x="410" y="526">否</text>
     <text x="228" y="584">是</text>
   </g>
-</svg><figcaption><strong>流程圖｜先量再改：何時可以加 lru_cache</strong>：對應範例與現場案例：先用 cProfile 量到 20,000 次呼叫，再依「輸入會重複、純函式、種類有上限」三個判斷決定快取方式；加上快取後以 r1 == r2 比對輸出，最後用 cache_info() 的 19,000／1,000 確認命中。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：cProfile、lru_cache 與 tracemalloc</h3><p>輸出只印呼叫次數、快取命中與記憶體比例，不印絕對時間，因為時間每次執行都不同。實際排查時用 pstats 依 cumulative 或 tottime 排序看耗時。</p><p><a class="button" download href="extensions/python_performance_memory_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;先量再改：cProfile 找熱點、tracemalloc 比較記憶體、正確性不變（標準函式庫）。輸出只印排名與比例，不印絕對時間。&quot;&quot;&quot;
+</svg><figcaption><strong>流程圖｜先量再改：何時可以加 lru_cache</strong>：對應範例與現場案例：先用 cProfile 量到 20,000 次呼叫，再依「輸入會重複、純函式、種類有上限」三個判斷決定快取方式；加上快取後以 r1 == r2 比對輸出，最後用 cache_info() 的 19,000／1,000 確認命中。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 730" role="img" aria-labelledby="dg-psb-title dg-psb-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-psb-title">run_performance_smoke.py 的驗收流程與失敗出口</title>
+  <desc id="dg-psb-desc">對應深度改寫後的範例專案 performance_memory_engineering。smoke 先用 load_settings 讀 pyproject.toml 的 tool.performance_memory_engineering 表，鍵多或少就以 SystemExit 停止。接著 build_dataset(1200) 建立固定資料，比對 slow_group_totals 與 optimized_group_totals 的輸出，不一致就停止。然後兩個版本各跑 7 次取中位數，並做 cProfile 與 tracemalloc。evaluate_budget 只接受關鍵字參數：舊版以位置參數把 candidate 與 baseline 傳反，算成慢版除以快版約 1.9 而永遠失敗，現在傳位置參數會丟 TypeError。中位數或門檻是 NaN、無限大、0 或負數，或峰值不是有限的非負數時，丟 ValueError，因為 NaN 大於 1.15 為 False，舊版會判為通過。最後 ratio 等於 candidate 除以 baseline，必須不超過 1.15，峰值不超過 512 KiB；超標時仍寫出 evidence 再以 SystemExit 列出原因，通過時寫出 performance_evidence.json 並印出 smoke passed，本機實測 ratio 約 0.5。</desc>
+  <defs>
+    <marker id="dg-psb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="40" y="12" width="360" height="46" rx="23" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="220,82 400,114 220,146 40,114"/>
+    <rect class="dg-box" x="40" y="170" width="360" height="46" rx="6"/>
+    <polygon class="dg-box" points="220,240 400,272 220,304 40,272"/>
+    <rect class="dg-box" x="40" y="328" width="360" height="56" rx="6"/>
+    <rect class="dg-box" x="40" y="408" width="360" height="46" rx="6"/>
+    <polygon class="dg-box" points="220,478 400,510 220,542 40,510"/>
+    <polygon class="dg-box" points="220,566 400,598 220,630 40,598"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="450" y="88" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="450" y="246" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="450" y="402" width="310" height="58" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="450" y="484" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="450" y="572" width="310" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="40" y="656" width="360" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-psb-arrow)">
+    <line x1="220" y1="58" x2="220" y2="80"/>
+    <line x1="400" y1="114" x2="448" y2="114"/>
+    <line x1="220" y1="146" x2="220" y2="168"/>
+    <line x1="220" y1="216" x2="220" y2="238"/>
+    <line x1="400" y1="272" x2="448" y2="272"/>
+    <line x1="220" y1="304" x2="220" y2="326"/>
+    <line x1="220" y1="384" x2="220" y2="406"/>
+    <line x1="220" y1="454" x2="220" y2="476"/>
+    <line x1="400" y1="510" x2="448" y2="510"/>
+    <line x1="220" y1="542" x2="220" y2="564"/>
+    <line x1="400" y1="598" x2="448" y2="598"/>
+    <line x1="220" y1="630" x2="220" y2="654"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.2" fill="none" stroke-dasharray="4 4">
+    <line x1="400" y1="431" x2="450" y2="431"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="220" y="40" font-weight="700">load_settings()：讀 pyproject.toml</text>
+    <text x="220" y="119">設定鍵恰好是那四個？</text>
+    <text x="220" y="198">build_dataset(1200)：固定資料</text>
+    <text x="220" y="277">slow 與 optimized 輸出相同？</text>
+    <text x="220" y="352">兩版各跑 7 次取 median</text>
+    <text x="220" y="372" font-size="12">＋ cProfile top 5 ＋ tracemalloc 峰值</text>
+    <text x="220" y="436" font-weight="700">evaluate_budget(baseline=…, candidate=…)</text>
+    <text x="220" y="515">中位數與門檻有限且 &gt; 0、峰值有限？</text>
+    <text x="220" y="603">ratio ≤ 1.15 且 peak ≤ 512 KiB？</text>
+    <text x="220" y="680" font-weight="700">寫 performance_evidence.json</text>
+    <text x="220" y="699" font-size="12">smoke passed（本機實測 ratio 約 0.5）</text>
+    <text x="605" y="110" font-weight="700">SystemExit：bad settings</text>
+    <text x="605" y="129" font-size="12">多了或少了鍵都不猜預設值</text>
+    <text x="605" y="268" font-weight="700">SystemExit</text>
+    <text x="605" y="287" font-size="12">optimized result does not match baseline</text>
+    <text x="605" y="424" font-size="12">舊版位置參數傳反：慢 ÷ 快 ≈ 1.9，永遠失敗</text>
+    <text x="605" y="446" font-size="12">現在只收關鍵字，傳位置參數就 TypeError</text>
+    <text x="605" y="506" font-weight="700">ValueError</text>
+    <text x="605" y="525" font-size="12">NaN &gt; 1.15 為 False，舊版會判通過</text>
+    <text x="605" y="594" font-weight="700">寫出 evidence 後 SystemExit</text>
+    <text x="605" y="613" font-size="12">notes 列出超標的項目</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="410" y="106">否</text>
+    <text x="228" y="162">是</text>
+    <text x="410" y="264">否</text>
+    <text x="228" y="320">是</text>
+    <text x="410" y="502">否</text>
+    <text x="228" y="558">是</text>
+    <text x="410" y="590">否</text>
+    <text x="228" y="646">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜run_performance_smoke.py 的驗收流程與失敗出口</strong>：對應本頁「Performance Memory 範例專案」的深度改寫：設定從 pyproject.toml 讀取，先比對輸出再量時間；evaluate_budget 只收關鍵字參數，避免舊版把 baseline 與 candidate 傳反（練習 6），NaN 或 0 的數值直接丟 ValueError（練習 7）。超標時仍先寫出 evidence，方便事後查原因。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：cProfile、lru_cache 與 tracemalloc</h3><p>輸出只印呼叫次數、快取命中與記憶體比例，不印絕對時間，因為時間每次執行都不同。實際排查時用 pstats 依 cumulative 或 tottime 排序看耗時。</p><p><a class="button" download href="extensions/python_performance_memory_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;先量再改：cProfile 找熱點、tracemalloc 比較記憶體、正確性不變（標準函式庫）。輸出只印排名與比例，不印絕對時間。&quot;&quot;&quot;
 import cProfile
 import pstats
 import tracemalloc
@@ -699,7 +887,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>cProfile 呼叫次數： {&#x27;parse_slow&#x27;: 20000, &#x27;report&#x27;: 1} （實際排查時用 sort_stats(&#x27;cumulative&#x27;) 看耗時排名）
 結果一致： True {&#x27;溫度&#x27;: 12000, &#x27;開度&#x27;: 4000, &#x27;狀態&#x27;: 4000}
 lru_cache 命中： 19000 次，未命中： 1000 次
-list 版與 tuple 版記憶體比：約 1.4 倍</code></pre><h3>工程現場案例：報表每輪重新解析 1,000 個點位名稱</h3><p>某報表程式每輪把 1,000 個點位名稱重新解析一次，20 輪就是 20,000 次呼叫，而且每次呼叫都重建同一個對照字典。cProfile 顯示 parse_slow 被呼叫 20,000 次；點位名稱其實只有 1,000 種。</p><p>加上 lru_cache 後，只有前 1,000 次真正解析，其餘 19,000 次直接從快取取得結果。優化後最重要的一步是確認結果完全相同；範例比對兩個版本的輸出，確保優化沒有改變行為。</p><ol><li>用 cProfile 或 Tachyon 找出呼叫次數或耗時最高的函式，不要憑直覺優化。</li><li>確認函式是純函式（相同輸入一定相同輸出、無副作用）再加快取。</li><li>優化前後比對輸出，並保留基準測試。</li><li>有上限的快取（maxsize）適合輸入種類無限的情況，避免記憶體無限成長。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 3.15 新增 Tachyon 取樣剖析器（profiling.sampling，PEP 799），對長時間執行的程序影響比 cProfile 小，適合在接近正式環境的條件下量測。本頁的 3.15 效能與記憶體工作台有指令範例。 <a href="https://peps.python.org/pep-0799/">來源：PEP 799</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>lru_cache 的命中次數為什麼正好是 19,000？</p><details><summary>看解答</summary><p>共 20 輪 × 1,000 個名稱 = 20,000 次呼叫。第 1 輪每個名稱都是第一次出現，1,000 次未命中；之後 19 輪全部命中。</p></details></li><li><p>若 parse_fast 的輸入包含即時讀值（例如 tag + value），lru_cache 還適合嗎？</p><details><summary>看解答</summary><p>不適合。讀值幾乎每次都不同，快取命中率很低，maxsize=None 時還會無限累積記憶體。快取只適合重複出現的輸入。</p></details></li><li><p>tuple 版為什麼比 list 版省記憶體？</p><details><summary>看解答</summary><p>tuple 不可變，物件大小剛好等於元素數；list 要預留空間給之後的 append。本例的差距主要來自 str.split()：CPython 先為結果預先配置 12 個槽位，分割完只調整長度、不縮回配置，所以三段的 list 仍佔 12 個指標的空間。tuple(...) 則依實際 3 個元素重新配置。資料建立後不再修改時，tuple 是較省的選擇。</p></details></li><li><p>為什麼範例不印出優化前後的執行時間？</p><details><summary>看解答</summary><p>時間受硬體、負載與 Python 版本影響，每次執行都不同，放在教材上會誤導，也讓輸出無法重現。實際量測應用 timeit 或 pyperf 多次執行並報告分布。</p></details></li><li><p>用 sys.getsizeof() 量 "B1-AHU01-SAT".split("-") 與 tuple(...) 的容器大小，再量 list(tuple(...))。為什麼同樣三個元素的 list 會有兩種大小？範例印出的「約 1.4 倍」又為什麼比單看容器的比例小？</p><details><summary>看解答</summary><p>已在 CPython 3.13.18、3.14.10、3.15.2 實際執行：split() 的 list 是 152 B，list(tuple(...)) 是 88 B；tuple 在 3.13 是 64 B，3.14 起是 72 B。</p><ul><li>152 B ＝ 56 B 的 list 標頭＋12 個槽位 × 8 B：split() 預先配置 12 個槽位且不縮回。</li><li>88 B ＝ 56 B＋4 × 8 B：由已知長度建立時只配置到偶數個槽位。</li><li>tuple 3.14 起多 8 B，來自 tuple 物件結構多了一個欄位，不影響「tuple 比 split 出來的 list 省」的結論。</li></ul><p>tracemalloc 量的是整段配置：外層 1,000 筆的 list 與每筆三個新字串在兩個版本都有，容器省下的部分被這些共同成本稀釋，所以只有約 1.4 倍。報告記憶體改善時要說清楚量的是哪一層，也不要把某一版的位元組數寫死在規格裡。</p></details></li></ol></section><!-- extension:end -->
+list 版與 tuple 版記憶體比：約 1.4 倍</code></pre><h3>工程現場案例：報表每輪重新解析 1,000 個點位名稱</h3><p>某報表程式每輪把 1,000 個點位名稱重新解析一次，20 輪就是 20,000 次呼叫，而且每次呼叫都重建同一個對照字典。cProfile 顯示 parse_slow 被呼叫 20,000 次；點位名稱其實只有 1,000 種。</p><p>加上 lru_cache 後，只有前 1,000 次真正解析，其餘 19,000 次直接從快取取得結果。優化後最重要的一步是確認結果完全相同；範例比對兩個版本的輸出，確保優化沒有改變行為。</p><ol><li>用 cProfile 或 Tachyon 找出呼叫次數或耗時最高的函式，不要憑直覺優化。</li><li>確認函式是純函式（相同輸入一定相同輸出、無副作用）再加快取。</li><li>優化前後比對輸出，並保留基準測試。</li><li>有上限的快取（maxsize）適合輸入種類無限的情況，避免記憶體無限成長。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.15 新增 Tachyon 取樣剖析器（profiling.sampling，PEP 799），對長時間執行的程序影響比 cProfile 小，適合在接近正式環境的條件下量測。本頁的 3.15 效能與記憶體工作台有指令範例。 <a href="https://peps.python.org/pep-0799/">來源：PEP 799</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>lru_cache 的命中次數為什麼正好是 19,000？</p><details><summary>看解答</summary><p>共 20 輪 × 1,000 個名稱 = 20,000 次呼叫。第 1 輪每個名稱都是第一次出現，1,000 次未命中；之後 19 輪全部命中。</p></details></li><li><p>若 parse_fast 的輸入包含即時讀值（例如 tag + value），lru_cache 還適合嗎？</p><details><summary>看解答</summary><p>不適合。讀值幾乎每次都不同，快取命中率很低，maxsize=None 時還會無限累積記憶體。快取只適合重複出現的輸入。</p></details></li><li><p>tuple 版為什麼比 list 版省記憶體？</p><details><summary>看解答</summary><p>tuple 不可變，物件大小剛好等於元素數；list 要預留空間給之後的 append。本例的差距主要來自 str.split()：CPython 先為結果預先配置 12 個槽位，分割完只調整長度、不縮回配置，所以三段的 list 仍佔 12 個指標的空間。tuple(...) 則依實際 3 個元素重新配置。資料建立後不再修改時，tuple 是較省的選擇。</p></details></li><li><p>為什麼範例不印出優化前後的執行時間？</p><details><summary>看解答</summary><p>時間受硬體、負載與 Python 版本影響，每次執行都不同，放在教材上會誤導，也讓輸出無法重現。實際量測應用 timeit 或 pyperf 多次執行並報告分布。</p></details></li><li><p>用 sys.getsizeof() 量 "B1-AHU01-SAT".split("-") 與 tuple(...) 的容器大小，再量 list(tuple(...))。為什麼同樣三個元素的 list 會有兩種大小？範例印出的「約 1.4 倍」又為什麼比單看容器的比例小？</p><details><summary>看解答</summary><p>已在 CPython 3.13.18、3.14.10、3.15.2 實際執行：split() 的 list 是 152 B，list(tuple(...)) 是 88 B；tuple 在 3.13 是 64 B，3.14 起是 72 B。</p><ul><li>152 B ＝ 56 B 的 list 標頭＋12 個槽位 × 8 B：split() 預先配置 12 個槽位且不縮回。</li><li>88 B ＝ 56 B＋4 × 8 B：由已知長度建立時只配置到偶數個槽位。</li><li>tuple 3.14 起多 8 B，來自 tuple 物件結構多了一個欄位，不影響「tuple 比 split 出來的 list 省」的結論。</li></ul><p>tracemalloc 量的是整段配置：外層 1,000 筆的 list 與每筆三個新字串在兩個版本都有，容器省下的部分被這些共同成本稀釋，所以只有約 1.4 倍。報告記憶體改善時要說清楚量的是哪一層，也不要把某一版的位元組數寫死在規格裡。</p></details></li><li><p>舊版 smoke 呼叫 <code>evaluate_budget(candidate, baseline, memory, budget)</code>。假設慢版中位數 0.010 秒、快版 0.004 秒，算出的 latency_ratio 是多少？會通過 1.15 的門檻嗎？</p><details><summary>看解答</summary><p>函式簽章是 <code>(baseline, candidate, …)</code>，傳反後算的是 0.010 ÷ 0.004 = 2.5，超過 1.15 而判為失敗；正確傳入時是 0.004 ÷ 0.010 = 0.4，通過（已用舊版實際執行驗證）。範例專案的 smoke 因此在任何機器上都失敗，實測傳反的 ratio 約 1.9。</p><p>這種錯誤不會因「調鬆門檻」而消失，只會被掩蓋。新版把 <code>evaluate_budget</code> 改成只接受關鍵字參數（簽章開頭加 <code>*</code>），位置參數傳入會直接丟 <code>TypeError: evaluate_budget() takes 0 positional arguments but 4 were given</code>。兩個同型別、意義相反的參數，用關鍵字強制呼叫端寫清楚。</p></details></li><li><p>舊版若把 <code>PerformanceBudget(max_latency_ratio=float('nan'))</code> 當門檻，候選版本比基線慢 50 倍（0.5 秒對 0.010 秒）會通過嗎？</p><details><summary>看解答</summary><p>會。已用舊版實際執行：<code>passed=True</code>、<code>latency_ratio=50.0</code>、notes 是 <code>performance budget passed</code>。因為 <code>50.0 &gt; nan</code> 是 False，任何比較都不會觸發失敗。設定檔漏填被解析成 NaN、或量測失敗回傳 NaN 中位數時，閘門就形同虛設。</p><p>新版在 <code>PerformanceBudget.__post_init__</code> 檢查門檻必須是有限的正數（也拒絕 True），<code>evaluate_budget</code> 檢查兩個中位數為有限正數、峰值為有限非負數，否則丟 <code>ValueError</code>。原則：閘門的輸入不合法時要「失敗」，不能預設「通過」。</p></details></li><li><p>先執行 <code>tracemalloc.start()</code>（或用 <code>PYTHONTRACEMALLOC=1</code> 啟動），再呼叫舊版 <code>run_memory_snapshot()</code>，結束後 <code>tracemalloc.is_tracing()</code> 是什麼？</p><details><summary>看解答</summary><p>舊版是 False（已實際執行驗證）：函式自己 <code>start()</code>，結束時無條件 <code>stop()</code>，把外層正在用的追蹤關掉，外層後續的快照會失敗或缺資料；峰值也包含呼叫前就存在的配置。</p><p>新版先看 <code>is_tracing()</code>：外層已啟用時只呼叫 <code>reset_peak()</code>，回報相對起點增加的量，結束時不關閉；只有自己啟動的才自己停止（測試 <code>test_memory_snapshot_keeps_outer_tracing</code>）。量測工具不應改變被量測環境的狀態。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -723,20 +911,20 @@ list 版與 tuple 版記憶體比：約 1.4 倍</code></pre><h3>工程現場案�
         ["setup-path", "Setup", "範例路徑要固定", "使用 `PYTHONPATH=src` 讓 package boundary 與測試路徑清楚。", "PYTHONPATH=src", "imports are predictable."]
       ],
       configuration: [
-        ["config-size", "Configuration", "dataset size 影響測量訊號", "資料量太小會讓 timing noise 大於程式差異。", "dataset_size = 1200", "signal is measurable."],
+        ["config-size", "Configuration", "dataset size 影響測量訊號", "資料量太小會讓 timing noise 大於程式差異。smoke 從 pyproject.toml 的 [tool.performance_memory_engineering] 讀取，並把設定寫進 evidence。", "dataset_size = 1200", "signal is measurable."],
         ["config-iterations", "Configuration", "iterations 不宜只跑一次", "多次測量取 median，降低排程與暫態影響。", "iterations = 7", "noise is reduced."],
         ["config-threshold", "Configuration", "CI threshold 要保守", "CI 只擋明顯回退，不應把正式容量結論建立在共享 runner 上。", "max_latency_ratio = 1.15", "gate is practical."],
         ["config-memory", "Configuration", "memory budget 要對齊資料量", "peak KiB 必須與 workload size 一起解讀，避免誤判。", "max_peak_kib = 512", "memory risk is bounded."]
       ],
       example: [
         ["example-dataset", "Example", "SensorReading 模擬工業資料", "範例用 group、value、quality 模擬現場資料聚合。", "SensorReading(group='ahu', quality='good')", "domain shape is realistic."],
-        ["example-optimized", "Example", "一次掃描取代重複掃描", "optimized path 用 dict 累加，避免每個 group 都掃一次 readings。", "totals[group] += value", "algorithmic cost is lower."],
+        ["example-optimized", "Example", "一次掃描取代重複掃描", "optimized path 用 dict 累加，避免每個 group 都掃一次 readings。", "totals[g] = totals.get(g, 0.0) + value", "algorithmic cost is lower."],
         ["example-profile", "Example", "Profile report 保留 top functions", "保留前 N 個 cumulative hotspot，方便 release note 引用。", "profile.top_functions", "hotspot evidence is compact."],
         ["example-report", "Example", "Evidence JSON 留下交付資料", "報告包含 baseline、candidate、profile、memory 與 budget decision。", "performance_evidence.json", "delivery record is durable."]
       ],
       verification: [
         ["verify-compile", "Verification", "py_compile 先排除語法問題", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python -m py_compile src/performance_memory_engineering/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "unittest 覆蓋 correctness 與 budget", "測試要包含輸出一致、profile、memory、budget pass 與 budget fail。", "python -m unittest discover -s tests -v", "regressions are caught."],
+        ["verify-unit", "Verification", "unittest 覆蓋 correctness 與 budget", "測試要包含輸出一致、profile、memory、budget pass／fail、參數傳反、NaN 門檻與設定檔讀取（共 11 項）。", "python -m unittest discover -s tests -v", "regressions are caught."],
         ["verify-smoke", "Verification", "smoke 驗收完整流程", "smoke 成功訊息要固定，方便 CI/CD 與更新紀錄引用。", "performance memory smoke passed", "release smoke is clear."],
         ["verify-html", "Verification", "HTML 教材要做 script parse", "互動教材改版後，用 Node 解析 script，避免卡片與搜尋功能中斷。", "new Function(script)", "tutorial scripts parse."]
       ],
@@ -744,7 +932,7 @@ list 版與 tuple 版記憶體比：約 1.4 倍</code></pre><h3>工程現場案�
         ["trouble-noise", "Troubleshooting", "benchmark 浮動先看資料量", "資料量太小、iterations 太少或背景負載都會造成誤判。", "increase size and iterations", "measurement is stabilized."],
         ["trouble-wrong-hotspot", "Troubleshooting", "profile 熱點不代表 production 熱點", "workload 若不接近真實資料分布，hotspot 會失真。", "profile production-like workload", "diagnosis is relevant."],
         ["trouble-memory", "Troubleshooting", "tracemalloc 不等於 RSS", "`tracemalloc` 看 Python allocation；container RSS 仍需部署環境觀測。", "allocation != RSS", "memory evidence is interpreted correctly."],
-        ["trouble-ci", "Troubleshooting", "CI gate 偶發失敗要調整 threshold", "共享 runner 不適合貼近式效能判斷，應只擋明顯回退。", "use loose threshold", "gate remains stable."]
+        ["trouble-ci", "Troubleshooting", "CI gate 失敗先查呼叫再調 threshold", "每次都失敗先確認 baseline／candidate 沒有傳反（ratio = candidate ÷ baseline）；偶發失敗才考慮共享 runner 的雜訊，只擋明顯回退。", "evaluate_budget(baseline=..., candidate=...)", "gate fails for the right reason."]
       ],
       bestPractices: [
         ["best-measure", "Best", "先測量再優化", "沒有 baseline、profile 或 memory evidence 的優化通常不可審查。", "measure -> optimize -> verify", "change is defensible."],

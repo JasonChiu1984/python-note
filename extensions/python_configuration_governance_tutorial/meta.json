@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明設定的優先序、必填與 fail-safe 行為。本節實作一個小型設定載入器：三層來源依優先序合併、每個值記錄來源、敏感值在證據中遮蔽，任何錯誤都在啟動時一次列出並拒絕啟動。",
  "example_title": "多來源設定合併與來源證據",
  "example_desc": "優先序為環境變數 > 設定檔 > 預設值。evidence() 輸出每個設定的值與來源，DB_PASSWORD 以 *** 遮蔽，可以直接寫進啟動日誌。未知設定會被當成錯誤，用來抓拼錯的鍵名。",
@@ -45,6 +45,32 @@
   {
    "q": "若要支援「設定檔可以指定另一個設定檔」的 include 功能，有什麼要注意？",
    "a": "<p>要防止循環 include、限制可讀取的目錄、並在來源證據中記錄實際檔案路徑。功能越多越難追溯，多數情況下用環境別名的多個設定檔就足夠。</p>"
+  },
+  {
+   "q": "設定檔寫 MODBUS_PORT = \"502\"，但環境變數殘留 MODBUS_PORT=abc。load() 會改用設定檔的 502 嗎？",
+   "a": "<p>不會。實際執行得到「設定錯誤，拒絕啟動：MODBUS_PORT（env）：invalid literal for int() with base 10: 'abc'」。迴圈在找到第一個有這個鍵的來源後就 break，轉型失敗只記錯誤，不往下找。這是刻意的 fail-safe：如果默默退回設定檔，操作人員會以為環境變數生效了，問題被藏起來。</p>"
+  },
+  {
+   "q": "環境變數 WRITE_ENABLED=\"TRUE \"（結尾多一個空白）或 MODBUS_PORT=\"1502.0\" 會怎樣？要放寬嗎？",
+   "a": "<p>兩者都拒絕啟動，實際訊息分別是「WRITE_ENABLED（env）：無法解讀為布林值：'TRUE '」與「MODBUS_PORT（env）：invalid literal for int() with base 10: '1502.0'」。lower() 處理了大小寫，但沒有 strip()。可以在 parse() 開頭對字串做 strip()，因為結尾空白幾乎都是複製貼上造成的；1502.0 則不建議自動轉成 1502，埠號應該就是整數，寫成小數代表設定來源本身有問題。</p>"
+  },
+  {
+   "q": "環境變數設成 <code>POLL_SECONDS=nan</code>、<code>POLL_SECONDS=-5</code> 或 <code>MODBUS_PORT=70000</code>，範例的 <code>load()</code> 會拒絕啟動嗎？要怎麼補？",
+   "a": "<p>三種都會被接受（已實際執行驗證）：<code>float(\"nan\")</code> 與 <code>float(\"-5\")</code>、<code>int(\"70000\")</code> 都轉型成功，回傳的 values 分別是 <code>nan</code>、<code>-5.0</code>、<code>70000</code>，來源記為 env。範例只檢查型別，沒有檢查範圍；輪詢迴圈拿到 NaN 或負數秒數時，<code>time.sleep()</code> 會丟 <code>ValueError</code>，或在別的寫法下變成不停輪詢、壓垮 Modbus 閘道器。</p><p>可在 SCHEMA 旁加一張範圍表，在 <code>load()</code> 收集錯誤時一起判斷，並寫成「在範圍內才放行」：<code>if not lo &lt;= value &lt;= hi</code>。NaN 與任何數比較都是 False，所以這種寫法會擋下 NaN；若寫成 <code>value &lt; lo or value &gt; hi</code> 則會放行。以範圍 <code>MODBUS_PORT 1–65535</code>、<code>POLL_SECONDS 0.5–3600</code> 實測，nan 與 70000 同時輸入時印出兩行錯誤：<code>MODBUS_PORT（env）：70000 不在 1–65535</code>、<code>POLL_SECONDS（env）：nan 不在 0.5–3600</code>。本頁範例專案的 <code>_parse_seconds()</code> 另用 <code>math.isfinite()</code> 明確排除 nan 與 inf。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "三層設定來源合併成值與來源證據",
+   "file": "diagram-layers-arch.svg",
+   "caption": "左側三層的值就是範例 __main__ 的 file_cfg、env 與 SCHEMA 預設值；右側表格是 evidence() 的實際輸出。架構上，來源、解析、驗證與證據四層分開，對應正文「把來源、解析、驗證與證據分層」。"
+  },
+  {
+   "kind": "flow",
+   "title": "load() 對每個設定鍵的判斷，以及啟動前的總檢查",
+   "file": "diagram-load-flow.svg",
+   "caption": "左側三個判斷對應 for src, layer 迴圈的 break 與 for…else；轉型失敗不會退回較低層。最後的未知設定檢查與 SystemExit 讓所有錯誤一次列出，範例的錯誤輸入同時得到三筆。"
   }
  ]
 }

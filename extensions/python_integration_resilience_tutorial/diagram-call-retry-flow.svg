@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 670" role="img" aria-labelledby="dg-irc-title dg-irc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-irc-title">範例專案 ResilientIntegrationClient.call() 的嘗試與重試流程</title>
+  <desc id="dg-irc-desc">call 先做入場保護：circuit_breaker.before_call(now) 再 rate_limiter.allow(now)，被擋下就 blocked 加一並拋出。每次嘗試呼叫 transport.send()：拋出 OSError（TimeoutError、ConnectionError）時 transport_errors 加一並計入斷路器；回傳 2xx 時執行 validate_response()，通過就 record_success() 並回傳，不符就記 schema_error、計入斷路器並拋出；其他狀態碼中只有 5xx 與 408 計入斷路器，400、404、422 與 429 不計入。失敗後判斷還能不能重試：次數未滿，而且狀態碼在 retry_statuses（傳輸例外只看次數）。不能重試就結束。可以重試時再看 request.can_retry()：POST 沒有 idempotency_key 會拋 RetryNotAllowedError。允許時再檢查斷路器是否已開、重試配額是否用完，任一成立就停止並記錄 retry_stopped_circuit_open 或 retry_stopped_rate_limit；否則 retries 加一、sleep(backoff × n) 後回到 send()。結束時回傳最後一次回應，或拋出最後一次的傳輸例外。</desc>
+  <defs>
+    <marker id="dg-irc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="340" y="16" width="280" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="480,96 620,132 480,168 340,132" stroke="#3b82f6"/>
+    <rect class="dg-red" x="650" y="107" width="270" height="50" rx="6" stroke="#d64545"/>
+    <polygon class="dg-blue" points="480,198 620,240 480,282 340,240" stroke="#3b82f6"/>
+    <rect class="dg-green" x="30" y="215" width="280" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="650" y="215" width="270" height="50" rx="6" stroke="#e07b1f"/>
+    <polygon class="dg-blue" points="785,310 915,350 785,390 655,350" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="480,310 620,350 480,390 340,350" stroke="#3b82f6"/>
+    <rect class="dg-red" x="30" y="325" width="280" height="50" rx="6" stroke="#d64545"/>
+    <polygon class="dg-blue" points="480,420 620,460 480,500 340,460" stroke="#3b82f6"/>
+    <rect class="dg-box" x="340" y="590" width="580" height="56" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-irc-arrow)">
+    <line x1="480" y1="66" x2="480" y2="94"/>
+    <line x1="620" y1="132" x2="648" y2="132"/>
+    <line x1="480" y1="168" x2="480" y2="196"/>
+    <line x1="340" y1="240" x2="312" y2="240"/>
+    <line x1="620" y1="240" x2="648" y2="240"/>
+    <line x1="785" y1="265" x2="785" y2="308"/>
+    <line x1="655" y1="350" x2="622" y2="350"/>
+    <line x1="785" y1="390" x2="785" y2="588"/>
+    <line x1="340" y1="350" x2="312" y2="350"/>
+    <line x1="480" y1="390" x2="480" y2="418"/>
+    <line x1="480" y1="500" x2="480" y2="588"/>
+    <polyline points="340,460 18,460 18,132 338,132"/>
+  </g>
+  <polyline points="920,132 944,132 944,288 785,288" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <circle cx="785" cy="288" r="3" fill="currentColor"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="480" y="37" font-weight="700">client.call(request, now_epoch)</text>
+    <text x="480" y="56" font-size="12">before_call() → allow()；擋下就拋出</text>
+    <text x="480" y="137" font-weight="700">send() 拋 OSError？</text>
+    <text x="785" y="128" font-weight="700" fill="#d64545">transport_errors += 1</text>
+    <text x="785" y="147" font-size="12">TimeoutError 等計入斷路器</text>
+    <text x="480" y="245" font-weight="700">狀態碼是 2xx？</text>
+    <text x="170" y="236" font-weight="700" fill="#2f9e5b">validate_response()</text>
+    <text x="170" y="255" font-size="12">通過 record_success()；不符拋出</text>
+    <text x="785" y="236" font-weight="700" fill="#e07b1f">5xx／408 計入斷路器</text>
+    <text x="785" y="255" font-size="12">400、404、422、429 不計入</text>
+    <text x="785" y="347" font-weight="700">還能重試？</text>
+    <text x="785" y="364" font-size="12">次數未滿；狀態碼可重試</text>
+    <text x="480" y="346" font-weight="700">request.can_retry()？</text>
+    <text x="480" y="364" font-size="12">POST 需要 idempotency_key</text>
+    <text x="170" y="346" font-weight="700" fill="#d64545">RetryNotAllowedError</text>
+    <text x="170" y="365" font-size="12">不重送沒有冪等鍵的 POST</text>
+    <text x="480" y="465" font-weight="700">已開路或配額用完？</text>
+    <text x="630" y="613" font-weight="700">結束：回傳最後一次回應，或拋出最後的傳輸例外</text>
+    <text x="630" y="633" font-size="12">events 留下 failed_status_404、retry_stopped_circuit_open、retry_stopped_rate_limit</text>
+    <text x="170" y="432" font-size="12">否：retries += 1、sleep(backoff × n)</text>
+    <text x="170" y="450" font-size="12">再回到 send()</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="626" y="124">是</text>
+    <text x="490" y="186">否</text>
+    <text x="334" y="232" text-anchor="end">是</text>
+    <text x="626" y="232">否</text>
+    <text x="627" y="342">是</text>
+    <text x="795" y="410">否</text>
+    <text x="334" y="342" text-anchor="end">否</text>
+    <text x="490" y="410">是</text>
+    <text x="490" y="520">是</text>
+  </g>
+</svg>

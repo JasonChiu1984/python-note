@@ -30,6 +30,7 @@ class IntegrationReport:
                 "retries": self.metrics.retries,
                 "successes": self.metrics.successes,
                 "failures": self.metrics.failures,
+                "transport_errors": self.metrics.transport_errors,
                 "blocked": self.metrics.blocked,
                 "schema_errors": self.metrics.schema_errors,
                 "events": list(self.metrics.events),

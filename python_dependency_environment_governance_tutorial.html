@@ -282,16 +282,37 @@ class GovernanceError(ValueError):
 class RuntimePolicy:
     minimum_python: tuple[int, int]
     recommended_python: tuple[int, int]
+    upgrade_target_python: tuple[int, int]
     preview_python: str
     requires_venv: bool
 
 
+# 3.15 is a released version, so it is the upgrade target that must pass CI;
+# only an unreleased minor (marked "-dev") belongs in the non-blocking preview.
 DEFAULT_RUNTIME_POLICY = RuntimePolicy(
-    minimum_python=(3, 11),
+    minimum_python=(3, 13),
     recommended_python=(3, 14),
-    preview_python="3.15.0b1",
+    upgrade_target_python=(3, 15),
+    preview_python="3.16-dev",
     requires_venv=False,
 )
+
+
+def _version_label(version: tuple[int, int]) -&gt; str:
+    return ".".join(map(str, version))
+
+
+def check_runtime_policy(policy: RuntimePolicy) -&gt; None:
+    if not policy.minimum_python &lt;= policy.recommended_python &lt;= policy.upgrade_target_python:
+        raise GovernanceError("Runtime policy must satisfy minimum &lt;= recommended &lt;= upgrade target")
+    match = re.fullmatch(r"3\.(\d+)-dev", policy.preview_python)
+    if not match:
+        raise GovernanceError(f"Preview Python must look like 3.N-dev: {policy.preview_python}")
+    if (3, int(match.group(1))) &lt;= policy.upgrade_target_python:
+        raise GovernanceError(
+            f"Preview {policy.preview_python} is not newer than upgrade target "
+            f"{_version_label(policy.upgrade_target_python)}; move released versions into CI"
+        )
 
 
 def _read_lines(path: Path) -&gt; list[str]:
@@ -323,6 +344,7 @@ def _ensure_pinned(lines: Iterable[str]) -&gt; None:
 
 
 def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_RUNTIME_POLICY) -&gt; dict:
+    check_runtime_policy(runtime_policy)
     requirements = _read_lines(base_dir / "requirements.txt")
     requirements_dev = _read_lines(base_dir / "requirements-dev.txt")
     constraints = _read_lines(base_dir / "constraints.txt")
@@ -354,8 +376,9 @@ def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_
     return {
         "runtime": {
             "current": python_runtime,
-            "minimum": ".".join(map(str, runtime_policy.minimum_python)),
-            "recommended": ".".join(map(str, runtime_policy.recommended_python)),
+            "minimum": _version_label(runtime_policy.minimum_python),
+            "recommended": _version_label(runtime_policy.recommended_python),
+            "upgrade_target": _version_label(runtime_policy.upgrade_target_python),
             "preview": runtime_policy.preview_python,
             "venv_active": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
             "runtime_ok": runtime_ok,
@@ -396,7 +419,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dependency_environment_governance.policy import GovernanceError, evaluate_governance, render_report
+from dataclasses import replace
+
+from dependency_environment_governance.policy import (
+    DEFAULT_RUNTIME_POLICY,
+    GovernanceError,
+    check_runtime_policy,
+    evaluate_governance,
+    render_report,
+)
 
 
 FIXTURE = Path(__file__).resolve().parents[1]
@@ -441,6 +472,26 @@ class DependencyEnvironmentGovernanceTests(unittest.TestCase):
             (base / "constraints.txt").write_text("fastapi==0.115.0\npytest==8.3.3\n", encoding="utf-8")
             with self.assertRaises(GovernanceError):
                 evaluate_governance(base)
+
+    def test_default_runtime_policy_matches_tutorial(self) -&gt; None:
+        runtime = evaluate_governance(FIXTURE)["runtime"]
+        self.assertEqual(
+            [runtime["minimum"], runtime["recommended"], runtime["upgrade_target"], runtime["preview"]],
+            ["3.13", "3.14", "3.15", "3.16-dev"],
+        )
+
+    def test_released_version_cannot_stay_in_preview(self) -&gt; None:
+        stale = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15.0b1")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(stale)
+        older = replace(DEFAULT_RUNTIME_POLICY, preview_python="3.15-dev")
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(older)
+
+    def test_runtime_versions_must_be_ordered(self) -&gt; None:
+        swapped = replace(DEFAULT_RUNTIME_POLICY, recommended_python=(3, 12))
+        with self.assertRaises(GovernanceError):
+            check_runtime_policy(swapped)
 </code></pre></details>
 <!-- /example-source -->
 </div>
@@ -467,7 +518,151 @@ class DependencyEnvironmentGovernanceTests(unittest.TestCase):
 result[key] = version</code></pre>
 <p>官方資料：<a href="https://packaging.python.org/en/latest/specifications/name-normalization/">PyPA：名稱正規化</a>、<a href="https://docs.python.org/3/library/importlib.metadata.html">Python：installed metadata</a>。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明依賴與環境治理。本節提供一個 requirements 檔稽核工具：找出未固定版本、未附雜湊、名稱大小寫不同但實際重複的宣告，以及無法重現的 VCS 相依。</p><h3>可實跑範例：requirements 稽核</h3><p>套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。</p><p><a class="button" download href="extensions/python_dependency_environment_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 requirements 檔，找出未固定版本、未附雜湊與重複宣告的相依套件（標準函式庫）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明依賴與環境治理。本節提供一個 requirements 檔稽核工具：找出未固定版本、未附雜湊、名稱大小寫不同但實際重複的宣告，以及無法重現的 VCS 相依。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 450" role="img" aria-labelledby="dg-dda-title dg-dda-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dda-title">從依賴宣告到可回退的交付成品</title>
+  <desc id="dg-dda-desc">對應正文「環境、解析結果與交付成品是不同文件」與「正常、失敗到回退」兩節。直接依賴寫在 pyproject.toml 或手寫的需求檔，constraints.txt 只限制版本、不要求安裝；本頁的 audit() 檢查手寫的需求檔是否未固定版本、缺雜湊、名稱重複或使用 VCS 相依。兩者交給解析器，例如 uv lock 或 pip-compile，依目標環境求解，產生每個目標一份的鎖定檔，內含版本、來源與 sha256。接著準備只含目標 ABI 的 wheelhouse，部署時不重新下載。在乾淨 venv 以 --require-hashes 與 --no-index 離線安裝，再收集 pip check、pip inspect 與入口及原生匯入的 smoke 結果作為驗收證據。證據相符就保存並核准部署；不符就回退到先前已核准的 runtime、lock 與 wheelhouse 組合，不在現場重新解析。雜湊比對的是檔案位元組，不是來源簽章；venv 不固定作業系統、系統函式庫與 CPU 架構。</desc>
+  <defs>
+    <marker id="dg-dda-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="30" width="200" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="20" y="130" width="200" height="64" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="78" width="180" height="68" rx="6"/>
+    <rect class="dg-box" x="510" y="78" width="170" height="68" rx="6"/>
+    <rect class="dg-box" x="710" y="78" width="170" height="68" rx="6"/>
+    <rect class="dg-box" x="710" y="234" width="170" height="68" rx="6"/>
+    <rect class="dg-box" x="510" y="234" width="170" height="68" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="20" y="234" width="200" height="68" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="280" y="234" width="180" height="68" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="510" y="340" width="170" height="44" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dda-arrow)">
+    <polyline points="220,62 250,62 250,102 278,102"/>
+    <polyline points="220,162 250,162 250,122 278,122"/>
+    <line x1="460" y1="112" x2="508" y2="112"/>
+    <line x1="680" y1="112" x2="708" y2="112"/>
+    <line x1="795" y1="146" x2="795" y2="232"/>
+    <line x1="710" y1="268" x2="682" y2="268"/>
+    <line x1="595" y1="302" x2="595" y2="338"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-dda-arrow)">
+    <line class="dg-line-red" x1="510" y1="268" x2="462" y2="268" stroke="#d64545"/>
+    <line x1="120" y1="234" x2="120" y2="196" stroke="currentColor" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="120" y="56" font-weight="700">constraints.txt</text>
+    <text x="120" y="76" font-size="12">只限制版本，不要求安裝</text>
+    <text x="120" y="156" font-weight="700">直接依賴宣告</text>
+    <text x="120" y="176" font-size="12">pyproject.toml／需求檔</text>
+    <text x="370" y="102" font-weight="700">解析器</text>
+    <text x="370" y="121" font-size="12">uv lock／pip-compile</text>
+    <text x="370" y="138" font-size="12">依目標環境求解</text>
+    <text x="595" y="102" font-weight="700">鎖定檔</text>
+    <text x="595" y="121" font-size="12">版本＋來源＋sha256</text>
+    <text x="595" y="138" font-size="12">每個目標環境一份</text>
+    <text x="795" y="102" font-weight="700">wheelhouse</text>
+    <text x="795" y="121" font-size="12">只放目標 ABI 的 wheel</text>
+    <text x="795" y="138" font-size="12">部署時不重新下載</text>
+    <text x="795" y="258" font-weight="700">乾淨 venv 離線安裝</text>
+    <text x="795" y="277" font-size="12">--require-hashes</text>
+    <text x="795" y="294" font-size="12">--no-index</text>
+    <text x="595" y="258" font-weight="700">驗收證據</text>
+    <text x="595" y="277" font-size="12">pip check、pip inspect</text>
+    <text x="595" y="294" font-size="12">入口與原生匯入 smoke</text>
+    <text x="370" y="258" font-weight="700">回退</text>
+    <text x="370" y="277" font-size="12">已核准的舊 runtime</text>
+    <text x="370" y="294" font-size="12">＋lock＋wheelhouse</text>
+    <text x="120" y="258" font-weight="700">本頁 audit()</text>
+    <text x="120" y="277" font-size="12">未固定、缺雜湊、</text>
+    <text x="120" y="294" font-size="12">名稱重複、VCS 相依</text>
+    <text x="595" y="367" font-weight="700">保存證據，核准部署</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="130" y="220">檢查手寫檔</text>
+    <text x="486" y="260" text-anchor="middle">不符</text>
+    <text x="605" y="326">相符</text>
+    <text x="370" y="324" text-anchor="middle">不在現場重新解析</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="450" y="420">雜湊比對的是檔案位元組，不是來源簽章；核准清單要由受信管道取得。</text>
+    <text x="450" y="438">venv 只隔離 Python 套件目錄，不固定作業系統、系統函式庫與 CPU 架構。</text>
+  </g>
+</svg><figcaption><strong>架構圖｜從依賴宣告到可回退的交付成品</strong>：對應正文的架構圖與「正常、失敗到回退」流程：宣告、鎖定檔、wheelhouse 與驗收證據是不同的文件。本頁的 audit() 只檢查最前端的手寫需求檔；驗收不符時回到已核准的舊組合，不在現場重新解析。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-dau-title dg-dau-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dau-title">audit() 對每一行需求的檢查順序</title>
+  <desc id="dg-dau-desc">對應延伸範例的 audit()。逐行讀取需求檔並略過空行與以井號開頭的註解。若以 -e 開頭或含 git+，記錄為無法重現的 VCS 相依並跳到下一行。接著以正規表示式比對範例支援的單行格式，可帶 extras，例如 pandas[excel]；含分號、@、井號或其他無法辨識的語法時，記錄為無法解析或超出範例範圍並跳到下一行。解析成功後依 PEP 503 正規化名稱：轉小寫，並把連續的連字號、底線、點號換成單一連字號。然後依序做三項互不排斥的檢查：名稱是否與前面某行重複、版本是否為單一的 == 明確版本、是否附 --hash；每項不符都會記錄一筆並繼續下一項，所以同一行可能同時被報告三個問題。</desc>
+  <defs>
+    <marker id="dg-dau-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="150" y="12" width="300" height="40" rx="20" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="300,74 450,100 300,126 150,100"/>
+    <polygon class="dg-box" points="300,154 450,180 300,206 150,180"/>
+    <rect class="dg-box" x="150" y="234" width="300" height="40" rx="6"/>
+    <polygon class="dg-box" points="300,296 450,322 300,348 150,322"/>
+    <polygon class="dg-box" points="300,376 450,402 300,428 150,402"/>
+    <polygon class="dg-box" points="300,456 450,482 300,508 150,482"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="560" y="78" width="320" height="44" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="560" y="158" width="320" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="560" y="300" width="320" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="560" y="380" width="320" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="560" y="460" width="320" height="44" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dau-arrow)">
+    <line x1="300" y1="52" x2="300" y2="72"/>
+    <line x1="450" y1="100" x2="558" y2="100"/>
+    <line x1="300" y1="126" x2="300" y2="152"/>
+    <line x1="450" y1="180" x2="558" y2="180"/>
+    <line x1="300" y1="206" x2="300" y2="232"/>
+    <line x1="300" y1="274" x2="300" y2="294"/>
+    <line x1="450" y1="322" x2="558" y2="322"/>
+    <line x1="300" y1="348" x2="300" y2="374"/>
+    <line x1="450" y1="402" x2="558" y2="402"/>
+    <line x1="300" y1="428" x2="300" y2="454"/>
+    <line x1="450" y1="482" x2="558" y2="482"/>
+    <line x1="300" y1="508" x2="300" y2="530"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="300" y="37" font-weight="700">下一行（略過空行與 # 註解）</text>
+    <text x="300" y="105" font-weight="700">以 -e 開頭或含 git+？</text>
+    <text x="300" y="185" font-weight="700">符合範例支援的單行格式？</text>
+    <text x="300" y="250" font-weight="700">normalize()：PEP 503</text>
+    <text x="300" y="267" font-size="12">小寫；連續的 - _ . 換成 -</text>
+    <text x="300" y="327" font-weight="700">名稱與前面某行重複？</text>
+    <text x="300" y="407" font-weight="700">單一 == 明確版本？</text>
+    <text x="300" y="487" font-weight="700">有 --hash？</text>
+    <text x="300" y="548" font-weight="700">這一行檢查完畢</text>
+    <text x="720" y="97" font-weight="700">VCS 相依：無法重現</text>
+    <text x="720" y="114" font-size="12">記錄後跳到下一行</text>
+    <text x="720" y="177" font-weight="700">無法解析或超出範例範圍</text>
+    <text x="720" y="194" font-size="12">含 ; @ # 或網址；跳到下一行</text>
+    <text x="720" y="319" font-weight="700">重複宣告</text>
+    <text x="720" y="336" font-size="12">附上首次出現的行號，繼續檢查</text>
+    <text x="720" y="399" font-weight="700">未固定版本</text>
+    <text x="720" y="416" font-size="12">&gt;=、==2.*、=== 或沒寫版本</text>
+    <text x="720" y="479" font-weight="700">未附雜湊</text>
+    <text x="720" y="496" font-size="12">無法確認下載內容</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="470" y="92">是</text>
+    <text x="308" y="144">否</text>
+    <text x="470" y="172">否</text>
+    <text x="308" y="224">是（可帶 [extras]）</text>
+    <text x="470" y="314">是</text>
+    <text x="470" y="394">否</text>
+    <text x="470" y="474">否</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="450" y="580">後三項檢查互不排斥：同一行可能同時被報告「重複」「未固定」「缺雜湊」。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜audit() 對每一行需求的檢查順序</strong>：對應延伸範例的 audit()：VCS 相依與超出範例支援格式的行記錄後直接跳到下一行；名稱正規化後的三項檢查互不排斥，同一行可能同時被報告重複、未固定與缺雜湊。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：requirements 稽核</h3><p>套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。</p><p><a class="button" download href="extensions/python_dependency_environment_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;解析 requirements 檔，找出未固定版本、未附雜湊與重複宣告的相依套件（標準函式庫）。&quot;&quot;&quot;
 import re
 
 REQS = &quot;&quot;&quot;\
@@ -528,13 +723,13 @@ if __name__ == &quot;__main__&quot;:
 第 3 行 pandas: 未附雜湊，無法確認下載內容
 第 4 行 fastapi: 未附雜湊，無法確認下載內容
 第 7 行 Requests: 與第 2 行重複（名稱正規化後相同）
-第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>PyPA 的依賴規格另含 extras、環境標記與直接參照；pip 需求檔還能使用安裝選項，兩者不是同一層語法。 <a href="https://packaging.python.org/en/latest/specifications/dependency-specifiers/">來源：PyPA 依賴規格</a> <a href="https://pip.pypa.io/en/stable/reference/requirements-file-format/">來源：pip 需求檔格式</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？</p><details><summary>看解答</summary><p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p></details></li></ol></section><!-- extension:end -->
+第 8 行 -e git+https://example.com/internal/bmsl: 可編輯／VCS 相依：無法重現，改用已發布的版本</code></pre><h3>工程現場案例：同一份 requirements，在兩台閘道器裝出不同版本</h3><p>某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。</p><p>固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。</p><ol><li>以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。</li><li>手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。</li><li>CI 執行本稽核工具與 pip-audit 之類的弱點掃描。</li><li>定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時 uv 最新版為 0.13.10。Python 套件生態正逐步採用 PEP 751 定義的標準鎖定檔格式 pylock.toml，可在不同工具之間交換。 <a href="https://peps.python.org/pep-0751/">來源：PEP 751</a> <a href="https://pypi.org/project/uv/">來源：PyPI：uv</a></li><li>PyPA 的依賴規格另含 extras、環境標記與直接參照；pip 需求檔還能使用安裝選項，兩者不是同一層語法。 <a href="https://packaging.python.org/en/latest/specifications/dependency-specifiers/">來源：PyPA 依賴規格</a> <a href="https://pip.pypa.io/en/stable/reference/requirements-file-format/">來源：pip 需求檔格式</a></li><li>2026-11-30 改寫範例專案 dependency_environment_governance：Python 3.15 已正式發布，RuntimePolicy 原本把 3.15.0b1 當作預覽版本，最低版本仍是 3.11，與頁內「minimum=3.13 recommended=3.14 target=3.15」卡片不一致。改為最低 3.13、推薦 3.14、新增 upgrade_target_python=(3, 15)、預覽 3.16-dev，並新增 check_runtime_policy()：版本順序錯誤、預覽不是 3.N-dev 格式、或預覽不比升級目標新時拋出 GovernanceError。8 個測試在 3.13.14、3.14.6、3.15.2 實際執行皆通過。 <a href="https://docs.python.org/3/whatsnew/3.15.html">來源：What's new in Python 3.15</a> <a href="https://peps.python.org/pep-0602/">來源：PEP 602：年度發布週期</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 fastapi==0.165.0 只被報告缺雜湊，沒有被報告未固定版本？</p><details><summary>看解答</summary><p>它已用 == 固定版本，但沒有 --hash。固定版本確保版本號一致，雜湊則確保下載的檔案內容沒被替換，兩者都需要。</p></details></li><li><p>normalize('Zope.Interface') 的結果是什麼？</p><details><summary>看解答</summary><p>zope-interface。PEP 503 規定把連續的 -、_、. 換成單一 -，並轉成小寫，PyPI 以此判斷名稱是否相同。</p></details></li><li><p>為什麼 -e git+… 被視為無法重現？</p><details><summary>看解答</summary><p>它指向分支的最新內容，不同時間安裝會得到不同程式碼；可編輯安裝還會直接使用原始碼目錄。即使固定 commit，也缺少發布流程的審查與雜湊驗證。</p></details></li><li><p>「每次都裝最新版」與「完全不更新」各有什麼風險？</p><details><summary>看解答</summary><p>前者讓部署不可重現，上游變更可能隨時破壞系統；後者會累積已知弱點，最後一次升級的跨度太大、風險更高。建議固定版本並定期有計畫地更新。</p></details></li><li><p>pandas[excel]==3.1.1、pkg==2.* 和 pkg===2026beta，在這段稽核程式裡有什麼差別？</p><details><summary>看解答</summary><p><code>[excel]</code> 是選用相依群組，套件名稱仍為 pandas；<code>==3.1.1</code> 是本例支援的明確版本條件。<code>==2.*</code> 能匹配多個版本，並非單一版本。PEP 440 的 <code>===</code> 是任意相等，不是萬用碼，但不屬於本示範允許的版本格式。正式部署以鎖定檔和安裝工具驗證，不以這段稽核取代。</p></details></li><li><p>把範例專案的 DEFAULT_RUNTIME_POLICY 用 dataclasses.replace() 改成 preview_python="3.15.0b1"，或改成 "3.15-dev"，check_runtime_policy() 分別回報什麼？為什麼兩種都要擋？</p><details><summary>看解答</summary><p>3.15.0b1 得到「Preview Python must look like 3.N-dev: 3.15.0b1」：鎖在某個 beta 編號的預覽欄位，正式版發布後不會自動過期。3.15-dev 得到「Preview 3.15-dev is not newer than upgrade target 3.15; move released versions into CI」：3.15 已是升級目標、必須在 CI 通過，再放在預覽 lane 會讓同一版本的失敗被當成可忽略。兩個訊息皆以 3.15.2 實際執行取得。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
     const lessonGroups = {
       overview: [
-        ["overview-baseline", "Overview", "先固定 Python runtime baseline", "若不先宣告最低與推薦 Python 版本，後面所有依賴驗證都會漂移。", "minimum=3.13 recommended=3.14 target=3.15", "runtime baseline is visible."],
+        ["overview-baseline", "Overview", "先固定 Python runtime baseline", "若不先宣告最低與推薦 Python 版本，後面所有依賴驗證都會漂移。", "minimum=3.13 recommended=3.14 target=3.15 preview=3.16-dev", "runtime baseline is visible."],
         ["overview-venv", "Overview", "venv 是最小隔離邊界", "使用系統 Python 會把全域套件、不同 shell 狀態與歷史遺留污染帶進專案。", "python3 -m venv .venv", "environment isolation is explicit."],
         ["overview-split", "Overview", "prod / dev dependencies 必須分層", "production 安裝與開發工具不應混成同一份需求清單。", "requirements.txt + requirements-dev.txt", "dependency scope is separated."],
         ["overview-evidence", "Overview", "治理也需要交付證據", "每次版本發布應保留 runtime、requirements、constraints 與 smoke evidence。", "governance_report.json", "handoff stays auditable."]
@@ -559,7 +754,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       example: [
         ["example-requirements", "Example", "範例專案用 requirements 三件組示範治理", "透過 prod、dev、constraints 三份文件，把安裝契約說清楚。", "requirements.txt / requirements-dev.txt / constraints.txt", "dependency files stay purposeful."],
-        ["example-policy", "Example", "RuntimePolicy 集中保存版本規則", "不要讓最低/推薦/預覽版本散落在 README、CI 與程式碼多處。", "RuntimePolicy(minimum_python=(3, 11), ...)", "policy stays testable."],
+        ["example-policy", "Example", "RuntimePolicy 集中保存版本規則", "不要讓最低/推薦/升級目標/預覽版本散落在 README、CI 與程式碼多處。版本正式發布後要從預覽移到升級目標，否則 CI 會把必過的版本當成可失敗的試驗。", "RuntimePolicy(minimum_python=(3, 13), recommended_python=(3, 14), upgrade_target_python=(3, 15), preview_python='3.16-dev', ...)", "policy stays testable; check_runtime_policy() rejects a released version left in preview."],
         ["example-evaluate", "Example", "evaluate_governance 做規則檢查", "它負責驗 pinned、dev 引用與 constraints 覆蓋，而不是執行真實安裝。", "evaluate_governance(base_dir)", "governance checks are deterministic."],
         ["example-report", "Example", "render_report 產出交付證據", "發布時可附上 runtime、依賴統計與驗證命令，讓交接更完整。", "render_report(base_dir, output_path)", "release evidence is materialized."],
         ["example-fastapi", "Example", "樣板依賴刻意選常見服務組合", "以 FastAPI、uvicorn、pydantic 當生產依賴，比只用空白示範更接近實務。", "fastapi / uvicorn / pydantic", "teaching stays practical."],

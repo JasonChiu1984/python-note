@@ -176,27 +176,44 @@ PYTHONPATH=src python3 scripts/run_architecture_governance_smoke.py</code></pre>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/architecture_governance/scripts/run_architecture_governance_smoke.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import argparse
+from datetime import date
 from pathlib import Path
+import sys
 
-from architecture_governance.policy import render_report
+from architecture_governance.policy import GovernanceError, render_report
 
 
-def main() -&gt; None:
+def main(argv: list[str] | None = None) -&gt; int:
+    parser = argparse.ArgumentParser(description="Run the architecture governance gate.")
+    parser.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        default=None,
+        help="Date used for sunset checks (YYYY-MM-DD); defaults to today.",
+    )
+    options = parser.parse_args(argv)
     base_dir = Path(__file__).resolve().parents[1]
     report_path = base_dir / "architecture_governance_report.json"
-    render_report(base_dir, report_path)
+    try:
+        render_report(base_dir, report_path, as_of=options.as_of)
+    except GovernanceError as exc:
+        print(f"architecture governance failed: {exc}", file=sys.stderr)
+        return 1
     print("architecture governance smoke passed: adr + ownership + import rules + deprecation + report")
     print(report_path)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 </code></pre></details>
 <details class="example-file"><summary><code>src/architecture_governance/policy.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/architecture_governance/src/architecture_governance/policy.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 import json
 from pathlib import Path
 from typing import Any
@@ -221,6 +238,8 @@ class GovernancePolicy:
     deprecations: list[DeprecationEntry]
 
 
+# Teaching sample: a virtual module graph (module -&gt; modules it imports).
+# A real project would build this graph by scanning the source tree.
 DEFAULT_MODULE_DEPENDENCIES = {
     "domain": [],
     "application": ["domain"],
@@ -229,119 +248,204 @@ DEFAULT_MODULE_DEPENDENCIES = {
     "legacy_gateway": ["application"],
 }
 
+ADR_REQUIRED_FIELDS = ("context", "decision", "tradeoff", "replacement_trigger")
+
 
 def _load_json(path: Path) -&gt; Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise GovernanceError(f"Missing governance file: {path.name}") from exc
+    except json.JSONDecodeError as exc:
+        raise GovernanceError(f"Invalid JSON in {path.name}: line {exc.lineno}") from exc
 
 
 def _parse_adr_blocks(path: Path) -&gt; list[dict[str, str]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise GovernanceError(f"Missing governance file: {path.name}") from exc
     blocks: list[dict[str, str]] = []
     current: dict[str, str] | None = None
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-      line = raw_line.strip()
-      if line.startswith("## ADR-"):
-          if current:
-              blocks.append(current)
-          current = {"title": line[3:].strip()}
-      elif current and line.startswith("- ") and ":" in line:
-          key, value = line[2:].split(":", 1)
-          current[key.strip()] = value.strip()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## ADR-"):
+            if current:
+                blocks.append(current)
+            current = {"title": line[3:].strip()}
+        elif current and line.startswith("- ") and ":" in line:
+            key, value = line[2:].split(":", 1)
+            current[key.strip()] = value.strip()
     if current:
         blocks.append(current)
     return blocks
 
 
-def load_policy(base_dir: Path) -&gt; GovernancePolicy:
-    ownership = _load_json(base_dir / "module_ownership.json")
-    import_rules = _load_json(base_dir / "import_rules.json")
-    deprecations = [
-        DeprecationEntry(
-            component="legacy_gateway.run",
-            replacement="gateway_service.start",
-            sunset_date="2026-08-31",
+def _load_deprecations(path: Path) -&gt; list[DeprecationEntry]:
+    raw = _load_json(path)
+    if not isinstance(raw, list):
+        raise GovernanceError(f"{path.name} must be a JSON list")
+    entries: list[DeprecationEntry] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise GovernanceError(f"{path.name} entries must be JSON objects")
+        entries.append(
+            DeprecationEntry(
+                component=str(item.get("component", "")),
+                replacement=str(item.get("replacement", "")),
+                sunset_date=str(item.get("sunset_date", "")),
+            )
         )
-    ]
+    return entries
+
+
+def load_policy(base_dir: Path) -&gt; GovernancePolicy:
     return GovernancePolicy(
-        module_ownership=ownership,
-        import_rules=import_rules,
+        module_ownership=_load_json(base_dir / "module_ownership.json"),
+        import_rules=_load_json(base_dir / "import_rules.json"),
         module_dependencies=DEFAULT_MODULE_DEPENDENCIES,
-        deprecations=deprecations,
+        deprecations=_load_deprecations(base_dir / "deprecations.json"),
     )
 
 
-def _validate_adr(path: Path) -&gt; list[str]:
-    issues: list[str] = []
-    blocks = _parse_adr_blocks(path)
+def _validate_adr(blocks: list[dict[str, str]]) -&gt; list[str]:
     if not blocks:
-        raise GovernanceError("No ADR blocks found in architecture_decisions.md")
-    required = {"context", "decision", "tradeoff", "replacement_trigger"}
+        return ["No ADR blocks found in architecture_decisions.md"]
+    issues: list[str] = []
     for block in blocks:
-        missing = sorted(required - set(block))
+        # A field written as "- tradeoff:" with nothing after it is still missing.
+        missing = [name for name in ADR_REQUIRED_FIELDS if not block.get(name)]
         if missing:
-            issues.append(f"{block.get('title', 'ADR')} missing fields: {', '.join(missing)}")
+            issues.append(f"{block['title']} missing fields: {', '.join(missing)}")
     return issues
 
 
 def _validate_ownership(policy: GovernancePolicy) -&gt; list[str]:
     issues: list[str] = []
     for module in policy.module_dependencies:
-        if module not in policy.module_ownership:
+        owner = policy.module_ownership.get(module)
+        if not isinstance(owner, str) or not owner.strip():
             issues.append(f"Ownership missing for module: {module}")
+    for module in sorted(set(policy.module_ownership) - set(policy.module_dependencies)):
+        issues.append(f"Ownership lists unknown module: {module}")
     return issues
+
+
+def _find_rule_cycle(rules: dict[str, list[str]]) -&gt; list[str] | None:
+    """Return one cycle allowed by the import rules, e.g. [a, b, a]."""
+    state: dict[str, str] = {}
+
+    def visit(module: str, path: list[str]) -&gt; list[str] | None:
+        state[module] = "visiting"
+        for target in sorted(rules.get(module, [])):
+            if target == module:
+                continue
+            if state.get(target) == "visiting":
+                return path[path.index(target):] + [target]
+            if target not in state:
+                found = visit(target, path + [target])
+                if found:
+                    return found
+        state[module] = "done"
+        return None
+
+    for module in sorted(rules):
+        if module not in state:
+            found = visit(module, [module])
+            if found:
+                return found
+    return None
 
 
 def _validate_import_rules(policy: GovernancePolicy) -&gt; list[str]:
     issues: list[str] = []
+    known = set(policy.module_dependencies)
+    for module in sorted(set(policy.import_rules) - known):
+        issues.append(f"Import rule for unknown module: {module}")
+    for module, allowed_list in policy.import_rules.items():
+        unknown_targets = sorted(set(allowed_list) - known)
+        if unknown_targets:
+            issues.append(f"Import rule {module} allows unknown modules: {', '.join(unknown_targets)}")
     for module, deps in policy.module_dependencies.items():
-        allowed = set(policy.import_rules.get(module, []))
+        if module not in policy.import_rules:
+            # No rule is not the same as "may import nothing": make it explicit.
+            issues.append(f"Import rule missing for module: {module}")
+            continue
+        allowed = set(policy.import_rules[module])
         disallowed = sorted(dep for dep in deps if dep not in allowed)
         if disallowed:
             issues.append(
                 f"Module {module} imports disallowed dependencies: {', '.join(disallowed)}"
             )
+    cycle = _find_rule_cycle(policy.import_rules)
+    if cycle:
+        issues.append(f"Import rules allow a cycle: {' -&gt; '.join(cycle)}")
     return issues
 
 
-def _validate_deprecations(policy: GovernancePolicy) -&gt; list[str]:
+def _validate_deprecations(policy: GovernancePolicy, as_of: date) -&gt; tuple[list[str], list[dict[str, Any]]]:
     issues: list[str] = []
+    rows: list[dict[str, Any]] = []
     for entry in policy.deprecations:
         if not entry.replacement:
             issues.append(f"Deprecation {entry.component} missing replacement")
         if not entry.sunset_date:
             issues.append(f"Deprecation {entry.component} missing sunset_date")
-    return issues
-
-
-def evaluate_governance(base_dir: Path) -&gt; dict[str, Any]:
-    policy = load_policy(base_dir)
-    issues: list[str] = []
-    issues.extend(_validate_adr(base_dir / "architecture_decisions.md"))
-    issues.extend(_validate_ownership(policy))
-    issues.extend(_validate_import_rules(policy))
-    issues.extend(_validate_deprecations(policy))
-    if issues:
-        raise GovernanceError("; ".join(issues))
-    return {
-        "ownership": policy.module_ownership,
-        "import_rules": policy.import_rules,
-        "deprecations": [
+            continue
+        try:
+            sunset = date.fromisoformat(entry.sunset_date)
+        except ValueError:
+            issues.append(f"Deprecation {entry.component} has invalid sunset_date: {entry.sunset_date}")
+            continue
+        module = entry.component.split(".", 1)[0]
+        still_present = module in policy.module_dependencies
+        days_left = (sunset - as_of).days
+        if days_left &lt; 0 and still_present:
+            # Past the sunset date but the module is still in the graph: the
+            # retirement plan has silently slipped.
+            issues.append(
+                f"Deprecation {entry.component} is past sunset_date {entry.sunset_date} "
+                f"by {-days_left} days and {module} is still present"
+            )
+        rows.append(
             {
                 "component": entry.component,
                 "replacement": entry.replacement,
                 "sunset_date": entry.sunset_date,
+                "days_left": days_left,
+                "still_present": still_present,
             }
-            for entry in policy.deprecations
-        ],
+        )
+    return issues, rows
+
+
+def evaluate_governance(base_dir: Path, *, as_of: date | None = None) -&gt; dict[str, Any]:
+    as_of = as_of or date.today()
+    policy = load_policy(base_dir)
+    adr_blocks = _parse_adr_blocks(base_dir / "architecture_decisions.md")
+    issues: list[str] = []
+    issues.extend(_validate_adr(adr_blocks))
+    issues.extend(_validate_ownership(policy))
+    issues.extend(_validate_import_rules(policy))
+    deprecation_issues, deprecation_rows = _validate_deprecations(policy, as_of)
+    issues.extend(deprecation_issues)
+    if issues:
+        raise GovernanceError("; ".join(issues))
+    return {
+        "as_of": as_of.isoformat(),
+        "ownership": policy.module_ownership,
+        "import_rules": policy.import_rules,
+        "deprecations": deprecation_rows,
         "evidence": {
-            "adr_count": len(_parse_adr_blocks(base_dir / "architecture_decisions.md")),
+            "adr_count": len(adr_blocks),
             "governance_passed": True,
             "smoke_command": "PYTHONPATH=src python3 scripts/run_architecture_governance_smoke.py",
         },
     }
 
 
-def render_report(base_dir: Path, output_path: Path) -&gt; Path:
-    report = evaluate_governance(base_dir)
+def render_report(base_dir: Path, output_path: Path, *, as_of: date | None = None) -&gt; Path:
+    report = evaluate_governance(base_dir, as_of=as_of)
     output_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return output_path
 </code></pre></details>
@@ -353,6 +457,8 @@ def render_report(base_dir: Path, output_path: Path) -&gt; Path:
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/architecture_governance/tests/test_architecture_governance.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+from datetime import date
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -361,71 +467,123 @@ from architecture_governance.policy import GovernanceError, evaluate_governance,
 
 
 FIXTURE = Path(__file__).resolve().parents[1]
+AS_OF = date(2026, 11, 30)
+
+ADR_OK = "## ADR-001\n- context: x\n- decision: y\n- tradeoff: z\n- replacement_trigger: t\n"
+OWNERS_OK = {
+    "domain": "team-domain",
+    "application": "team-core",
+    "adapters": "team-integrations",
+    "interfaces": "team-platform",
+    "legacy_gateway": "team-core",
+}
+RULES_OK = {
+    "domain": [],
+    "application": ["domain"],
+    "adapters": ["application", "domain"],
+    "interfaces": ["application", "domain"],
+    "legacy_gateway": ["application"],
+}
+DEPRECATIONS_OK = [
+    {"component": "legacy_gateway.run", "replacement": "gateway_service.start", "sunset_date": "2027-03-31"}
+]
+
+
+def write_fixture(
+    base: Path,
+    *,
+    adr: str = ADR_OK,
+    owners: object = OWNERS_OK,
+    rules: object = RULES_OK,
+    deprecations: object = DEPRECATIONS_OK,
+) -&gt; Path:
+    (base / "architecture_decisions.md").write_text(adr, encoding="utf-8")
+    (base / "module_ownership.json").write_text(json.dumps(owners), encoding="utf-8")
+    (base / "import_rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    (base / "deprecations.json").write_text(json.dumps(deprecations), encoding="utf-8")
+    return base
 
 
 class ArchitectureGovernanceTests(unittest.TestCase):
+    def assert_rejected(self, message: str, **overrides: object) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = write_fixture(Path(tmp), **overrides)
+            with self.assertRaises(GovernanceError) as caught:
+                evaluate_governance(base, as_of=AS_OF)
+            self.assertIn(message, str(caught.exception))
+
     def test_report_generation(self) -&gt; None:
-        report = evaluate_governance(FIXTURE)
+        report = evaluate_governance(FIXTURE, as_of=AS_OF)
         self.assertTrue(report["evidence"]["governance_passed"])
-        self.assertEqual(report["evidence"]["adr_count"], 2)
+        self.assertEqual(report["evidence"]["adr_count"], 3)
+        self.assertEqual(report["as_of"], "2026-11-30")
+        self.assertEqual(report["deprecations"][0]["days_left"], 121)
 
     def test_render_report_writes_json(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "report.json"
-            render_report(FIXTURE, output)
-            self.assertTrue(output.exists())
+            render_report(FIXTURE, output, as_of=AS_OF)
             self.assertIn('"governance_passed": true', output.read_text(encoding="utf-8"))
 
-    def test_missing_owner_is_rejected(self) -&gt; None:
+    def test_minimal_fixture_passes(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "architecture_decisions.md").write_text(
-                "## ADR-001\n- context: x\n- decision: y\n- tradeoff: z\n- replacement_trigger: t\n",
-                encoding="utf-8",
-            )
-            (base / "module_ownership.json").write_text('{"domain":"team-domain"}\n', encoding="utf-8")
-            (base / "import_rules.json").write_text(
-                '{"domain":[],"application":["domain"],"adapters":["application","domain"],"interfaces":["application","domain"],"legacy_gateway":["application"]}\n',
-                encoding="utf-8",
-            )
-            with self.assertRaises(GovernanceError):
-                evaluate_governance(base)
+            report = evaluate_governance(write_fixture(Path(tmp)), as_of=AS_OF)
+            self.assertEqual(report["evidence"]["adr_count"], 1)
+
+    def test_missing_owner_is_rejected(self) -&gt; None:
+        self.assert_rejected("Ownership missing for module: application", owners={"domain": "team-domain"})
+
+    def test_blank_owner_is_rejected(self) -&gt; None:
+        self.assert_rejected("Ownership missing for module: adapters", owners={**OWNERS_OK, "adapters": " "})
+
+    def test_owner_for_unknown_module_is_rejected(self) -&gt; None:
+        self.assert_rejected("Ownership lists unknown module: reporting", owners={**OWNERS_OK, "reporting": "team-data"})
 
     def test_disallowed_import_is_rejected(self) -&gt; None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "architecture_decisions.md").write_text(
-                "## ADR-001\n- context: x\n- decision: y\n- tradeoff: z\n- replacement_trigger: t\n",
-                encoding="utf-8",
-            )
-            (base / "module_ownership.json").write_text(
-                '{"domain":"team-domain","application":"team-core","adapters":"team-integrations","interfaces":"team-platform","legacy_gateway":"team-core"}\n',
-                encoding="utf-8",
-            )
-            (base / "import_rules.json").write_text(
-                '{"domain":[],"application":["domain"],"adapters":["domain"],"interfaces":["application","domain"],"legacy_gateway":["application"]}\n',
-                encoding="utf-8",
-            )
-            with self.assertRaises(GovernanceError):
-                evaluate_governance(base)
+        self.assert_rejected(
+            "Module adapters imports disallowed dependencies: application",
+            rules={**RULES_OK, "adapters": ["domain"]},
+        )
+
+    def test_missing_rule_is_not_treated_as_empty_allowlist(self) -&gt; None:
+        rules = {key: value for key, value in RULES_OK.items() if key != "domain"}
+        self.assert_rejected("Import rule missing for module: domain", rules=rules)
+
+    def test_misspelled_rule_target_is_rejected(self) -&gt; None:
+        self.assert_rejected(
+            "Import rule application allows unknown modules: domian",
+            rules={**RULES_OK, "application": ["domain", "domian"]},
+        )
+
+    def test_rule_cycle_is_rejected(self) -&gt; None:
+        self.assert_rejected(
+            "Import rules allow a cycle: adapters -&gt; application -&gt; adapters",
+            rules={**RULES_OK, "application": ["domain", "adapters"]},
+        )
 
     def test_missing_adr_fields_is_rejected(self) -&gt; None:
+        self.assert_rejected("missing fields: tradeoff, replacement_trigger", adr="## ADR-001\n- context: x\n- decision: y\n")
+
+    def test_blank_adr_field_is_rejected(self) -&gt; None:
+        self.assert_rejected("missing fields: tradeoff", adr=ADR_OK.replace("- tradeoff: z", "- tradeoff:"))
+
+    def test_expired_sunset_is_rejected_while_module_exists(self) -&gt; None:
+        expired = [{**DEPRECATIONS_OK[0], "sunset_date": "2026-08-31"}]
+        self.assert_rejected("past sunset_date 2026-08-31 by 91 days", deprecations=expired)
+
+    def test_invalid_sunset_date_is_rejected(self) -&gt; None:
+        self.assert_rejected("invalid sunset_date: 2026/08/31", deprecations=[{**DEPRECATIONS_OK[0], "sunset_date": "2026/08/31"}])
+
+    def test_missing_deprecations_file_is_a_governance_error(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "architecture_decisions.md").write_text(
-                "## ADR-001\n- context: x\n- decision: y\n",
-                encoding="utf-8",
-            )
-            (base / "module_ownership.json").write_text(
-                '{"domain":"team-domain","application":"team-core","adapters":"team-integrations","interfaces":"team-platform","legacy_gateway":"team-core"}\n',
-                encoding="utf-8",
-            )
-            (base / "import_rules.json").write_text(
-                '{"domain":[],"application":["domain"],"adapters":["application","domain"],"interfaces":["application","domain"],"legacy_gateway":["application"]}\n',
-                encoding="utf-8",
-            )
+            base = write_fixture(Path(tmp))
+            (base / "deprecations.json").unlink()
             with self.assertRaises(GovernanceError):
-                evaluate_governance(base)
+                evaluate_governance(base, as_of=AS_OF)
+
+
+if __name__ == "__main__":
+    unittest.main()
 </code></pre></details>
 <!-- /example-source -->
 </div>
@@ -434,7 +592,150 @@ class ArchitectureGovernanceTests(unittest.TestCase):
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>重構出問題時，先看規則不是先怪人</h2><p>模組漂移、循環依賴與舊 API 殘留，多半是治理層缺位。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓架構治理跟 release 一起交付</h2><p>ADR、ownership、boundary check 與 deprecation 時程應進更新紀錄與 release note。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 ADR、ownership 與邊界規則。本節把「分層之間不可反向依賴」寫成可以放進 CI 的檢查：用 ast 讀出每個檔案的 import，比對允許表。</p><h3>可實跑範例：分層 import 規則檢查器</h3><p>ALLOWED 定義每一層可以依賴的下層；domain 不能依賴任何其他層。程式只剖析不執行，所以可以在沒有安裝相依套件的 CI 環境中執行。範例的檔案內容是內嵌字串，實際使用時改成讀取專案目錄。</p><p><a class="button" download href="extensions/python_architecture_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 ast 檢查分層架構的 import 規則：domain 不可依賴 adapters 或 app（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 ADR、ownership 與邊界規則。本節把「分層之間不可反向依賴」寫成可以放進 CI 的檢查：用 ast 讀出每個檔案的 import，比對允許表。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 540" role="img" aria-labelledby="dg-agl-title dg-agl-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-agl-title">四層依賴方向與範例抓到的兩個反向依賴</title>
+  <desc id="dg-agl-desc">由上而下是 app、adapters、services、domain 四層。依 ALLOWED，上層可以匯入任何下層，domain 不能匯入其他層。範例的 FILES 中，cli.py 匯入 services.report、modbus.py 匯入 domain.point、report.py 第 1 行匯入 domain.point，都是允許的方向。兩個違規是反向依賴：services/report.py 第 2 行匯入 bms.app.cli，domain/alarm.py 第 1 行匯入 bms.adapters.modbus。右側的 violations() 用 ast 讀出每個檔案的 import，只剖析不執行，比對 ALLOWED 後列出這兩個違規，CI 應以非零結束碼失敗。</desc>
+  <defs>
+    <marker id="dg-agl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="dg-agl-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d64545"/>
+    </marker>
+    <marker id="dg-agl-arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f9e5b"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="200" y="30" width="360" height="76" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="200" y="160" width="360" height="76" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="200" y="290" width="360" height="76" rx="6" stroke="currentColor"/>
+    <rect class="dg-blue" x="200" y="420" width="360" height="76" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="680" y="30" width="200" height="96" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="680" y="190" width="200" height="66" rx="6" stroke="#d64545"/>
+  </g>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" fill="none" marker-end="url(#dg-agl-arrow-green)">
+    <line x1="380" y1="106" x2="380" y2="158"/>
+    <line x1="380" y1="236" x2="380" y2="288"/>
+    <line x1="380" y1="366" x2="380" y2="418"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-agl-arrow-red)">
+    <polyline points="200,350 130,350 130,68 198,68"/>
+    <polyline points="560,480 620,480 620,198 562,198"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-agl-arrow)">
+    <line x1="560" y1="56" x2="678" y2="56"/>
+    <line x1="780" y1="126" x2="780" y2="188"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="380" y="54" font-weight="700">app</text>
+    <text x="380" y="76" font-size="12">可匯入 domain／services／adapters</text>
+    <text x="380" y="96" font-size="12">cli.py → services.report ✓</text>
+    <text x="380" y="184" font-weight="700">adapters</text>
+    <text x="380" y="206" font-size="12">可匯入 domain／services</text>
+    <text x="380" y="226" font-size="12">modbus.py → domain.point ✓</text>
+    <text x="380" y="314" font-weight="700">services</text>
+    <text x="380" y="336" font-size="12">report.py:1 → domain.point ✓</text>
+    <text x="380" y="356" font-size="12" fill="#d64545">report.py:2 → app.cli ✗</text>
+    <text x="380" y="444" font-weight="700">domain（不依賴其他層）</text>
+    <text x="380" y="466" font-size="12">point.py：只用標準函式庫 ✓</text>
+    <text x="380" y="486" font-size="12" fill="#d64545">alarm.py:1 → adapters.modbus ✗</text>
+    <text x="780" y="56" font-weight="700">violations()</text>
+    <text x="780" y="78" font-size="12">ast.parse：只剖析不執行</text>
+    <text x="780" y="96" font-size="12">取出 import 的模組名</text>
+    <text x="780" y="114" font-size="12">比對 ALLOWED[here]</text>
+    <text x="780" y="218" font-weight="700" fill="#d64545">共 2 個違規</text>
+    <text x="780" y="240" font-size="12">CI 以非零結束碼失敗</text>
+  </g>
+  <g font-size="12">
+    <text x="619" y="48" text-anchor="middle" fill="currentColor">讀 import</text>
+    <text x="388" y="138" fill="#2f9e5b">允許</text>
+    <text x="388" y="268" fill="#2f9e5b">允許</text>
+    <text x="388" y="398" fill="#2f9e5b">允許</text>
+    <text x="122" y="214" text-anchor="end" fill="#d64545">反向</text>
+    <text x="122" y="232" text-anchor="end" fill="#d64545">依賴 ✗</text>
+    <text x="630" y="334" fill="#d64545">反向</text>
+    <text x="630" y="352" fill="#d64545">依賴 ✗</text>
+  </g>
+  <g font-size="12" fill="currentColor">
+    <line x1="200" y1="522" x2="236" y2="522" class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5"/>
+    <text x="244" y="526">ALLOWED 允許的方向（上層也可跨層匯入更下層）</text>
+    <line x1="620" y1="522" x2="656" y2="522" class="dg-line-red" stroke="#d64545" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="664" y="526">範例抓到的違規</text>
+  </g>
+</svg><figcaption><strong>架構圖｜四層依賴方向與範例抓到的兩個反向依賴</strong>：四層與允許方向就是範例的 ALLOWED；每層方框內的箭頭是 FILES 實際寫的 import。紅色虛線是 violations() 的兩筆輸出：services/report.py:2 匯入 bms.app.cli、domain/alarm.py:1 匯入 bms.adapters.modbus，都是下層依賴上層。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 720" role="img" aria-labelledby="dg-agf-title dg-agf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-agf-title">violations() 對每一個 import 的判斷順序</title>
+  <desc id="dg-agf-desc">violations() 依檔名排序走訪 FILES，here 是路徑的第二段，也就是檔案所在的層。每個檔案用 ast.parse 剖析後以 ast.walk 走訪節點。不是 Import，或是 module 為 None 的 ImportFrom，直接看下一個節點。取出模組名稱後，layer_of() 只認得 bms 開頭且至少兩段的名稱；回傳 None 時不檢查，因此 from bms import adapters 與 from ..adapters import modbus 這類寫法會漏掉。目標層與 here 相同時是同層匯入，允許。目標層在 ALLOWED[here] 中也允許；不在其中就 yield 一筆「檔名:行號 這層不可匯入那層」。最後只要 found 不是空的，CI 就應以非零結束碼失敗。</desc>
+  <defs>
+    <marker id="dg-agf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="320" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="230,166 370,204 230,242 90,204" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="270" width="320" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="230,346 370,384 230,422 90,384" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="230,450 350,486 230,522 110,486" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="230,550 380,586 230,622 80,586" stroke="#3b82f6"/>
+    <rect class="dg-red" x="70" y="652" width="320" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-box" x="480" y="180" width="300" height="48" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="480" y="354" width="400" height="62" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="480" y="462" width="300" height="48" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="480" y="562" width="300" height="48" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="480" y="652" width="300" height="52" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-agf-arrow)">
+    <line x1="230" y1="66" x2="230" y2="164"/>
+    <line x1="230" y1="242" x2="230" y2="268"/>
+    <line x1="230" y1="320" x2="230" y2="344"/>
+    <line x1="230" y1="422" x2="230" y2="448"/>
+    <line x1="230" y1="522" x2="230" y2="548"/>
+    <line x1="230" y1="622" x2="230" y2="650"/>
+    <line x1="370" y1="204" x2="478" y2="204"/>
+    <line x1="370" y1="384" x2="478" y2="384"/>
+    <line x1="350" y1="486" x2="478" y2="486"/>
+    <line x1="380" y1="586" x2="478" y2="586"/>
+    <line x1="390" y1="678" x2="478" y2="678"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="37" font-weight="700">for path, src in sorted(FILES)</text>
+    <text x="230" y="56" font-size="12">here＝所在的層；ast.walk(ast.parse(src))</text>
+    <text x="240" y="118" font-size="12" text-anchor="start">逐一走訪節點（只剖析不執行）</text>
+    <text x="230" y="200" font-weight="700">Import，或 module</text>
+    <text x="230" y="217" font-weight="700">不是 None 的 ImportFrom？</text>
+    <text x="230" y="291" font-weight="700">取出模組名稱 m</text>
+    <text x="230" y="310" font-size="12">Import 取每個 a.name；ImportFrom 取 module</text>
+    <text x="230" y="380" font-weight="700">target = layer_of(m)</text>
+    <text x="230" y="397" font-weight="700">是 bms 的某一層？</text>
+    <text x="230" y="491" font-weight="700">target == here？</text>
+    <text x="230" y="582" font-weight="700">target 在</text>
+    <text x="230" y="599" font-weight="700">ALLOWED[here] 裡？</text>
+    <text x="230" y="674" font-weight="700" fill="#d64545">yield 違規</text>
+    <text x="230" y="693" font-size="12">「檔名:行號 here 不可匯入 target」</text>
+    <text x="630" y="201" font-weight="700">看下一個節點</text>
+    <text x="630" y="219" font-size="12">一般運算式、函式定義等</text>
+    <text x="680" y="378" font-weight="700" fill="#e07b1f">None：不檢查（可能漏抓）</text>
+    <text x="680" y="400" font-size="12">非 bms.*、from bms import x、相對匯入</text>
+    <text x="630" y="483" font-weight="700">同層匯入：允許</text>
+    <text x="630" y="501" font-size="12">例：domain 內互相匯入</text>
+    <text x="630" y="583" font-weight="700">允許的方向</text>
+    <text x="630" y="601" font-size="12">例：services → domain</text>
+    <text x="630" y="674" font-weight="700" fill="#d64545">found 不是空的</text>
+    <text x="630" y="693" font-size="12">CI 以非零結束碼失敗</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="380" y="196">否</text>
+    <text x="240" y="260">是</text>
+    <text x="380" y="376">None</text>
+    <text x="240" y="440">是某一層</text>
+    <text x="360" y="478">是</text>
+    <text x="240" y="540">否</text>
+    <text x="390" y="578">是</text>
+    <text x="240" y="640">否</text>
+    <text x="400" y="670">彙總</text>
+  </g>
+</svg><figcaption><strong>流程圖｜violations() 對每一個 import 的判斷順序</strong>：三個菱形依序對應程式中的 layer_of() 結果、target != here 與 target not in ALLOWED[here]。橘色分支是 layer_of() 回傳 None 的情況：相對匯入（練習 4）與 from bms import adapters（練習 5）都會在這裡被略過。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：分層 import 規則檢查器</h3><p>ALLOWED 定義每一層可以依賴的下層；domain 不能依賴任何其他層。程式只剖析不執行，所以可以在沒有安裝相依套件的 CI 環境中執行。範例的檔案內容是內嵌字串，實際使用時改成讀取專案目錄。</p><p><a class="button" download href="extensions/python_architecture_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 ast 檢查分層架構的 import 規則：domain 不可依賴 adapters 或 app（標準函式庫）。&quot;&quot;&quot;
 import ast
 
 ALLOWED = {                 # 層: 可以匯入的層
@@ -480,7 +781,7 @@ if __name__ == &quot;__main__&quot;:
     print(f&quot;共 {len(found)} 個違規；CI 中應以非零結束碼失敗&quot; if found else &quot;沒有違規&quot;)
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>bms/domain/alarm.py:1 domain 不可匯入 adapters（bms.adapters.modbus）
 bms/services/report.py:2 services 不可匯入 app（bms.app.cli）
-共 2 個違規；CI 中應以非零結束碼失敗</code></pre><h3>工程現場案例：領域模型直接呼叫 Modbus，單元測試必須接真實設備</h3><p>某專案的告警判斷邏輯放在 domain/alarm.py，但為了方便直接 import 了 Modbus 讀取函式。結果所有告警規則的單元測試都要連到設備或寫一堆 mock，測試越來越慢也越來越少人跑。</p><p>分層規則把依賴方向固定下來：domain 只處理資料與規則，由 services 從 adapters 取得資料再交給 domain。範例在 CI 中擋下兩個違規，其中 services 匯入 app 也是常見問題：一旦下層依賴上層，就無法單獨重用或測試下層。</p><ol><li>在 ADR 中寫下分層與允許的依賴方向，並放進版本控制。</li><li>把檢查器加進 CI，違規時失敗；既有違規先列入允許清單並設期限。</li><li>新增層或調整規則時更新 ALLOWED 與 ADR，兩者同步審查。</li><li>大型專案可改用 import-linter 等現成工具，規則概念相同。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時常用靜態分析工具版本：ruff 0.17.6、mypy 2.4.1。ruff 可透過 flake8-tidy-imports 規則限制特定 import，但完整的分層契約通常仍需要 import-linter 或自訂檢查。 <a href="https://pypi.org/project/ruff/">來源：PyPI：ruff</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>在 FILES 加入 bms/adapters/bacnet.py，內容為 from bms.services.report import build，會被判定違規嗎？</p><details><summary>看解答</summary><p>不會。adapters 允許匯入 domain 與 services。是否合理要看設計：若 adapter 只是取資料，依賴 services 可能代表職責混亂，可視需要收緊規則。</p></details></li><li><p>程式碼若寫成 importlib.import_module('bms.adapters.modbus')，檢查器抓得到嗎？</p><details><summary>看解答</summary><p>抓不到，ast 只看 import 陳述式。動態匯入應該很少見，可以另外搜尋 import_module 與 __import__ 並人工審查。</p></details></li><li><p>同一層內互相匯入（例如 domain.alarm 匯入 domain.point）為什麼不算違規？</p><details><summary>看解答</summary><p>程式中 target != here 的條件跳過同層匯入。層內依賴通常允許，但若同層模組越來越多，也可再細分子層或用循環依賴檢查。</p></details></li><li><p>相對匯入 from ..adapters import modbus 會被正確判斷嗎？</p><details><summary>看解答</summary><p>不會。ImportFrom 的 module 是 'adapters'，level 為 2，layer_of() 無法辨識。完整實作要依檔案所在套件與 level 換算成絕對模組名稱。</p></details></li></ol></section><!-- extension:end -->
+共 2 個違規；CI 中應以非零結束碼失敗</code></pre><h3>工程現場案例：領域模型直接呼叫 Modbus，單元測試必須接真實設備</h3><p>某專案的告警判斷邏輯放在 domain/alarm.py，但為了方便直接 import 了 Modbus 讀取函式。結果所有告警規則的單元測試都要連到設備或寫一堆 mock，測試越來越慢也越來越少人跑。</p><p>分層規則把依賴方向固定下來：domain 只處理資料與規則，由 services 從 adapters 取得資料再交給 domain。範例在 CI 中擋下兩個違規，其中 services 匯入 app 也是常見問題：一旦下層依賴上層，就無法單獨重用或測試下層。</p><ol><li>在 ADR 中寫下分層與允許的依賴方向，並放進版本控制。</li><li>把檢查器加進 CI，違規時失敗；既有違規先列入允許清單並設期限。</li><li>新增層或調整規則時更新 ALLOWED 與 ADR，兩者同步審查。</li><li>大型專案可改用 import-linter 等現成工具，規則概念相同。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時常用靜態分析工具版本：ruff 0.17.6、mypy 2.4.1。ruff 可透過 flake8-tidy-imports 規則限制特定 import，但完整的分層契約通常仍需要 import-linter 或自訂檢查。 <a href="https://pypi.org/project/ruff/">來源：PyPI：ruff</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>在 FILES 加入 bms/adapters/bacnet.py，內容為 from bms.services.report import build，會被判定違規嗎？</p><details><summary>看解答</summary><p>不會。adapters 允許匯入 domain 與 services。是否合理要看設計：若 adapter 只是取資料，依賴 services 可能代表職責混亂，可視需要收緊規則。</p></details></li><li><p>程式碼若寫成 importlib.import_module('bms.adapters.modbus')，檢查器抓得到嗎？</p><details><summary>看解答</summary><p>抓不到，ast 只看 import 陳述式。動態匯入應該很少見，可以另外搜尋 import_module 與 __import__ 並人工審查。</p></details></li><li><p>同一層內互相匯入（例如 domain.alarm 匯入 domain.point）為什麼不算違規？</p><details><summary>看解答</summary><p>程式中 target != here 的條件跳過同層匯入。層內依賴通常允許，但若同層模組越來越多，也可再細分子層或用循環依賴檢查。</p></details></li><li><p>相對匯入 from ..adapters import modbus 會被正確判斷嗎？</p><details><summary>看解答</summary><p>不會。ImportFrom 的 module 是 'adapters'，level 為 2，layer_of() 無法辨識。完整實作要依檔案所在套件與 level 換算成絕對模組名稱。</p></details></li><li><p>把 alarm.py 改寫成 from bms import adapters（之後用 adapters.modbus.read_register 呼叫），檢查器還抓得到 domain 的違規嗎？</p><details><summary>看解答</summary><p>抓不到。實際執行後只剩 bms/services/report.py:2 一筆。這個 ImportFrom 的 module 是 'bms'，只有一段，layer_of() 回傳 None，被當成專案外的模組略過；直接寫 import bms 也一樣。依賴其實還在，只是換了寫法就繞過檢查。修正方式：ImportFrom 時把 module 與每個 alias.name 組成完整名稱（bms.adapters）再判斷；或把「以 bms 開頭卻判斷不出層」的名稱另外列為需要人工確認。這類邊角也是大型專案改用 import-linter 的原因。</p></details></li><li><p>回到本頁的範例專案（範例程式碼/architecture_governance）。舊版 _validate_deprecations() 只檢查 replacement 與 sunset_date 有沒有填。若 deprecations.json 的 sunset_date 仍是 2026-08-31，在 2026-11-30 執行閘道，舊版與修正後各得到什麼結果？</p><details><summary>看解答</summary>實際執行：舊版回傳 governance_passed 為 True，報告照常寫出，看不出舊介面已過期三個月。修正後拋出 GovernanceError：Deprecation legacy_gateway.run is past sunset_date 2026-08-31 by 91 days and legacy_gateway is still present；smoke 腳本結束碼為 1，也不會覆寫既有報告。只有日期欄位、沒有拿檢查當天去比對，deprecation 等於沒有期限。修正方式有兩種：把 legacy_gateway 從模組圖移除（完成淘汰），或像範例的 ADR-003 寫下延期理由與新日期。測試要固定 as_of，結果才不會隨日曆改變。</details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -492,40 +793,40 @@ bms/services/report.py:2 services 不可匯入 app（bms.app.cli）
         ["overview-evidence", "Overview", "結構治理也要有交付證據", "boundary check、deprecation list 與 governance report 應像測試一樣可驗收。", "architecture_governance_report.json", "handoff stays auditable."]
       ],
       architecture: [
-        ["architecture-adr", "Architecture", "ADR 記錄選擇與替代方案", "至少要寫 decision、context、tradeoff 與 replacement trigger。", "ADR-001 use service/repository split", "future changes have context."],
+        ["architecture-adr", "Architecture", "ADR 記錄選擇與替代方案", "至少要寫 decision、context、tradeoff 與 replacement trigger；只寫欄位名稱、後面空白，範例閘道也視為缺欄。", "## ADR-001: Separate domain from adapters", "future changes have context."],
         ["architecture-package", "Architecture", "package ownership 先於目錄切分", "沒有 owner map，目錄再漂亮也很快變成共享垃圾場。", "application -> team-core", "module scope is explicit."],
         ["architecture-boundary", "Architecture", "import rule 要可檢查", "service 不應直接跳過 application 去 import infrastructure 細節。", "application cannot import adapters", "layer boundary is enforced."],
-        ["architecture-deprecation", "Architecture", "deprecation policy 要有 sunset date", "只寫 deprecated 不夠，還要寫 replacement 與何時刪除。", "remove_after=2026-08-31", "retirement plan is explicit."]
+        ["architecture-deprecation", "Architecture", "deprecation policy 要有 sunset date", "只寫 deprecated 不夠，還要寫 replacement 與何時刪除；閘道也要拿檢查當天比對 sunset date，過期而模組還在就失敗。", "\"sunset_date\": \"2027-03-31\"", "retirement plan is explicit."]
       ],
       setup: [
         ["setup-layout", "Setup", "治理樣板結構保持簡單", "用少量檔案聚焦在規則本身，不用額外框架分散注意力。", "policy.py + json + markdown", "teaching focus stays sharp."],
-        ["setup-source", "Setup", "範例用虛擬模組圖驗邊界", "透過 module path map 模擬 application、domain、adapters 依賴關係。", "module_dependencies = {...}", "boundary logic is testable."],
+        ["setup-source", "Setup", "範例用虛擬模組圖驗邊界", "透過 module path map 模擬 application、domain、adapters 依賴關係；實際專案應掃描原始碼建圖（見延伸學習的 ast 檢查器）。", "DEFAULT_MODULE_DEPENDENCIES = {...}", "boundary logic is testable."],
         ["setup-adr-file", "Setup", "ADR 檔要與程式一同交付", "如果 ADR 只存在 wiki 或聊天室，專案 checkout 後就查不到。", "architecture_decisions.md", "decision file is local."],
         ["setup-report", "Setup", "smoke script 要輸出治理報告", "執行後留 report，可讓更新紀錄與 release note 引用固定證據。", "architecture_governance_report.json", "release evidence is visible."]
       ],
       configuration: [
         ["config-owner", "Configuration", "ownership 檔要覆蓋核心模組", "domain、application、adapters、interfaces 等模組都應有 owner。", "\"domain\": \"team-domain\"", "ownership baseline is complete."],
-        ["config-rule", "Configuration", "import rule 要列允許來源", "用 allowlist 寫清楚可依賴方向，降低隱性耦合。", "\"application\": [\"domain\"]", "dependency direction is explicit."],
-        ["config-deprecation", "Configuration", "deprecation entry 要包含 replacement", "否則使用者只知道舊 API 不能用，不知道該移去哪裡。", "\"replacement\": \"new_api.v2\"", "migration path is visible."],
+        ["config-rule", "Configuration", "import rule 要列允許來源", "用 allowlist 寫清楚可依賴方向，降低隱性耦合；每個模組都要有一條規則，規則裡的模組名稱拼錯也要被擋下。", "\"application\": [\"domain\"]", "dependency direction is explicit."],
+        ["config-deprecation", "Configuration", "deprecation entry 要包含 replacement", "否則使用者只知道舊 API 不能用，不知道該移去哪裡。範例把淘汰清單放在 deprecations.json，不寫死在程式裡。", "\"replacement\": \"gateway_service.start\"", "migration path is visible."],
         ["config-gate", "Configuration", "refactor gate 要分功能與結構兩層", "功能測試保證行為，邊界檢查保證結構。", "unittest + boundary guard", "governance gate is complete."]
       ],
       example: [
         ["example-policy", "Example", "GovernancePolicy 集中規則載入", "不要讓 ownership、import rule、deprecation 檢查散在不同腳本。", "load_policy(base_dir)", "policy stays maintainable."],
         ["example-adr", "Example", "範例 ADR 用短格式即可", "重點是讓 decision 可搜尋、可維護，不是寫成論文。", "ADR-001: split domain and adapters", "docs remain practical."],
-        ["example-boundary", "Example", "boundary guard 用虛擬依賴圖驗證", "以 module -> imports 的方式，就能本機驗結構方向。", "validate_import_rules(policy, graph)", "checks are deterministic."],
+        ["example-boundary", "Example", "boundary guard 用虛擬依賴圖驗證", "以 module -> imports 的方式，就能本機驗結構方向；同一個函式也檢查規則本身是否允許循環。", "_validate_import_rules(policy)", "checks are deterministic."],
         ["example-industrial", "Example", "工業 gateway 也需要架構治理", "像 protocol adapters、polling service、alarm pipeline 更需要 ownership 與 boundary 控制。", "adapter / service / publisher", "domain fit is preserved."]
       ],
       verification: [
         ["verify-compile", "Verification", "先跑 py_compile", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/architecture_governance/*.py scripts/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "單元測試驗 ownership 與規則", "測試至少覆蓋缺 owner、跨界 import 與過期 deprecation。", "python3 -m unittest discover -s tests -v", "policy regressions are caught."],
+        ["verify-unit", "Verification", "單元測試驗 ownership 與規則", "測試至少覆蓋缺 owner、跨界 import、規則循環與過期 deprecation；過期測試要固定 as_of 日期，結果才不會隨日曆改變。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "policy regressions are caught."],
         ["verify-smoke", "Verification", "smoke script 應輸出固定成功訊息", "讓 release note 可直接引用，不要依賴人工解讀零散 shell output。", "architecture governance smoke passed", "release result is stable."],
         ["verify-html", "Verification", "教材 HTML script 也要 parse", "互動教材若搜尋或完成度壞掉，交付就不完整。", "new Function(script)", "tutorial behavior stays safe."]
       ],
       troubleshooting: [
-        ["trouble-cycle", "Troubleshooting", "循環依賴通常是邊界破裂", "當 application 與 adapters 互相 import，先回頭檢查方向規則。", "domain <- application <- adapters", "cycle root cause narrows."],
+        ["trouble-cycle", "Troubleshooting", "循環依賴通常是邊界破裂", "當 application 與 adapters 互相 import，先回頭檢查方向規則；範例閘道會直接報出規則允許的循環路徑。", "domain <- application <- adapters", "cycle root cause narrows."],
         ["trouble-drift", "Troubleshooting", "重構後結構更亂，多半是 owner 不明", "多人同時改時，沒有 ownership map 很快失控。", "review module_ownership.json", "coordination improves."],
-        ["trouble-legacy", "Troubleshooting", "舊 API 刪不掉，多半缺 deprecation 時程", "如果沒有 replace/remove 日期，deprecated 只會永久存在。", "sunset_date", "cleanup path becomes concrete."],
-        ["trouble-docs", "Troubleshooting", "ADR 與程式結構不一致時要先修記錄", "舊決策若已失效，應更新或新增 ADR，而不是假裝沒發生。", "ADR supersedes ADR-001", "history stays honest."]
+        ["trouble-legacy", "Troubleshooting", "舊 API 刪不掉，多半缺 deprecation 時程", "如果沒有 replace/remove 日期，deprecated 只會永久存在；有日期但沒人比對今天，結果也一樣。", "PYTHONPATH=src python3 scripts/run_architecture_governance_smoke.py --as-of 2027-04-01", "cleanup path becomes concrete."],
+        ["trouble-docs", "Troubleshooting", "ADR 與程式結構不一致時要先修記錄", "舊決策若已失效，應更新或新增 ADR，而不是假裝沒發生。", "## ADR-003 → supersedes: ADR-002 sunset date", "history stays honest."]
       ],
       bestPractices: [
         ["best-short", "Best", "ADR 要短且可搜尋", "一頁內講清 decision、tradeoff、replacement trigger 即可。", "short ADR template", "documentation stays usable."],

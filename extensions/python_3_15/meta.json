@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "min_python": [
   3,
   15
@@ -40,7 +40,7 @@
  "exercises": [
   {
    "q": "把 locked_counter() 中的 with lock: 拿掉，在一般建置與 free-threaded 建置各執行幾次，結果有什麼差異？",
-   "a": "<p>一般建置下多半仍得到 200,000，但這是 GIL 切換時機造成的巧合，不是保證；free-threaded 建置下常會少於 200,000。正確性不能依賴 GIL。</p>"
+   "a": "<p>一般建置下多半仍得到 200,000，但這是 GIL 切換時機造成的巧合，不是保證；free-threaded 建置下常會少於 200,000。例如在 2 核心機器上用 CPython 3.15.2 一般建置連跑 5 次都是 200,000，換成 python3.15t 則 5 次都少於 200,000（約 13～17 萬，每次不同）。正確性不能依賴 GIL。</p>"
   },
   {
    "q": "為什麼 partial_sum() 的寫法不需要鎖？",
@@ -53,6 +53,24 @@
   {
    "q": "I/O 密集的 Modbus 輪詢，改用 free-threaded 建置會變快嗎？",
    "a": "<p>通常幫助不大。I/O 等待時一般建置也會釋放 GIL，瓶頸在設備回應時間。free-threaded 的效益主要在 CPU 密集工作，例如大量資料解析或計算。</p>"
+  },
+  {
+   "q": "部署環境的啟動日誌印出「free-threaded 建置：True；目前 GIL 啟用：True」。這代表什麼？下一步該查什麼？",
+   "a": "<p>直譯器是 free-threaded 建置，但此刻 GIL 被重新啟用，執行緒不會真正平行（流程圖右側的橘色分支）。先查環境變數 <code>PYTHON_GIL</code> 與啟動參數 <code>-X gil</code>：用 CPython 3.15.2t 設定 <code>PYTHON_GIL=1</code> 執行本頁範例，第二行就會變成這個結果。若沒有設定，通常是匯入了未宣告支援 free-threading 的 C 擴充；直譯器重新啟用 GIL 時會印出 RuntimeWarning 並指出模組名稱，改用支援的版本或替代套件後再比較吞吐量。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "確認建置與 GIL 狀態，再決定共享狀態寫法",
+   "file": "diagram-build-check-flow.svg",
+   "caption": "對應範例開頭兩行輸出與案例步驟 1–3：Py_GIL_DISABLED 回答「是不是 free-threaded 建置」，sys._is_gil_enabled() 回答「此刻 GIL 有沒有啟用」。三條路徑最後都走到同一個判斷：有共享可變狀態就加鎖，沒有就分割—處理—合併。"
+  },
+  {
+   "kind": "architecture",
+   "title": "兩種執行緒安全寫法的資料流",
+   "file": "diagram-two-patterns.svg",
+   "caption": "左：partial_sum() 讓每個 worker 只碰自己的 5 萬個數，主執行緒合併得 19999900000。右：locked_counter() 的四條執行緒共用一把鎖更新同一個 total，結果 200000。紅虛線是練習 1 拿掉鎖的情況。"
   }
  ]
 }

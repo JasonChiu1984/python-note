@@ -62,7 +62,8 @@ class WorkflowEngine:
         reason: str = "",
         step_increment: int = 1,
     ) -> WorkflowInstance:
-        if instance.state == "expired":
+        # An expired workflow only accepts the manual-review handoff.
+        if instance.state == "expired" and event != "manual_review":
             raise WorkflowTimeoutError(f"workflow {instance.workflow_id} already expired")
         if event == "approve" and not instance.payload_ready:
             raise InvalidTransitionError("payload is not ready for approval")
@@ -90,7 +91,8 @@ class WorkflowEngine:
         return instance
 
     def enforce_timeout(self, instance: WorkflowInstance, *, operator: str, reason: str) -> WorkflowInstance:
-        if instance.state in {"completed", "compensated", "manual_review"}:
+        # Already-expired workflows are left alone so a repeated check adds no record.
+        if instance.state in {"completed", "compensated", "manual_review", "expired"}:
             return instance
         if instance.step < self.config.timeout_step:
             return instance

@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁把各章節收斂成可交付專案。本節提供一個交付前的自動檢查：必要檔案是否齊全、pyproject 版本是否有對應的 CHANGELOG 條目、程式碼中有沒有寫死的密碼。",
  "example_title": "交付前結構契約檢查",
  "example_desc": "check() 只做最基本、最常被遺漏的檢查，失敗項目全部列出。秘密偵測只用簡單的正規表示式，會有漏判與誤判；正式專案請搭配 gitleaks 等專用工具。檔案建立在暫存目錄。",
@@ -31,6 +31,15 @@
      "url": "https://pypi.org/project/uv/"
     }
    ]
+  },
+  {
+   "text": "2026-11-30 核對範例專案（PYTHONPATH=src，unittest 10 項在 CPython 3.13.18、3.14.10、3.15.2 皆通過）：temperature_alarm_c 為 nan／inf 或設定鍵拼錯時拒絕啟動；設備回報 fault／離線或溫度為 NaN 時事件為 device.snapshot.fail_safe；超過 max_batch_size 的快照放進 report.deferred；outbox 發送成功後才記錄 message_id。operator_action 由 notify_and_hold_high_temperature_devices 改名為 notify_and_hold_fail_safe_devices，並新增 resend_deferred_snapshots。math.isfinite() 的行為見官方文件。",
+   "sources": [
+    {
+     "title": "Python 文件：math.isfinite",
+     "url": "https://docs.python.org/3/library/math.html#math.isfinite"
+    }
+   ]
   }
  ],
  "exercises": [
@@ -49,6 +58,38 @@
   {
    "q": "除了範例的四項，你會再加哪些交付前檢查？",
    "a": "<p>例如：所有測試通過、授權檔案存在、相依套件版本已鎖定（uv.lock）、文件中的版本號一致、建置產物可以在乾淨環境安裝。每一項都應能自動判斷。</p>"
+  },
+  {
+   "q": "pyproject.toml 寫成 version = '1.3.0'（單引號，TOML 合法），CHANGELOG 最新仍是 1.2.0；密碼放在 .env（BMS_DB_PASSWORD=\"Bms#2026!\"）與 config/site.ini（password = Bms#2026!）。其他必要檔案都存在時，check() 回傳什麼？",
+   "a": "<p>實際回傳 (None, [])，也就是判定可以交付，三個問題一個都沒抓到。正規表示式只認雙引號，version 為 None 時 CHANGELOG 比對整段跳過，也不算問題；rglob 只看 .py，.env 與 .ini 都沒掃，而且 .ini 的值沒有引號，即使掃了也不符合 SECRET。把版本改回雙引號後，才得到「CHANGELOG 沒有 1.3.0 的條目」。改法：讀不到版本就直接列為問題，並改用 tomllib 解析；秘密掃描交給專用工具，涵蓋所有文字檔與 git 歷史；同時確認 .env 列在 .gitignore，不會進入交付包。</p>"
+  },
+  {
+   "q": "改寫前的範例專案設定 max_batch_size = \"2\"，一輪送進 5 筆不重複、溫度正常的快照。report 與 evidence 會是什麼？改寫後呢？",
+   "a": "<p>改寫前：processed_count 2、duplicate_count 0，evidence 為 release_gate pass、operator_action continue_monitoring。其餘 3 筆被 list(snapshots)[:max_batch_size] 截掉，報告裡完全沒有痕跡，下游少了 3 筆也查不到原因。</p><p>改寫後：第一輪 processed 2、deferred_count 3，operator_action 為 resend_deferred_snapshots；把 report.deferred 再送兩輪，依序得到 (2, 1) 與 (1, 0)，outbox 共 5 筆事件（皆已實際執行驗證）。批次上限是為了限流，不是為了丟資料。</p>"
+  },
+  {
+   "q": "outbox.publish() 第一次呼叫拋出 ConnectionError，呼叫端隔一輪重送同一筆快照（message_id m-7）。改寫前後各得到什麼？",
+   "a": "<p>改寫前先把 message_id 加進 _processed_ids 才發送，所以重送時被當成重複：processed_count 0、duplicate_count 1，這筆事件永遠不會進下游。改寫後發送成功才記錄 message_id，重送得到 processed_count 1、duplicate_count 0，outbox 恰好 1 筆（已實際執行驗證，見 test_failed_publish_is_retried_not_counted_as_duplicate）。冪等的「已處理」必須在副作用完成之後才成立；若下游可能已收到但回應遺失，則要靠下游以 message_id 去重。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "check() 的四項檢查與一個會悄悄跳過的分支",
+   "file": "diagram-check-flow.svg",
+   "caption": "四項檢查都把問題累積到 problems，右側紅框是範例第一次執行的三個問題。橘色分支對應 if version and …：正規表示式讀不到版本時，CHANGELOG 比對整段跳過，也不列為問題（練習 5）。"
+  },
+  {
+   "kind": "architecture",
+   "title": "交付管線：結構檢查與秘密掃描都過才打包",
+   "file": "diagram-delivery-arch.svg",
+   "caption": "check() 只檢查 .py 中的寫死秘密，所以正式交付另加專用秘密掃描，涵蓋 .env、設定檔與 git 歷史；兩項都過才打包。密碼由環境變數或秘密管理服務在執行時注入，對應修正後的 os.environ[\"BMS_DB_PASSWORD\"]（練習 3）。"
+  },
+  {
+   "kind": "flow",
+   "title": "範例專案 run_cycle() 對每筆快照的判斷順序",
+   "file": "diagram-run-cycle-flow.svg",
+   "caption": "對應深度改寫後的 範例程式碼/project_delivery_blueprint/src/project_delivery_blueprint/service.py。右側三個彩色框是改寫要補的缺口：超出批次上限的快照留給下一輪（練習 6）、不可信讀值走 fail-safe，以及發送失敗時不記錄 message_id（練習 7）。fail-safe 與告警兩種結果都會繼續往下發送事件。"
   }
  ]
 }

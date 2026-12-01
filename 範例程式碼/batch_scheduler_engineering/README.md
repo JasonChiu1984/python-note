@@ -30,6 +30,14 @@ batch_scheduler_engineering/
 沒有成功項目時為 `None`。回補不回退也不推進例行游標。
 若回補超過例行進度，下一次例行執行仍會處理那些項目，寫入端須保持冪等。
 
+## 失敗隔離：dead-letter 不擋住後續項目
+
+同一項目連續失敗達 `max_attempts` 後放進 dead-letter，接著處理下一個項目；
+後面的項目成功時，`last_checkpoint` 會越過這個失敗項目，例行續跑不會再處理它，
+修好資料後要用 `backfill_from` 指定範圍重放。
+每次 `run_job()` 回傳的 `dead_letter_count` 與 `dead_letters` 只包含本次執行新增的項目；
+跨次累積的清單用 `runner.dead_letters()` 查詢。
+
 ## 驗證
 
 ```bash

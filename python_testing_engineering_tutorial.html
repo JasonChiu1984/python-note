@@ -323,6 +323,10 @@ class OrderValidationError(ValueError):
     """Raised when an order violates a business rule."""
 
 
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency key is reused for a different request."""
+
+
 @dataclass(frozen=True)
 class OrderLine:
     sku: str
@@ -381,8 +385,13 @@ class InMemoryOrderRepository:
 
 from collections.abc import Sequence
 
-from .domain import Order, OrderLine, OrderValidationError
+from .domain import IdempotencyConflictError, Order, OrderLine, OrderValidationError
 from .repository import InMemoryOrderRepository
+
+
+def _is_positive_int(value: object) -&gt; bool:
+    # bool 是 int 的子類別：True 會被當成數量 1，必須另外排除。
+    return isinstance(value, int) and not isinstance(value, bool) and value &gt; 0
 
 
 class OrderService:
@@ -402,12 +411,19 @@ class OrderService:
         if not normalized_key:
             raise OrderValidationError("idempotency_key must not be blank")
 
-        existing = self._repository.find_by_idempotency_key(normalized_key)
-        if existing is not None:
-            return existing
-
         order_lines = tuple(lines)
         self._validate_lines(order_lines)
+
+        existing = self._repository.find_by_idempotency_key(normalized_key)
+        if existing is not None:
+            # 只有「同一個請求」的重送才回傳先前結果；同一個 key 換了客戶或品項，
+            # 若照樣回傳舊訂單，新的訂單會悄悄消失，別的客戶還會看到不屬於他的資料。
+            if existing.customer_id != normalized_customer or existing.lines != order_lines:
+                raise IdempotencyConflictError(
+                    f"idempotency_key {normalized_key!r} was already used for a different request"
+                )
+            return existing
+
         order = Order(
             id=self._repository.next_id(),
             customer_id=normalized_customer,
@@ -422,22 +438,29 @@ class OrderService:
         if not lines:
             raise OrderValidationError("order must contain at least one line")
         for line in lines:
-            if not line.sku.strip():
-                raise OrderValidationError("sku must not be blank")
-            if line.quantity &lt;= 0:
-                raise OrderValidationError("quantity must be positive")
-            if line.unit_price_cents &lt;= 0:
-                raise OrderValidationError("unit_price_cents must be positive")
+            if not isinstance(line.sku, str) or not line.sku.strip():
+                raise OrderValidationError("sku must be a non-blank string")
+            if not _is_positive_int(line.quantity):
+                raise OrderValidationError("quantity must be a positive integer")
+            if not _is_positive_int(line.unit_price_cents):
+                raise OrderValidationError("unit_price_cents must be a positive integer")
 </code></pre></details>
 <details class="example-file"><summary><code>src/testing_quality_gate/__init__.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/testing_quality_gate/src/testing_quality_gate/__init__.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>"""Testing quality gate teaching sample."""
 
-from .domain import Order, OrderLine
+from .domain import IdempotencyConflictError, Order, OrderLine, OrderValidationError
 from .repository import InMemoryOrderRepository
 from .service import OrderService
 
-__all__ = ["InMemoryOrderRepository", "Order", "OrderLine", "OrderService"]
+__all__ = [
+    "IdempotencyConflictError",
+    "InMemoryOrderRepository",
+    "Order",
+    "OrderLine",
+    "OrderService",
+    "OrderValidationError",
+]
 </code></pre></details>
 <details class="example-file"><summary><code>tests/test_order_service.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/testing_quality_gate/tests/test_order_service.py">在 GitHub 查看此檔案</a></p>
@@ -445,7 +468,7 @@ __all__ = ["InMemoryOrderRepository", "Order", "OrderLine", "OrderService"]
 
 import unittest
 
-from testing_quality_gate.domain import OrderLine, OrderValidationError
+from testing_quality_gate.domain import IdempotencyConflictError, OrderLine, OrderValidationError
 from testing_quality_gate.repository import InMemoryOrderRepository
 from testing_quality_gate.service import OrderService
 
@@ -469,19 +492,28 @@ class OrderServiceTest(unittest.TestCase):
         self.assertEqual(order.customer_id, "plant-a")
 
     def test_duplicate_idempotency_key_returns_existing_order(self) -&gt; None:
-        first = self.service.place_order(
-            customer_id="plant-a",
-            idempotency_key="req-001",
-            lines=[OrderLine(sku="sensor", quantity=1, unit_price_cents=100)],
-        )
-        second = self.service.place_order(
-            customer_id="plant-a",
-            idempotency_key="req-001",
-            lines=[OrderLine(sku="sensor", quantity=99, unit_price_cents=100)],
-        )
+        lines = [OrderLine(sku="sensor", quantity=1, unit_price_cents=100)]
+        first = self.service.place_order(customer_id="plant-a", idempotency_key="req-001", lines=lines)
+        second = self.service.place_order(customer_id="plant-a", idempotency_key="req-001", lines=lines)
 
-        self.assertEqual(first, second)
+        self.assertIs(first, second)
         self.assertEqual(len(self.repository.all_orders()), 1)
+
+    def test_reused_key_with_different_lines_is_rejected(self) -&gt; None:
+        self.service.place_order(
+            "plant-a", [OrderLine(sku="sensor", quantity=1, unit_price_cents=100)], "req-001"
+        )
+        with self.assertRaises(IdempotencyConflictError):
+            self.service.place_order(
+                "plant-a", [OrderLine(sku="sensor", quantity=99, unit_price_cents=100)], "req-001"
+            )
+        self.assertEqual(len(self.repository.all_orders()), 1)
+
+    def test_reused_key_by_other_customer_does_not_return_their_order(self) -&gt; None:
+        line = OrderLine(sku="sensor", quantity=1, unit_price_cents=100)
+        self.service.place_order("plant-a", [line], "req-001")
+        with self.assertRaises(IdempotencyConflictError):
+            self.service.place_order("plant-b", [line], "req-001")
 
     def test_rejects_empty_order_lines(self) -&gt; None:
         with self.assertRaises(OrderValidationError):
@@ -492,6 +524,11 @@ class OrderServiceTest(unittest.TestCase):
             OrderLine(sku="", quantity=1, unit_price_cents=100),
             OrderLine(sku="sensor", quantity=0, unit_price_cents=100),
             OrderLine(sku="sensor", quantity=1, unit_price_cents=0),
+            OrderLine(sku="sensor", quantity=True, unit_price_cents=100),
+            OrderLine(sku="sensor", quantity=1.5, unit_price_cents=100),
+            OrderLine(sku="sensor", quantity=2, unit_price_cents=12.5),
+            OrderLine(sku="sensor", quantity=1, unit_price_cents=float("inf")),
+            OrderLine(sku=None, quantity=1, unit_price_cents=100),  # type: ignore[arg-type]
         ]
         for line in invalid_lines:
             with self.subTest(line=line):
@@ -604,7 +641,185 @@ if __name__ == "__main__":
     check(totals(variant) == reference, &quot;reference or metamorphic relation failed&quot;)</code></pre>
 <p>官方資料：<a href="https://docs.python.org/3/library/unittest.html">Python：unittest 的 subTest、assertRaises</a>。</p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明測試策略。本節示範設備邏輯最難測的兩個部分：時間與通訊。用假時鐘與假通訊取代真實設備，就能在毫秒內測完「連續高溫 60 秒才告警」與「通訊逾時不應誤報高溫」。</p><h3>可實跑範例：假時鐘與假通訊測試告警延遲</h3><p>HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。四個測試涵蓋延遲告警、短暫尖峰、剛好等於門檻，以及逾時重置。範例以 unittest 執行並整理輸出。</p><p><a class="button" download href="extensions/python_testing_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 unittest 測試設備邏輯：以假時鐘與假通訊取代真實設備，涵蓋正常、逾時與邊界（標準函式庫）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明測試策略。本節示範設備邏輯最難測的兩個部分：時間與通訊。用假時鐘與假通訊取代真實設備，就能在毫秒內測完「連續高溫 60 秒才告警」與「通訊逾時不應誤報高溫」。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" role="img" aria-labelledby="dg-tia-title dg-tia-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-tia-title">HighTempAlarm 的依賴注入：正式環境與單元測試</title>
+  <desc id="dg-tia-desc">HighTempAlarm 不直接呼叫時間與 Modbus，而是透過建構時注入的 clock.now() 與 dev.read() 取得時間與讀值，門檻 28.0、延遲 60 秒。正式環境由輪詢迴圈呼叫 poll()，注入實際時鐘與 Modbus TCP 讀取。單元測試由 TestHighTempAlarm 的 run_sequence 呼叫 poll()，注入 FakeClock 與 FakeModbus：FakeClock.advance 瞬間推進時間，FakeModbus 依清單回傳讀值或丟出 TimeoutError，讀取次數超過清單長度會丟 IndexError。測試比對整串狀態清單，四個測試在毫秒內跑完。假物件只模擬介面，設備相容性另用整合測試驗證；正式端的時鐘與讀取函式為示意，範例程式只實作測試端。</desc>
+  <defs>
+    <marker id="dg-tia-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="20" y="20" width="280" height="60" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="600" y="20" width="280" height="60" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="300" y="150" width="300" height="76" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect x="10" y="292" width="410" height="196" rx="8" stroke-dasharray="6 4" opacity="0.7"/>
+    <rect x="480" y="292" width="410" height="196" rx="8" stroke-dasharray="6 4" opacity="0.7"/>
+    <rect class="dg-box" x="25" y="330" width="180" height="62" rx="6"/>
+    <rect class="dg-box" x="225" y="330" width="180" height="62" rx="6"/>
+    <rect class="dg-box" x="495" y="330" width="180" height="62" rx="6"/>
+    <rect class="dg-box" x="695" y="330" width="180" height="62" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-tia-arrow)">
+    <line x1="160" y1="80" x2="370" y2="148"/>
+    <line x1="740" y1="80" x2="530" y2="148"/>
+    <line x1="360" y1="226" x2="115" y2="328"/>
+    <line x1="400" y1="226" x2="315" y2="328"/>
+    <line x1="500" y1="226" x2="585" y2="328"/>
+    <line x1="540" y1="226" x2="785" y2="328"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="160" y="45" font-weight="700">正式輪詢迴圈</text>
+    <text x="160" y="64" font-size="12">定期呼叫 poll()，依結果送出告警</text>
+    <text x="740" y="45" font-weight="700">TestHighTempAlarm</text>
+    <text x="740" y="64" font-size="12">run_sequence(values, step) → 狀態清單</text>
+    <text x="450" y="176" font-weight="700">HighTempAlarm.poll()</text>
+    <text x="450" y="195" font-size="12">limit 28.0、delay 60 s</text>
+    <text x="450" y="213" font-size="12">注入 clock.now() 與 dev.read()</text>
+    <text x="115" y="356" font-weight="700">實際時鐘</text>
+    <text x="115" y="375" font-size="12">要真的等 60 秒</text>
+    <text x="315" y="356" font-weight="700">Modbus TCP 讀取</text>
+    <text x="315" y="375" font-size="12">需要可調溫的設備</text>
+    <text x="585" y="356" font-weight="700">FakeClock</text>
+    <text x="585" y="375" font-size="12">advance(30) 瞬間推進</text>
+    <text x="785" y="356" font-weight="700">FakeModbus</text>
+    <text x="785" y="375" font-size="12">值清單，可含 TimeoutError()</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="25" y="478" font-weight="700" font-size="13">正式環境（示意）</text>
+    <text x="25" y="420">設備相容性另用整合測試驗證，</text>
+    <text x="25" y="440">不靠假物件證明</text>
+    <text x="495" y="478" font-weight="700" font-size="13">單元測試（4 個測試，毫秒內跑完）</text>
+    <text x="495" y="420">讀取次數超過清單長度 → IndexError，</text>
+    <text x="495" y="440">代表被測程式多讀了，測試失敗是好事</text>
+  </g>
+</svg><figcaption><strong>架構圖｜HighTempAlarm 的依賴注入：正式環境與單元測試</strong>：HighTempAlarm 只依賴注入的 clock.now() 與 dev.read()。測試端換成 FakeClock 與 FakeModbus，所以「60 秒延遲」與「通訊逾時」都能在毫秒內測完；正式端為示意，設備相容性另用整合測試驗證。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" role="img" aria-labelledby="dg-tas-title dg-tas-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-tas-title">HighTempAlarm.poll() 的狀態機</title>
+  <desc id="dg-tas-desc">poll() 每次回傳 normal、pending、alarm 或 comm_fail。讀值大於 28.0 時從 normal 進入 pending 並記下 since；持續高溫但未滿 60 秒仍是 pending，滿 60 秒變 alarm，之後仍高溫就維持 alarm。任何時候讀值小於或等於 28.0 都回到 normal 並清除 since，剛好 28.0 也是 normal。讀取丟出 TimeoutError 時回傳 comm_fail 並清除 since，下一次讀值重新判定，高溫要重新計時。下方兩個測試結果為實測：每 30 秒讀 29、29、29、29 得到 pending、pending、alarm、alarm；若逾時不清除 since，序列 29、逾時、29、29 會變成 pending、comm_fail、alarm、alarm，test_timeout_resets_and_is_not_alarm 會失敗。</desc>
+  <defs>
+    <marker id="dg-tas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="24" cy="168" r="8" fill="currentColor"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="60" y="140" width="180" height="56" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="360" y="140" width="180" height="56" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-red" x="660" y="140" width="180" height="56" rx="24" stroke="#d64545"/>
+    <rect class="dg-blue" x="330" y="318" width="240" height="64" rx="24" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="412" width="420" height="72" rx="6"/>
+    <rect class="dg-box" x="460" y="412" width="420" height="72" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-tas-arrow)">
+    <line x1="32" y1="168" x2="58" y2="168"/>
+    <line x1="240" y1="158" x2="358" y2="158"/>
+    <line x1="360" y1="182" x2="242" y2="182"/>
+    <line x1="540" y1="168" x2="658" y2="168"/>
+    <polyline points="810,140 810,60 150,60 150,138"/>
+    <path d="M425,140 C425,98 475,98 475,138"/>
+    <path d="M690,140 C690,98 740,98 740,138"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" marker-end="url(#dg-tas-arrow)">
+    <polyline points="150,196 150,350 328,350"/>
+    <line x1="450" y1="196" x2="450" y2="316"/>
+    <polyline points="750,196 750,350 572,350"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="150" y="164" font-weight="700">normal</text>
+    <text x="150" y="182" font-size="12">since = None</text>
+    <text x="450" y="164" font-weight="700">pending</text>
+    <text x="450" y="182" font-size="12">since = 第一次高溫時間</text>
+    <text x="750" y="164" font-weight="700">alarm</text>
+    <text x="750" y="182" font-size="12">送出高溫告警</text>
+    <text x="450" y="342" font-weight="700">comm_fail（since = None）</text>
+    <text x="450" y="362" font-size="12">不誤報高溫；下一次讀值重新判定，</text>
+    <text x="450" y="377" font-size="12">高溫要從頭計時</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="299" y="150">v &gt; 28.0</text>
+    <text x="299" y="200">v ≤ 28.0</text>
+    <text x="599" y="150">滿 60 s</text>
+    <text x="450" y="52">任何時候 v ≤ 28.0（剛好 28.0 也是 normal）</text>
+    <text x="450" y="92">未滿 60 s</text>
+    <text x="715" y="92">仍高溫</text>
+    <text x="250" y="342" fill="#d64545">TimeoutError</text>
+    <text x="650" y="342" fill="#d64545">TimeoutError</text>
+    <text x="500" y="270" fill="#d64545">TimeoutError</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="34" y="436" font-weight="700" font-size="13">實測：每 30 s 讀 29、29、29、29</text>
+    <text x="34" y="458">→ pending、pending、alarm、alarm</text>
+    <text x="34" y="476">第 3 次距 since 60 s，等於 delay 就告警（≥）</text>
+    <text x="474" y="436" font-weight="700" font-size="13">實測：逾時若不清除 since</text>
+    <text x="474" y="458">29、逾時、29、29 → pending、comm_fail、alarm、alarm</text>
+    <text x="474" y="476">test_timeout_resets_and_is_not_alarm 失敗</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜HighTempAlarm.poll() 的狀態機</strong>：四種回傳值與轉移條件都取自 poll() 的程式碼：v ≤ 28.0 一律回 normal，TimeoutError 回 comm_fail 並清除 since。下方兩組序列為實際執行 run_sequence 與改寫版的結果（見練習 5、6）。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 590" role="img" aria-labelledby="dg-tpo-title dg-tpo-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-tpo-title">範例專案 OrderService.place_order() 的判斷順序</title>
+  <desc id="dg-tpo-desc">place_order 先去除客戶代號與冪等鍵的前後空白，任一為空白就拋出 OrderValidationError。接著檢查品項：至少一筆，sku 為非空白字串，數量與單價都必須是正整數；True、1.5、12.5、inf 或 sku 為 None 都拋出 OrderValidationError。品項合法後才查冪等鍵：沒有紀錄就以 next_id 建立新訂單並儲存。已有紀錄時比對客戶與品項，完全相同代表同一請求的重送，回傳原訂單而不新增；客戶或品項不同就拋出 IdempotencyConflictError。改寫前不做這一步比對，plant-b 用相同的鍵會拿到 plant-a 的訂單，自己的訂單則悄悄消失。</desc>
+  <defs>
+    <marker id="dg-tpo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="360" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="250,96 400,132 250,168 100,132" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,198 410,240 250,282 90,240" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,312 390,348 250,384 110,348" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,414 400,456 250,498 100,456" stroke="#3b82f6"/>
+    <rect class="dg-red" x="70" y="526" width="360" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="510" y="107" width="370" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="510" y="215" width="370" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="510" y="323" width="370" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="510" y="431" width="370" height="50" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-tpo-arrow)">
+    <line x1="250" y1="66" x2="250" y2="94"/>
+    <line x1="250" y1="168" x2="250" y2="196"/>
+    <line x1="250" y1="282" x2="250" y2="310"/>
+    <line x1="250" y1="384" x2="250" y2="412"/>
+    <line x1="250" y1="498" x2="250" y2="524"/>
+    <line x1="400" y1="132" x2="508" y2="132"/>
+    <line x1="410" y1="240" x2="508" y2="240"/>
+    <line x1="390" y1="348" x2="508" y2="348"/>
+    <line x1="400" y1="456" x2="508" y2="456"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="250" y="37" font-weight="700">place_order(customer_id, lines, key)</text>
+    <text x="250" y="56" font-size="12">先去除客戶代號與 key 的前後空白</text>
+    <text x="250" y="137" font-weight="700">客戶與 key 都非空白？</text>
+    <text x="250" y="236" font-weight="700">品項全部合法？</text>
+    <text x="250" y="254" font-size="12">sku 為字串；數量、單價為正整數</text>
+    <text x="250" y="353" font-weight="700">key 已有訂單？</text>
+    <text x="250" y="452" font-weight="700">客戶與品項</text>
+    <text x="250" y="469" font-weight="700">都和原訂單相同？</text>
+    <text x="250" y="547" font-weight="700" fill="#d64545">IdempotencyConflictError</text>
+    <text x="250" y="566" font-size="12">舊版：plant-b 拿到 plant-a 的訂單，自己的單消失</text>
+    <text x="695" y="128" font-weight="700" fill="#d64545">OrderValidationError</text>
+    <text x="695" y="147" font-size="12">空白客戶代號或空白 key</text>
+    <text x="695" y="236" font-weight="700" fill="#d64545">OrderValidationError</text>
+    <text x="695" y="255" font-size="12">空品項；True、1.5、12.5、inf、sku=None 都在此擋下</text>
+    <text x="695" y="344" font-weight="700" fill="#2f9e5b">建立並儲存新訂單</text>
+    <text x="695" y="363" font-size="12">next_id() → save()，記錄 key → 訂單 id</text>
+    <text x="695" y="452" font-weight="700" fill="#2f9e5b">回傳原訂單（同一請求重送）</text>
+    <text x="695" y="471" font-size="12">不新增訂單；舊版不比對內容就直接回傳</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="408" y="124">否</text>
+    <text x="260" y="188">是</text>
+    <text x="418" y="232">否</text>
+    <text x="260" y="302">是</text>
+    <text x="398" y="340">否</text>
+    <text x="260" y="404">是</text>
+    <text x="408" y="448">是</text>
+    <text x="260" y="516">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜範例專案 OrderService.place_order() 的判斷順序</strong>：對應深度改寫後的 範例程式碼/testing_quality_gate/src/testing_quality_gate/service.py：先驗證輸入與品項型別，再查冪等鍵；已有訂單時要比對客戶與品項，只有同一請求的重送才回傳原訂單（練習 7、8）。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：假時鐘與假通訊測試告警延遲</h3><p>HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。四個測試涵蓋延遲告警、短暫尖峰、剛好等於門檻，以及逾時重置。範例以 unittest 執行並整理輸出。</p><p><a class="button" download href="extensions/python_testing_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 unittest 測試設備邏輯：以假時鐘與假通訊取代真實設備，涵蓋正常、逾時與邊界（標準函式庫）。&quot;&quot;&quot;
 import io
 import unittest
 
@@ -687,7 +902,7 @@ if __name__ == &quot;__main__&quot;:
 test_exactly_at_limit_is_normal → ok
 test_short_spike_no_alarm → ok
 test_timeout_resets_and_is_not_alarm → ok
-共 4 個測試，失敗 0，錯誤 0</code></pre><h3>工程現場案例：高溫告警的測試要等一分鐘，所以沒人寫</h3><p>某專案的高溫告警邏輯直接呼叫 time.time() 與 Modbus 讀取函式。要測「連續 60 秒高於門檻才告警」就得真的等 60 秒，還要有一台能調溫度的設備，結果這段邏輯從來沒有自動化測試。一次修改把 >= 改成 >，剛好等於門檻時就誤報，上線後才發現。</p><p>把時間與設備當成參數傳入後，測試可以瞬間推進時間、模擬任何讀值序列與逾時。範例的 test_exactly_at_limit_is_normal 就是鎖定這個邊界的測試。</p><ol><li>找出邏輯中直接呼叫的時間、亂數、網路與檔案存取，改成可注入的參數。</li><li>為每個門檻寫邊界測試：低於、等於、高於。</li><li>通訊失敗要有專門的測試，確認不會被當成正常值或告警值。</li><li>假物件只模擬介面，真正的設備相容性另外用整合測試驗證。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 pytest 最新版為 9.2.0；unittest 測試類別可直接由 pytest 執行。Python 3.12 起 unittest 的命令列支援 --durations 顯示最慢的測試。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a> <a href="https://docs.python.org/3/library/unittest.html">來源：Python 文件：unittest</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 poll() 中的 v <= self.limit 改成 v < self.limit，哪個測試會失敗？</p><details><summary>看解答</summary><p>test_exactly_at_limit_is_normal。28.0 會被當成超溫，回傳 pending 而不是 normal。</p></details></li><li><p>為什麼逾時時要把 self.since 設回 None？</p><details><summary>看解答</summary><p>通訊中斷期間無法確認溫度是否持續高於門檻，延續計時可能在通訊恢復後立刻誤報。重置是保守的設計；若業務要求不同（例如逾時也算風險），要明確寫出並測試。</p></details></li><li><p>若想測試「高溫持續 59 秒不告警、60 秒告警」，run_sequence 的 step 要怎麼設？</p><details><summary>看解答</summary><p>可以設 step=59 並給兩筆高溫，第二筆距離第一筆 59 秒應為 pending；再另寫 step=60 的案例應為 alarm。假時鐘讓精確的邊界時間測試變得容易。</p></details></li><li><p>FakeModbus 用清單依序回傳值。若被呼叫的次數多於清單長度會怎樣？這是好事嗎？</p><details><summary>看解答</summary><p>pop(0) 會丟出 IndexError，測試失敗。這是好事：代表被測程式讀取次數超出預期，可能有重複讀取或迴圈錯誤。</p></details></li></ol></section><!-- extension:end -->
+共 4 個測試，失敗 0，錯誤 0</code></pre><h3>工程現場案例：高溫告警的測試要等一分鐘，所以沒人寫</h3><p>某專案的高溫告警邏輯直接呼叫 time.time() 與 Modbus 讀取函式。要測「連續 60 秒高於門檻才告警」就得真的等 60 秒，還要有一台能調溫度的設備，結果這段邏輯從來沒有自動化測試。一次修改把 >= 改成 >，剛好等於門檻時就誤報，上線後才發現。</p><p>把時間與設備當成參數傳入後，測試可以瞬間推進時間、模擬任何讀值序列與逾時。範例的 test_exactly_at_limit_is_normal 就是鎖定這個邊界的測試。</p><ol><li>找出邏輯中直接呼叫的時間、亂數、網路與檔案存取，改成可注入的參數。</li><li>為每個門檻寫邊界測試：低於、等於、高於。</li><li>通訊失敗要有專門的測試，確認不會被當成正常值或告警值。</li><li>假物件只模擬介面，真正的設備相容性另外用整合測試驗證。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時 pytest 最新版為 9.2.0；unittest 測試類別可直接由 pytest 執行。Python 3.12 起 unittest 的命令列支援 --durations 顯示最慢的測試。 <a href="https://pypi.org/project/pytest/">來源：PyPI：pytest</a> <a href="https://docs.python.org/3/library/unittest.html">來源：Python 文件：unittest</a></li><li>2026-11-30 核對範例專案 testing_quality_gate（unittest 10 項、run_quality_gate.py 在 CPython 3.13.18、3.14.10、3.15.2 皆通過；新測試套到改寫前的 service.py 得到 6 個失敗、1 個錯誤）：同一冪等鍵被不同客戶或不同品項重用時改拋 IdempotencyConflictError；數量與單價必須是正整數，bool 另外排除，因為 bool 是 int 的子類別。 <a href="https://docs.python.org/3/library/functions.html#bool">來源：Python 文件：內建型別 bool（int 的子類別）</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 poll() 中的 v <= self.limit 改成 v < self.limit，哪個測試會失敗？</p><details><summary>看解答</summary><p>test_exactly_at_limit_is_normal。28.0 會被當成超溫，回傳 pending 而不是 normal。</p></details></li><li><p>為什麼逾時時要把 self.since 設回 None？</p><details><summary>看解答</summary><p>通訊中斷期間無法確認溫度是否持續高於門檻，延續計時可能在通訊恢復後立刻誤報。重置是保守的設計；若業務要求不同（例如逾時也算風險），要明確寫出並測試。</p></details></li><li><p>若想測試「高溫持續 59 秒不告警、60 秒告警」，run_sequence 的 step 要怎麼設？</p><details><summary>看解答</summary><p>可以設 step=59 並給兩筆高溫，第二筆距離第一筆 59 秒應為 pending；再另寫 step=60 的案例應為 alarm。假時鐘讓精確的邊界時間測試變得容易。</p></details></li><li><p>FakeModbus 用清單依序回傳值。若被呼叫的次數多於清單長度會怎樣？這是好事嗎？</p><details><summary>看解答</summary><p>pop(0) 會丟出 IndexError，測試失敗。這是好事：代表被測程式讀取次數超出預期，可能有重複讀取或迴圈錯誤。</p></details></li><li><p>run_sequence([29, 29, 29, 29]) 的結果是什麼？告警之後仍然高溫，poll() 會一直回傳 alarm 嗎？</p><details><summary>看解答</summary><p>['pending', 'pending', 'alarm', 'alarm']（實際執行驗證）。第 3 次讀值距離 since 剛好 60 秒，條件是 ≥，所以告警；之後 since 不變，持續高溫就一直是 alarm。若告警系統每次收到 alarm 都送通知，會變成每 30 秒通知一次，所以通常在 alarm 的「進入」時送一次，或另外記錄已通知狀態，並為此寫測試。</p></details></li><li><p>有人把 except TimeoutError 分支裡的 self.since = None 刪掉。哪個測試會失敗？實際回傳的序列是什麼？</p><details><summary>看解答</summary><p>test_timeout_resets_and_is_not_alarm 失敗。序列 [29, 逾時, 29, 29] 變成 ['pending', 'comm_fail', 'alarm', 'alarm']：since 停在 0 秒，第 3 次讀值時已過 60 秒就直接告警，但中間有 30 秒其實不知道溫度（以改寫的類別實際執行驗證）。這正是測試要鎖住的設計決定；若現場要求逾時也要延續計時，要先改測試、寫明理由，再改程式。</p></details></li><li><p>改寫前的範例專案：plant-a 用 idempotency_key 'req-001' 下 1 個 sensor（100 分），接著 plant-b 用同一個 key 下 5 個 gateway（每個 8,900 分）。第二次呼叫回傳什麼？原本的測試為什麼沒抓到？</p><details><summary>看解答</summary><p>回傳 plant-a 的訂單：customer_id plant-a、total_cents 100，而且與第一次是同一個物件；plant-b 的 44,500 分訂單沒有建立，也沒有任何錯誤（已實際執行驗證）。原本的 test_duplicate_idempotency_key_returns_existing_order 甚至把「同一個 key、數量改成 99 仍回傳舊訂單」寫成預期行為，測試把缺陷鎖成了規格。改寫後只有客戶與品項都相同的重送才回傳原訂單，其餘拋出 IdempotencyConflictError，並各有一個測試。</p></details></li><li><p>OrderLine(sku='sensor', quantity=True, unit_price_cents=100) 在改寫前會被接受嗎？quantity=1.5、unit_price_cents=12.5 或 float('inf') 呢？</p><details><summary>看解答</summary><p>改寫前全部接受：True 的 total_cents 是 100（bool 是 int 的子類別，True <= 0 為 False），1.5 得到 150.0、12.5 × 2 得到 25.0、inf 得到 inf，金額從整數「分」變成浮點數（已實際執行驗證）。只寫 quantity <= 0 的邊界測試抓不到型別錯誤，所以改寫後的表格測試加入 True、1.5、12.5、inf 與 sku=None，驗證時用 isinstance(value, int) and not isinstance(value, bool)。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -702,16 +917,16 @@ test_timeout_resets_and_is_not_alarm → ok
         ["fixture-factory", "Factory", "Factory 建立可讀測試資料", "測試資料應清楚呈現重點，預設值隱藏無關欄位。", "order = make_order(total=1000)", "test data shows intent."],
         ["fixture-clock", "Clock", "時間要注入，不要直接呼叫 now", "到期、排程、重試與快取測試若依賴真實時間，會變成不穩定測試。", "service = Service(clock=FakeClock('2026-05-13'))", "time behavior is deterministic."],
         ["fixture-temp-path", "Temp Path", "檔案測試使用隔離目錄", "每個測試用 temporary directory，避免污染工作目錄與前一次測試結果。", "with tempfile.TemporaryDirectory() as path:", "file tests are repeatable."],
-        ["fixture-idempotency-key", "Idempotency", "重試測試要有固定 idempotency key", "背景任務、API retry、message consumer 都要證明重送不會重複副作用。", "service.place_order(key='req-001')", "duplicate retry returns prior result."]
+        ["fixture-idempotency-key", "Idempotency", "重試測試要有固定 idempotency key", "背景任務、API retry、message consumer 都要證明重送不會重複副作用；同一個 key 換了客戶或內容要拒絕，不能回傳舊結果。", "service.place_order('plant-a', lines, idempotency_key='req-001')", "same request returns prior order; changed request raises IdempotencyConflictError."]
       ],
       unit: [
         ["unit-happy-path", "Rule", "正常路徑只測一個主要規則", "一個測試同時檢查太多規則會讓失敗難定位。", "self.assertEqual(order.total_cents, 1500)", "business rule is locked."],
         ["unit-error-path", "Error", "錯誤路徑要和正常路徑同級", "空輸入、負數、未知狀態、權限不足都要直接測，而不是等整合測試碰巧觸發。", "with self.assertRaises(OrderValidationError):", "bad input is rejected."],
-        ["unit-boundary", "Boundary", "邊界值測試寫成表格", "0、1、上限、超限、空集合、重複值通常比隨機 happy path 更重要。", "for quantity in [0, -1]: ...", "edge cases are visible."],
+        ["unit-boundary", "Boundary", "邊界值測試寫成表格", "0、1、上限、超限、空集合、重複值與型別邊界（bool 是 int 的子類別，True 會被當成 1）通常比隨機 happy path 更重要。", "for quantity in [0, -1, True, 1.5]: ...", "edge cases are visible."],
         ["unit-fake-repo", "Fake", "Fake repository 要保留真實語意", "fake 不是萬能 mock，它應保留 unique、idempotency 或查詢語意，否則測試會失真。", "repo = InMemoryOrderRepository()", "unit test still reflects domain constraints."]
       ],
       integration: [
-        ["integration-repository", "Repo", "Repository 整合測試驗證 mapping", "SQL row、JSON file、外部 API payload 到 domain object 的 mapping 要被測到。", "repo.save(order)\nself.assertEqual(repo.get(id).total, 1000)", "boundary mapping is proven."],
+        ["integration-repository", "Repo", "Repository 整合測試驗證 mapping", "SQL row、JSON file、外部 API payload 到 domain object 的 mapping 要被測到。", "repo.save(order)\nself.assertEqual(repo.find_by_idempotency_key('req-001').total_cents, 1000)", "boundary mapping is proven."],
         ["integration-contract", "Contract", "Contract sample 固定外部契約", "第三方 API 或內部 service 變更欄位時，consumer contract 應在 CI 先失敗。", "payload = load_json('samples/order-created.json')", "schema drift is detected."],
         ["integration-failure-injection", "Failure", "整合測試要注入邊界失敗", "timeout、disk full、duplicate event、invalid payload 要有可重現測試。", "gateway.fail_next_call = TimeoutError()", "failure path is not theoretical."],
         ["integration-smoke", "Smoke", "Smoke test 驗證交付入口", "release 前至少要證明 CLI、API health、migration 或主要 command 可以啟動。", "python -m package.demo", "artifact entrypoint is alive."]
@@ -729,9 +944,9 @@ test_timeout_resets_and_is_not_alarm → ok
         ["ci-release-note", "Release", "Release note 要列測試命令與結果", "版本標註應包含測試命令、通過時間、產物與 rollback 限制。", "Tests: py_compile passed; unittest 8 passed", "release is auditable."]
       ],
       sample: [
-        ["sample-domain", "Sample", "範例 domain 鎖住訂單規則", "OrderService 驗證 customer、line item、金額與冪等鍵。", "service.place_order(...)", "business rules have unit tests."],
+        ["sample-domain", "Sample", "範例 domain 鎖住訂單規則", "OrderService 驗證 customer、line item、數量與金額必須是正整數（拒絕 True、1.5、inf），並在冪等鍵被不同請求重用時拋出 IdempotencyConflictError。", "service.place_order(...)", "business rules have unit tests."],
         ["sample-repo", "Sample", "InMemory repository 支援 fake 邊界", "標準庫範例用 fake repository 保留 idempotency 語意。", "repo.find_by_idempotency_key(key)", "fake behavior is meaningful."],
-        ["sample-tests", "Sample", "unittest 覆蓋正常與失敗路徑", "不依賴 pytest 也能示範測試工程最小閉環。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "8 tests pass."],
+        ["sample-tests", "Sample", "unittest 覆蓋正常與失敗路徑", "不依賴 pytest 也能示範測試工程最小閉環。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "10 tests pass."],
         ["sample-gate", "Sample", "quality gate 串起 compile 與測試", "先編譯，再執行測試；沒有執行案例、跳過或預期失敗也會攔下。", "python3 scripts/run_quality_gate.py", "compile and tests pass."],
         ["sample-release-evidence", "Sample", "範例 README 保留驗收命令", "教材交付要讓讀者能直接重跑，而不是只看截圖。", "README.md -> Verification", "handoff is reproducible."],
         ["sample-next-step", "Sample", "後續可升級 pytest / coverage / ruff", "標準庫 baseline 通過後，再加入工具鏈才不會把學習門檻拉太高。", "pytest -q --cov", "tooling is incremental."]

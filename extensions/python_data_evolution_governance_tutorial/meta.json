@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-29",
  "intro": "本頁說明資料演進治理。本節示範一種不需要改寫舊資料的做法：每筆紀錄帶 schema 版本，讀取時依序套用升級函式到最新結構；遇到比程式更新的版本則明確拒絕。",
  "example_title": "版本化紀錄與逐版升級",
  "example_desc": "v1 → v2 補上單位；v2 → v3 欄位改名、單位代碼標準化、新增品質欄位（舊資料標記 unknown）。每個升級函式只處理相鄰兩版，新增版本時只需加一個函式。",
@@ -45,6 +45,28 @@
   {
    "q": "升級函式為什麼要回傳新的 dict，而不是直接修改傳入的 r？",
    "a": "<p>避免副作用：呼叫端若還持有原始物件，原地修改會讓它意外改變，也讓測試難以比對前後差異。</p>"
+  },
+  {
+   "q": "在正文的 SQLite 實驗中，先讓第一批回填在更新 checkpoint 前中斷，接著以 compat_write(db, 5, 30) 新增一筆，再反覆呼叫 backfill_batch() 直到回傳 0。checkpoint 會停在哪裡？各批次依序回傳什麼？第二批的 2 代表更新了 2 筆嗎？",
+   "a": "<p>中斷後整批 ROLLBACK，checkpoint 仍是 0，id 1～3 的 deci_c 都還是 NULL。之後三次呼叫依序回傳 2、2、0，checkpoint 停在 5，四筆的 deci_c 分別是 180、220、270、300（已用 sqlite_data_evolution_lab.py 實際執行驗證）。</p><p>第二批選到 id 3 與 5，但 id 5 已由相容寫入填好 300，<code>WHERE deci_c IS NULL</code> 讓它不被覆寫，實際只更新 id 3。backfill_batch() 回傳的是「掃過的列數」，不是「修改的列數」，所以不能把各批回傳值加總當成回填完成的證據；收斂前要靠 validate() 獨立掃描全表。</p>"
+  },
+  {
+   "q": "本頁範例專案中，records 為 <code>[缺 device_id 的 record_id 1, 正常的 record_id 2]</code>，用同一個 <code>Checkpoint()</code> 連續呼叫 <code>backfill_records()</code> 兩次。2026-11-30 修正前，第二輪的 summary 是什麼？報告會怎麼誤導？修正後呢？",
+   "a": "<p>修正前：第一輪 upgraded=1、drifted=1，checkpoint 推到 2；第二輪兩筆的 id 都 ≤ 2，全部當成已處理跳過，得到 <code>skipped=2, drifted=0, rollback_validated=True</code>。第二輪的報告看起來是「零漂移、回讀通過」，剛好滿足 manifest 的 contract 條件，壞資料卻從未修好。</p><p>修正後：轉換失敗的 id 記在 <code>Checkpoint.drifted_ids=[1]</code>，第二輪重試 id 1 仍失敗，得到 <code>upgraded=0, already_current=0, skipped=1, drifted=1, rollback_validated=False</code>（本輪沒有轉換任何資料，沒有回讀證據），報告的 <code>contract_ready</code> 為 false。補上 device_id 後再跑一輪，id 1 才會升版並移出清單（已實際執行驗證）。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "state",
+   "title": "SQLite 升版實驗的 schema 狀態",
+   "file": "diagram-migration-states.svg",
+   "caption": "對應正文的 sqlite_data_evolution_lab.py：以 PRAGMA user_version 標示 V1、V2、V3。回填批次失敗時整批 ROLLBACK，last_id 不動；回傳 0 只代表沒有下一批，收斂前仍要由 validate() 全表確認 NULL 與差異為零。"
+  },
+  {
+   "kind": "flow",
+   "title": "load() 逐版升級的判斷流程",
+   "file": "diagram-load-upgrade-flow.svg",
+   "caption": "對應延伸範例的 load()：比程式新的版本直接拒絕；較舊的版本逐版套用升級函式，缺少某版的函式（例如 v0）會拋 KeyError 停下，而不是猜測格式。"
   }
  ]
 }

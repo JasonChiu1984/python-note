@@ -19,8 +19,8 @@ def main() -> int:
 
     assert len(readings) == 2
     assert report["opcua"]["endpoint_url"] == "opc.tcp://192.168.10.20:4840"
-    assert report["opcua"]["security_mode"] == "None"
-    assert report["bacnet"]["bbmd"] == "192.168.10.2"
+    assert report["opcua"]["security_mode"] == "SignAndEncrypt"
+    assert report["bacnet"]["bbmd"] is None
     assert report["mqtt"][0]["qos"] == 1
     assert not report["fail_safe_active"]
 

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 580" role="img" aria-labelledby="dg-dbl-title dg-dbl-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dbl-title">另一個寫入交易未結束時，唯讀查詢的兩種結果</title>
+  <desc id="dg-dbl-desc">對應範例專案 database_unit_of_work 的深度改寫與測試 test_read_does_not_wait_for_another_writer。閘道器的寫入連線先執行 BEGIN IMMEDIATE 取得寫入鎖，再 INSERT 一筆尚未提交的資料。舊版 list_open_notes 透過 UnitOfWork.open 每次執行 initialize_database，其中 INSERT OR IGNORE schema_migrations 也要寫入鎖，於是等滿 timeout 5 秒後丟 OperationalError: database is locked，而且這條連線沒有關閉。新版把建表移到 NoteService 建立時執行一次，唯讀的 UnitOfWork 只用延遲的 BEGIN 加 SELECT，不必搶寫入鎖，立刻讀到已提交的一筆 pump inspection，看不到另一連線未提交的列，結束時 ROLLBACK 讀交易並關閉連線。寫入的 create_note 則用 BEGIN IMMEDIATE，在 timeout 內等不到鎖時同樣丟 OperationalError。</desc>
+  <defs>
+    <marker id="dg-dbl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="14" width="180" height="46" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="240" y="14" width="180" height="46" rx="6"/>
+    <rect class="dg-box" x="460" y="14" width="180" height="46" rx="6"/>
+    <rect class="dg-box" x="680" y="14" width="180" height="46" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="110" y1="60" x2="110" y2="500"/>
+    <line x1="330" y1="60" x2="330" y2="500"/>
+    <line x1="550" y1="60" x2="550" y2="268"/>
+    <line x1="770" y1="60" x2="770" y2="418"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="460" y="270" width="180" height="70" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="680" y="420" width="180" height="70" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="20" y="514" width="840" height="52" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dbl-arrow)">
+    <line x1="110" y1="104" x2="328" y2="104"/>
+    <line x1="110" y1="144" x2="328" y2="144"/>
+    <line x1="550" y1="206" x2="332" y2="206"/>
+    <line class="dg-line-red" x1="330" y1="248" x2="548" y2="248" stroke="#d64545" stroke-dasharray="6 4"/>
+    <line x1="770" y1="376" x2="332" y2="376"/>
+    <line class="dg-line-green" x1="330" y1="404" x2="768" y2="404" stroke="#2f9e5b"/>
+    <line x1="110" y1="476" x2="328" y2="476" stroke-dasharray="6 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="35" font-weight="700">閘道器寫入連線</text>
+    <text x="110" y="52" font-size="12">另一個程序</text>
+    <text x="330" y="35" font-weight="700">notes.db 鎖</text>
+    <text x="330" y="52" font-size="12">同時只有一個寫入者</text>
+    <text x="550" y="35" font-weight="700">list_open_notes()</text>
+    <text x="550" y="52" font-size="12">舊版</text>
+    <text x="770" y="35" font-weight="700">list_open_notes()</text>
+    <text x="770" y="52" font-size="12">新版（write=False）</text>
+    <text x="220" y="97" font-size="12">BEGIN IMMEDIATE：取得寫入鎖</text>
+    <text x="220" y="137" font-size="12">INSERT（尚未 COMMIT）</text>
+    <text x="440" y="182" font-size="12">open() 跑 initialize_database</text>
+    <text x="440" y="199" font-size="12">INSERT OR IGNORE 要寫入鎖</text>
+    <text x="440" y="241" font-size="12">busy：等滿 timeout 5 s</text>
+    <text x="550" y="292" font-weight="700">OperationalError</text>
+    <text x="550" y="310" font-size="12">database is locked</text>
+    <text x="550" y="328" font-size="12">連線沒有關閉</text>
+    <text x="550" y="369" font-size="12">BEGIN（延遲）＋ SELECT，不要寫入鎖</text>
+    <text x="550" y="397" font-size="12">只讀到已提交的列</text>
+    <text x="770" y="442" font-weight="700">['pump inspection']</text>
+    <text x="770" y="460" font-size="12">0.0 s，看不到未提交列</text>
+    <text x="770" y="478" font-size="12">ROLLBACK 讀交易＋close</text>
+    <text x="220" y="469" font-size="12">COMMIT／ROLLBACK 才釋放鎖</text>
+    <text x="440" y="536" font-size="12">寫入的 create_note() 用 BEGIN IMMEDIATE：在 timeout 內等鎖，等不到同樣丟 OperationalError，</text>
+    <text x="440" y="555" font-size="12">連線在 finally 關閉（test_write_times_out_while_another_writer_holds_lock）。</text>
+  </g>
+</svg>

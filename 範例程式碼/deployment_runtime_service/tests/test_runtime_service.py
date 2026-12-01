@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import json
 import os
@@ -14,6 +15,8 @@ from urllib.request import urlopen
 from deployment_runtime_service.config import ConfigError, load_config
 from deployment_runtime_service.deployment_contract import validate_deployment_files
 from deployment_runtime_service.health import RuntimeState, health_report, readiness_report
+from deployment_runtime_service.healthcheck import HEALTHY, UNHEALTHY, probe, probe_url
+from deployment_runtime_service.server import build_server
 from deployment_runtime_service.logging_utils import log_json, redact
 
 
@@ -92,6 +95,39 @@ class DeploymentContractTests(unittest.TestCase):
         missing = validate_deployment_files(PROJECT_ROOT)
 
         self.assertEqual(missing, {"Dockerfile": [], "compose.yaml": [], ".dockerignore": []})
+
+
+class HealthcheckProbeTests(unittest.TestCase):
+    """The container healthcheck must reach the running process, not rebuild state."""
+
+    def test_wildcard_bind_is_probed_through_loopback(self) -> None:
+        self.assertEqual(probe_url("0.0.0.0", 8080), "http://127.0.0.1:8080/healthz")
+        self.assertEqual(probe_url("::1", 8080), "http://[::1]:8080/healthz")
+
+    def test_no_listener_is_unhealthy(self) -> None:
+        with socket.socket() as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        self.assertEqual(probe(probe_url("127.0.0.1", port), timeout=1), UNHEALTHY)
+
+    def test_running_server_is_healthy(self) -> None:
+        config = replace(load_config({"APP_HOST": "127.0.0.1"}), port=0)  # OS picks a free port
+        server = build_server(config, RuntimeState.started_now())
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            self.assertEqual(probe(probe_url("127.0.0.1", port), timeout=2), HEALTHY)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+
+    def test_invalid_config_uses_unhealthy_not_reserved_code(self) -> None:
+        env = dict(os.environ, PYTHONPATH=str(PROJECT_ROOT / "src"), APP_PORT="70000")
+        result = subprocess.run([sys.executable, "-m", "deployment_runtime_service.healthcheck"],
+                                env=env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, UNHEALTHY)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX signal delivery required")

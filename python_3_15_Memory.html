@@ -919,7 +919,135 @@ html[data-lab-layout] main :is(.grid,.flex)>* {max-inline-size:100%}
       </div>
     </section>
 
-  <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本節用 tracemalloc 實際量測同樣 10 萬筆讀值，用三種資料結構存放時的記憶體差距，並示範 frozendict 作為不可變、可雜湊設定物件的用法。</p><h3>可實跑範例：tracemalloc 比較資料結構與 frozendict 設定</h3><p>tracemalloc 量的是 Python 物件配置，數值會隨版本與平台略有不同，重點是倍數關係。frozendict 是 Python 3.15 新增的內建型別，因此本範例需要 3.15。</p><p><a class="button" download href="extensions/python_3_15_Memory/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 tracemalloc 比較三種存放 10 萬筆讀值的方式，並示範 frozendict 作為不可變設定的記憶與雜湊行為。&quot;&quot;&quot;
+  <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本節用 tracemalloc 實際量測同樣 10 萬筆讀值，用三種資料結構存放時的記憶體差距，並示範 frozendict 作為不可變、可雜湊設定物件的用法。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="dg-mly-title dg-mly-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-mly-title">每筆讀值在三種結構中的記憶體佈局</title>
+  <desc id="dg-mly-desc">對應延伸範例在 CPython 3.15.2 x86-64 上的 tracemalloc 量測，10 萬筆讀值。list[float]：清單每格是 8 bytes 的指標，指向一個 24 bytes 的 float 物件，每筆約 32 bytes，合計約 3.1 MiB。array('d')：數值直接以 8 bytes 的 double 連續存放，沒有物件開銷，每筆約 8 bytes，合計約 0.8 MiB。list[dict]：清單每格的指標指向一個 184 bytes 的字典，字典再指向一個 28 bytes 的 int 時間戳與一個 24 bytes 的 float 值；鍵字串 ts 與 v 是所有字典共用的同一個物件，不重複計算。每筆約 248 bytes，合計約 23.6 MiB，是 list[float] 的 7.7 倍。物件大小以 sys.getsizeof 取得，會隨版本與平台不同。</desc>
+  <defs>
+    <marker id="dg-mly-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="170" y="30" width="150" height="50" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="390" y="30" width="150" height="50" rx="6"/>
+    <rect class="dg-box dg-blue" x="170" y="130" width="370" height="50" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="170" y="236" width="150" height="50" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="390" y="236" width="150" height="50" rx="6"/>
+    <rect class="dg-box" x="610" y="216" width="130" height="40" rx="6"/>
+    <rect class="dg-box" x="610" y="270" width="130" height="40" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="610" y="140" width="270" height="30" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="610" y="40" width="270" height="30" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="760" y="236" width="120" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="20" y="334" width="860" height="50" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-mly-arrow)">
+    <line x1="320" y1="55" x2="388" y2="55"/>
+    <line x1="320" y1="261" x2="388" y2="261"/>
+    <line x1="540" y1="252" x2="608" y2="238"/>
+    <line x1="540" y1="270" x2="608" y2="288"/>
+  </g>
+  <g fill="currentColor" font-weight="700">
+    <text x="20" y="52">list[float]</text>
+    <text x="20" y="158">array('d')</text>
+    <text x="20" y="258">list[dict]</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="20" y="70">指標＋物件</text>
+    <text x="20" y="174">連續數值</text>
+    <text x="20" y="276">指標＋字典＋兩個值</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="245" y="52" font-weight="700">清單格</text>
+    <text x="245" y="69" font-size="12">指標 8 B</text>
+    <text x="465" y="52" font-weight="700">float 物件</text>
+    <text x="465" y="69" font-size="12">24 B</text>
+    <text x="355" y="152" font-weight="700">double 直接存放</text>
+    <text x="355" y="169" font-size="12">每筆 8 B，沒有物件開銷</text>
+    <text x="245" y="258" font-weight="700">清單格</text>
+    <text x="245" y="275" font-size="12">指標 8 B</text>
+    <text x="465" y="258" font-weight="700">dict 物件</text>
+    <text x="465" y="275" font-size="12">184 B</text>
+    <text x="675" y="241" font-size="12">int ts　28 B</text>
+    <text x="675" y="295" font-size="12">float v　24 B</text>
+    <text x="745" y="60" font-weight="700">約 32 B／筆 → 3.1 MiB</text>
+    <text x="745" y="160" font-weight="700">約 8 B／筆 → 0.8 MiB</text>
+    <text x="820" y="258" font-weight="700">約 248 B／筆</text>
+    <text x="820" y="275" font-size="12">23.6 MiB，7.7 倍</text>
+    <text x="450" y="355" font-weight="700">鍵字串 "ts"、"v" 由所有字典共用，不隨筆數增加；增加的是每筆的 dict、int 與 float 物件</text>
+    <text x="450" y="373" font-size="12">CPython 3.15.2 x86-64、10 萬筆；物件大小取自 sys.getsizeof，換版本或平台會不同，請比倍數而不是背數字</text>
+  </g>
+</svg><figcaption><strong>架構圖｜每筆讀值在三種結構中的記憶體佈局</strong>：對應範例的三種結構：list[float] 每筆是指標加 float 物件；array('d') 直接存 8 bytes 數值；list[dict] 每筆多一個字典和 int、float 兩個物件，所以是 list[float] 的 7.7 倍。數字為 CPython 3.15.2 x86-64 的量測，換平台請比倍數。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" role="img" aria-labelledby="dg-mtf-title dg-mtf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-mtf-title">報表程式記憶體過高時的處理流程</title>
+  <desc id="dg-mtf-desc">對應延伸章節現場案例的步驟。程式被系統終止或常駐記憶體過高時，先用 tracemalloc 量測：current 是建好的結構常駐多少，peak 是建構過程的最高值。若 peak 遠高於 current，代表建構過程有暫存清單，改用產生器或分批讀取。接著看最大的結構是不是大量同型數值，是就改成每個點位一個 array('d') 或 NumPy、pandas 欄位，加上共用時間軸。若是重複解析的不變設定，就改用 frozendict 當快取鍵重用解析結果。調整後在部署主機的記憶體上限下做壓力測試，峰值超過上限就回到量測，低於上限才記錄峰值並上線。Tachyon 是時間取樣剖析器，用來找 CPU 與等待熱點，不量記憶體配置，所以這個流程用 tracemalloc。</desc>
+  <defs>
+    <marker id="dg-mtf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="300" y="70" width="300" height="50" rx="6" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="450,140 610,170 450,200 290,170"/>
+    <polygon class="dg-box" points="450,220 610,250 450,280 290,250"/>
+    <polygon class="dg-box" points="450,300 610,330 450,360 290,330"/>
+    <rect class="dg-box" x="670" y="148" width="210" height="44" rx="6"/>
+    <rect class="dg-box" x="670" y="228" width="210" height="44" rx="6"/>
+    <rect class="dg-box" x="670" y="308" width="210" height="44" rx="6"/>
+    <polygon class="dg-box" points="450,390 610,420 450,450 290,420"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="300" y="10" width="300" height="40" rx="20" stroke="#d64545"/>
+    <rect class="dg-green" x="670" y="400" width="210" height="40" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="20" y="10" width="240" height="70" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-mtf-arrow)">
+    <line x1="450" y1="50" x2="450" y2="68"/>
+    <line x1="450" y1="120" x2="450" y2="138"/>
+    <line x1="610" y1="170" x2="668" y2="170"/>
+    <line x1="450" y1="200" x2="450" y2="218"/>
+    <line x1="610" y1="250" x2="668" y2="250"/>
+    <line x1="450" y1="280" x2="450" y2="298"/>
+    <line x1="610" y1="330" x2="668" y2="330"/>
+    <line x1="450" y1="360" x2="450" y2="388"/>
+    <line x1="610" y1="420" x2="668" y2="420"/>
+    <polyline points="880,192 892,192 892,376 454,376"/>
+    <polyline points="290,420 240,420 240,95 298,95"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <line x1="880" y1="250" x2="892" y2="250"/>
+    <line x1="880" y1="330" x2="892" y2="330"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="35" font-weight="700">被系統終止／常駐記憶體過高</text>
+    <text x="450" y="91" font-weight="700">tracemalloc 量測</text>
+    <text x="450" y="109" font-size="12">current＝常駐；peak＝建構過程最高值</text>
+    <text x="450" y="175" font-weight="700">peak 遠高於 current？</text>
+    <text x="450" y="255" font-weight="700">大量同型數值？</text>
+    <text x="450" y="335" font-weight="700">重複解析的不變設定？</text>
+    <text x="450" y="425" font-weight="700">壓測峰值 &lt; 部署上限？</text>
+    <text x="775" y="167" font-weight="700">改產生器或分批讀取</text>
+    <text x="775" y="184" font-size="12">去掉建構時的暫存清單</text>
+    <text x="775" y="247" font-weight="700">每點位一個 array('d')</text>
+    <text x="775" y="264" font-size="12">或 NumPy／pandas 欄位＋共用時間軸</text>
+    <text x="775" y="327" font-weight="700">frozendict 當快取鍵</text>
+    <text x="775" y="344" font-size="12">同一設定只解析一次</text>
+    <text x="775" y="425" font-weight="700">記錄峰值，上線</text>
+    <text x="140" y="34" font-weight="700">Tachyon 不量記憶體</text>
+    <text x="140" y="52" font-size="12">它是時間取樣剖析器，</text>
+    <text x="140" y="69" font-size="12">找 CPU／等待熱點用</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="625" y="162">是</text>
+    <text x="458" y="214">否</text>
+    <text x="625" y="242">是</text>
+    <text x="458" y="294">否</text>
+    <text x="625" y="322">是</text>
+    <text x="442" y="372" text-anchor="end">否</text>
+    <text x="625" y="412">是</text>
+    <text x="232" y="260" text-anchor="end">否：再量測</text>
+  </g>
+</svg><figcaption><strong>流程圖｜報表程式記憶體過高時的處理流程</strong>：對應現場案例的步驟：先用 tracemalloc 分辨常駐（current）與建構峰值（peak），再依資料型態選 array／NumPy 或 frozendict 快取，最後在部署上限下壓測。Tachyon 只取樣時間，不能用來找記憶體大戶。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：tracemalloc 比較資料結構與 frozendict 設定</h3><p>tracemalloc 量的是 Python 物件配置，數值會隨版本與平台略有不同，重點是倍數關係。frozendict 是 Python 3.15 新增的內建型別，因此本範例需要 3.15。</p><p><a class="button" download href="extensions/python_3_15_Memory/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用 tracemalloc 比較三種存放 10 萬筆讀值的方式，並示範 frozendict 作為不可變設定的記憶與雜湊行為。&quot;&quot;&quot;
 import sys
 import tracemalloc
 from array import array
@@ -961,7 +1089,7 @@ array(&#x27;d&#x27;)   約   0.8 MiB（ 0.3 倍）
 list[dict]   約  23.6 MiB（ 7.7 倍）
 frozendict 當快取鍵： 已解析的點位設定
 修改 frozendict： TypeError
-產生新版本： frozendict({&#x27;device&#x27;: &#x27;AHU-01&#x27;, &#x27;unit_id&#x27;: 3, &#x27;scale&#x27;: 0.01})</code></pre><h3>工程現場案例：一週趨勢資料讓報表程式記憶體爆掉</h3><p>某報表程式把一週、200 個點位、每分鐘一筆的資料讀成 list[dict]，每筆字典含時間戳與數值，總共約 200 萬筆。依範例的比例，list[dict] 約是 list[float] 的 7.7 倍、array('d') 的 25 倍以上，跑在 1 GB 記憶體的邊緣主機上直接被系統終止。</p><p>改成每個點位一個 array('d') 加一個共用的時間軸後，記憶體降到原本的幾十分之一。設定類資料則改用 frozendict：不會被意外修改，又能當作快取鍵，避免同樣的點位設定被重複解析。</p><ol><li>用 tracemalloc 或 Tachyon 找出記憶體最大的資料結構，不要憑感覺優化。</li><li>大量同型數值改用 array、NumPy 或 pandas 欄位，而不是物件清單。</li><li>不變的設定用 frozendict 或 frozen dataclass，並當作快取鍵重用解析結果。</li><li>在部署環境的記憶體上限下做壓力測試，記錄峰值。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 3.15 新增內建 frozendict（PEP 814）與 Tachyon 取樣剖析器（profiling.sampling，PEP 799）；增量 GC 已在 3.14.5 與 3.15 回復為 3.13 的分代 GC。本範例以 CPython 3.15.2 實測。 <a href="https://docs.python.org/3.15/whatsnew/3.15.html">來源：What's new in Python 3.15</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 list[dict] 比 list[float] 多那麼多記憶體？</p><details><summary>看解答</summary><p>每個字典本身有雜湊表結構，還要存兩個鍵的參照與兩個值物件（int 與 float），而 list[float] 每筆只有一個 float 物件加一個指標。array('d') 則把數值直接存成連續的 8 bytes，沒有物件開銷。</p></details></li><li><p>frozendict 的 | 運算為什麼回傳新物件而不是修改原物件？</p><details><summary>看解答</summary><p>frozendict 不可變，任何「修改」都必須產生新物件。這讓舊版本仍然有效，適合保存設定的歷史版本或在多執行緒間安全共享。</p></details></li><li><p>把 cache 的鍵改成一般 dict 會發生什麼？</p><details><summary>看解答</summary><p>dict 不可雜湊，當作字典鍵會丟出 TypeError: unhashable type: 'dict'。這就是 frozendict 能當快取鍵的原因。</p></details></li><li><p>tracemalloc.get_traced_memory() 回傳的 current 與 peak 有什麼差別？範例為什麼用 current？</p><details><summary>看解答</summary><p>current 是目前仍配置中的記憶體，peak 是追蹤期間的最高值。範例要比較建好的資料結構常駐大小，所以用 current；若要知道建構過程（例如產生器、暫存清單）的瞬間需求，就看 peak。</p></details></li></ol></section><!-- extension:end -->
+產生新版本： frozendict({&#x27;device&#x27;: &#x27;AHU-01&#x27;, &#x27;unit_id&#x27;: 3, &#x27;scale&#x27;: 0.01})</code></pre><h3>工程現場案例：一週趨勢資料讓報表程式記憶體爆掉</h3><p>某報表程式把一週、200 個點位、每分鐘一筆的資料讀成 list[dict]，每筆字典含時間戳與數值，總共約 200 萬筆。依範例的比例，list[dict] 約是 list[float] 的 7.7 倍、array('d') 的 25 倍以上，跑在 1 GB 記憶體的邊緣主機上直接被系統終止。</p><p>改成每個點位一個 array('d') 加一個共用的時間軸後，記憶體降到原本的幾十分之一。設定類資料則改用 frozendict：不會被意外修改，又能當作快取鍵，避免同樣的點位設定被重複解析。</p><ol><li>用 tracemalloc 找出記憶體最大的資料結構，不要憑感覺優化；Tachyon（profiling.sampling）是時間取樣剖析器，模式只有 wall、cpu、gil、exception，用來找 CPU 與等待熱點，不量記憶體配置。</li><li>大量同型數值改用 array、NumPy 或 pandas 欄位，而不是物件清單。</li><li>不變的設定用 frozendict 或 frozen dataclass，並當作快取鍵重用解析結果。</li><li>在部署環境的記憶體上限下做壓力測試，記錄峰值。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.15 新增內建 frozendict（PEP 814）與 Tachyon 取樣剖析器（profiling.sampling，PEP 799）；增量 GC 已在 3.14.5 與 3.15 回復為 3.13 的分代 GC。本範例以 CPython 3.15.2 實測。 <a href="https://docs.python.org/3.15/whatsnew/3.15.html">來源：What's new in Python 3.15</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼 list[dict] 比 list[float] 多那麼多記憶體？</p><details><summary>看解答</summary><p>每個字典本身有雜湊表結構，還要存兩個鍵的參照與兩個值物件（int 與 float），而 list[float] 每筆只有一個 float 物件加一個指標。array('d') 則把數值直接存成連續的 8 bytes，沒有物件開銷。</p></details></li><li><p>frozendict 的 | 運算為什麼回傳新物件而不是修改原物件？</p><details><summary>看解答</summary><p>frozendict 不可變，任何「修改」都必須產生新物件。這讓舊版本仍然有效，適合保存設定的歷史版本或在多執行緒間安全共享。</p></details></li><li><p>把 cache 的鍵改成一般 dict 會發生什麼？</p><details><summary>看解答</summary><p>dict 不可雜湊，當作字典鍵會丟出 TypeError: unhashable type: 'dict'。這就是 frozendict 能當快取鍵的原因。</p></details></li><li><p>tracemalloc.get_traced_memory() 回傳的 current 與 peak 有什麼差別？範例為什麼用 current？</p><details><summary>看解答</summary><p>current 是目前仍配置中的記憶體，peak 是追蹤期間的最高值。範例要比較建好的資料結構常駐大小，所以用 current；若要知道建構過程（例如產生器、暫存清單）的瞬間需求，就看 peak。</p></details></li><li><p>案例是 200 個點位、一週、每分鐘一筆，共 2,016,000 筆。依範例在 CPython 3.15.2 量到的每筆大小，三種結構各約需多少記憶體？改成每點位一個 array('d') 加一條共用時間軸呢？</p><details><summary>看解答</summary><p>範例的 current 除以 10 萬筆，每筆約 list[float] 32 B、array('d') 8.2 B、list[dict] 247.6 B。乘上 2,016,000 筆約為 61.5 MiB、15.7 MiB、476.1 MiB（已實際執行驗證）。這只是建好後的常駐量；建構時的 peak、其他程序與作業系統都要算進去，所以 1 GB 主機會在 476 MiB 之外再被推過上限。</p><p>200 個 array('d') 各 10,080 筆，加一條 10,080 筆的 8 bytes 時間軸，約 (200 + 1) × 10,080 × 8 B ≈ 15.5 MiB，約是 list[dict] 的 1/31，符合案例「降到原本的幾十分之一」。</p></details></li></ol></section><!-- extension:end -->
 </main>
 
   <!-- 頁尾 -->

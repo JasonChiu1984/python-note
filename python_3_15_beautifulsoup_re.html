@@ -1407,7 +1407,136 @@ def extract(html):
 <pre tabindex="0"><code>python -m unittest -v python_roadmap_web_contract_lab.LabTests.test_parser</code></pre>
 <p>離線測試需先在隔離環境安裝相應相依。FastAPI 使用 <code>python -m pip install fastapi httpx2</code>（配合近期 Starlette）；DOM 使用 <code>python -m pip install beautifulsoup4</code>；其餘兩例使用標準庫。部署時請另外鎖定經團隊驗證的版本。</p>
 <p>官方參考：<a href="https://www.crummy.com/software/BeautifulSoup/bs4/doc/">Beautiful Soup：官方文件</a> · <a href="https://docs.python.org/3.15/library/re.html">Python 3.15：re</a>。內容校閱：2026-11-26（台灣）。</p></section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁使用 BeautifulSoup 示範擷取。本節改用標準函式庫 html.parser，並把重點放在擷取後的驗證：欄位格式不符的列排除，表頭與預期不同就整批拒絕，避免網站改版後悄悄產生錯誤資料。</p><h3>可實跑範例：html.parser 擷取表格與版型變動偵測</h3><p>TableParser 把表格轉成二維清單；extract() 先比對表頭，再用 re.fullmatch 驗證每個欄位。SAMPLE_V2 模擬網站把「PM2.5」改成「PM2.5 (μg/m3)」，程式會直接拒絕。最後一行使用 Python 3.15 的 re.prefixmatch()。</p><p><a class="button" download href="extensions/python_3_15_beautifulsoup_re/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;不用第三方套件解析 HTML 表格：html.parser ＋ re 驗證欄位格式，並偵測版型變動。需 Python 3.15（re.prefixmatch）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁使用 BeautifulSoup 示範擷取。本節改用標準函式庫 html.parser，並把重點放在擷取後的驗證：欄位格式不符的列排除，表頭與預期不同就整批拒絕，避免網站改版後悄悄產生錯誤資料。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 545" role="img" aria-labelledby="dg-bef-title dg-bef-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-bef-title">extract() 的表頭契約與欄位驗證流程</title>
+  <desc id="dg-bef-desc">對應延伸範例的 extract()。TableParser 以 html.parser 把表格轉成二維清單，儲存格文字經過 strip()。第一列是表頭，必須與 EXPECTED 的測站、AQI、PM2.5、發布時間完全相同，否則拋出 ValueError「版型變動」，整批拒絕並告警，例如 SAMPLE_V2 把 PM2.5 改成 PM2.5 (μg/m3)。表頭相符時逐列檢查：AQI 用 re.fullmatch 比對一到三位數字，PM2.5 一到四位數字，發布時間符合 YYYY-MM-DD HH:MM。全部符合就轉成整數放入 good，否則把站名放入 rejected，例如古亭站的「—」與「設備維護」。最後回傳 good 與 rejected 兩個清單。</desc>
+  <defs>
+    <marker id="dg-bef-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="60" y="92" width="340" height="52" rx="6"/>
+    <polygon class="dg-box" points="230,172 390,206 230,240 70,206"/>
+    <rect class="dg-box" x="60" y="270" width="340" height="44" rx="6"/>
+    <polygon class="dg-box" points="230,334 400,380 230,426 60,380"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="60" y="12" width="340" height="52" rx="26" stroke="#3b82f6"/>
+    <rect class="dg-red" x="450" y="178" width="290" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="60" y="450" width="340" height="52" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="450" y="352" width="290" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-blue" x="450" y="266" width="290" height="52" rx="26" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-bef-arrow)">
+    <line x1="230" y1="64" x2="230" y2="90"/>
+    <line x1="230" y1="144" x2="230" y2="170"/>
+    <line x1="230" y1="240" x2="230" y2="268"/>
+    <line x1="230" y1="314" x2="230" y2="332"/>
+    <line x1="230" y1="426" x2="230" y2="448"/>
+    <line x1="390" y1="206" x2="448" y2="206"/>
+    <line x1="400" y1="380" x2="448" y2="380"/>
+    <line x1="400" y1="292" x2="448" y2="292"/>
+    <polyline points="60,476 30,476 30,292 58,292"/>
+  </g>
+  <polyline points="595,408 595,530 30,530 30,476" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="35" font-weight="700">extract(html)</text>
+    <text x="230" y="53" font-size="12">TableParser().feed(html)，不連網</text>
+    <text x="230" y="114" font-weight="700">header, *body = rows</text>
+    <text x="230" y="132" font-size="12">每個儲存格已 strip()</text>
+    <text x="230" y="203">header == EXPECTED？</text>
+    <text x="230" y="221" font-size="12">測站、AQI、PM2.5、發布時間</text>
+    <text x="230" y="297">逐列取 name, aqi, pm, ts</text>
+    <text x="230" y="366">三個欄位都 re.fullmatch？</text>
+    <text x="230" y="384" font-size="12">AQI \d{1,3}、PM2.5 \d{1,4}</text>
+    <text x="230" y="400" font-size="12">時間 YYYY-MM-DD HH:MM</text>
+    <text x="230" y="472" font-weight="700">good：轉 int 後加入</text>
+    <text x="230" y="490" font-size="12">中山 42／11、松山 57／18</text>
+    <text x="595" y="200" font-weight="700">raise ValueError「版型變動」</text>
+    <text x="595" y="218" font-size="12">整批拒絕並告警，例如 SAMPLE_V2</text>
+    <text x="595" y="374" font-weight="700">rejected：只記站名</text>
+    <text x="595" y="392" font-size="12">古亭「—」「設備維護」，不轉成 0</text>
+    <text x="595" y="289" font-weight="700">return good, rejected</text>
+    <text x="595" y="306" font-size="12">整批列處理完才回傳</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="400" y="198">否</text>
+    <text x="238" y="258">是</text>
+    <text x="410" y="372">否</text>
+    <text x="238" y="442">是</text>
+    <text x="36" y="440">下一列</text>
+    <text x="412" y="284">完成</text>
+  </g>
+</svg><figcaption><strong>流程圖｜extract() 的表頭契約與欄位驗證</strong>：對應延伸範例的 extract()：表頭不符時整批拒絕，不產生任何一筆；表頭相符才逐列用 re.fullmatch 檢查，格式不符的列只記站名，不轉成 0。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" role="img" aria-labelledby="dg-bsa-title dg-bsa-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-bsa-title">每小時空品擷取：保存、驗證、發布的分層架構</title>
+  <desc id="dg-bsa-desc">對應延伸章節的現場案例與四個步驟。排程每小時觸發一次；資料來源優先用官方開放資料 API，只有沒有 API 時才擷取公開網頁。取得的原始 HTML 連同擷取時間先存檔，改版時可回溯比對。接著由 extract() 解析並驗證：表頭契約不符時整批拒絕、發出告警，儀表板保留上一次成功的結果並標示時間；欄位格式不符的列個別排除，儀表板顯示「無資料／設備維護」而不是 0。通過驗證的資料先和上一次比較，數值大幅變化時標記待確認，最後才寫入儀表板。</desc>
+  <defs>
+    <marker id="dg-bsa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="10" y="30" width="130" height="60" rx="6"/>
+    <rect class="dg-box" x="180" y="30" width="170" height="60" rx="6"/>
+    <rect class="dg-box" x="390" y="30" width="170" height="60" rx="6"/>
+    <rect class="dg-box" x="390" y="150" width="170" height="70" rx="6"/>
+    <rect class="dg-box" x="390" y="290" width="170" height="60" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="600" y="150" width="150" height="70" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="600" y="290" width="150" height="60" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="140" y="150" width="210" height="70" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="140" y="290" width="210" height="60" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-bsa-arrow)">
+    <line x1="140" y1="60" x2="178" y2="60"/>
+    <line x1="350" y1="60" x2="388" y2="60"/>
+    <line x1="475" y1="90" x2="475" y2="148"/>
+    <line x1="560" y1="185" x2="598" y2="185"/>
+    <line x1="675" y1="220" x2="675" y2="288"/>
+    <line x1="475" y1="220" x2="475" y2="288"/>
+    <line x1="560" y1="320" x2="598" y2="320"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-bsa-arrow)">
+    <line class="dg-line-red" x1="390" y1="185" x2="352" y2="185" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-bsa-arrow)">
+    <line x1="245" y1="220" x2="245" y2="288"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="75" y="56" font-weight="700">排程</text>
+    <text x="75" y="74" font-size="12">每小時一次</text>
+    <text x="265" y="56" font-weight="700">取得資料</text>
+    <text x="265" y="74" font-size="12">優先開放資料 API</text>
+    <text x="475" y="56" font-weight="700">保存原始 HTML</text>
+    <text x="475" y="74" font-size="12">含擷取時間，可回溯</text>
+    <text x="475" y="178" font-weight="700">extract() 解析驗證</text>
+    <text x="475" y="196" font-size="12">表頭契約 → 欄位</text>
+    <text x="475" y="212" font-size="12">re.fullmatch</text>
+    <text x="675" y="178" font-weight="700">與上一次比較</text>
+    <text x="675" y="196" font-size="12">大幅變化標記</text>
+    <text x="675" y="212" font-size="12">待確認</text>
+    <text x="675" y="316" font-weight="700">儀表板</text>
+    <text x="675" y="334" font-size="12">顯示值與發布時間</text>
+    <text x="245" y="178" font-weight="700">表頭不符：整批拒絕</text>
+    <text x="245" y="196" font-size="12">告警，請人確認版型</text>
+    <text x="245" y="212" font-size="12">不寫入任何一筆</text>
+    <text x="245" y="316" font-weight="700">保留上次成功結果</text>
+    <text x="245" y="334" font-size="12">並標示資料時間</text>
+    <text x="475" y="316" font-weight="700">排除的列</text>
+    <text x="475" y="334" font-size="12">顯示無資料／設備維護</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="483" y="124">raw HTML</text>
+    <text x="683" y="258">通過</text>
+    <text x="483" y="258">rejected</text>
+    <text x="253" y="258">儀表板沿用</text>
+    <text x="566" y="177">good</text>
+  </g>
+  <rect x="10" y="378" width="740" height="40" rx="6" class="dg-box" stroke="currentColor" stroke-width="1" fill="none" stroke-dasharray="4 4"/>
+  <text x="380" y="403" fill="currentColor" text-anchor="middle" font-size="12">原則：缺值不轉成 0、不沿用舊值冒充新資料；版型變動要讓人知道，而不是悄悄產生錯誤資料。</text>
+</svg><figcaption><strong>架構圖｜每小時擷取的保存、驗證與發布</strong>：對應現場案例的四個步驟：先保存原始 HTML，再解析驗證；整批拒絕時儀表板保留上次成功結果並標示時間，個別排除的列顯示無資料，通過的資料與上一次比較後才發布。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：html.parser 擷取表格與版型變動偵測</h3><p>TableParser 把表格轉成二維清單；extract() 先比對表頭，再用 re.fullmatch 驗證每個欄位。SAMPLE_V2 模擬網站把「PM2.5」改成「PM2.5 (μg/m3)」，程式會直接拒絕。最後一行使用 Python 3.15 的 re.prefixmatch()。</p><p><a class="button" download href="extensions/python_3_15_beautifulsoup_re/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;不用第三方套件解析 HTML 表格：html.parser ＋ re 驗證欄位格式，並偵測版型變動。需 Python 3.15（re.prefixmatch）。&quot;&quot;&quot;
 import re
 from html.parser import HTMLParser
 
@@ -1474,7 +1603,7 @@ if __name__ == &quot;__main__&quot;:
 {&#x27;site&#x27;: &#x27;松山&#x27;, &#x27;aqi&#x27;: 57, &#x27;pm25&#x27;: 18, &#x27;ts&#x27;: &#x27;2026-11-28 10:00&#x27;}
 格式不符而排除： [&#x27;古亭&#x27;]
 版型變動：欄位 [&#x27;測站&#x27;, &#x27;AQI&#x27;, &#x27;PM2.5 (μg/m3)&#x27;, &#x27;發布時間&#x27;]
-prefixmatch 判斷是否為時間開頭： True</code></pre><h3>工程現場案例：網站改了欄位順序，AQI 欄位被當成 PM2.5</h3><p>某儀表板每小時擷取一個公開網頁的空品表格。對方網站調整欄位順序後，程式仍依「第 3 欄」取 PM2.5，結果抓到的是另一個指標，數值看起來合理，所以兩週都沒人發現。</p><p>範例的做法是把表頭當成契約：表頭和預期不完全一致就拒絕整批，並告警請人確認。設備維護、數值為「—」等格式不符的列則個別排除並列出，而不是轉成 0。若官方有開放資料 API，應優先使用 API。</p><ol><li>把預期的表頭寫成常數，擷取時先比對，不一致就停止並告警。</li><li>每個欄位用 re.fullmatch 定義格式，fullmatch 比 match 更能避免部分符合。</li><li>保存原始 HTML 與擷取時間，改版時可回溯比對。</li><li>擷取結果與前一次比較，數值突然大幅變化時標記為待確認。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時 beautifulsoup4 最新版為 4.15.0、lxml 為 6.2.0。空品資料建議優先使用環境部開放資料 API，不要擷取網頁畫面。 <a href="https://pypi.org/project/beautifulsoup4/">來源：PyPI：beautifulsoup4</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼驗證 AQI 用 re.fullmatch 而不是 re.match（或 re.prefixmatch）？</p><details><summary>看解答</summary><p>match／prefixmatch 只檢查開頭，"42abc" 也會符合 \d{1,3}。fullmatch 要求整個字串都符合，才能排除夾雜其他文字的值。</p></details></li><li><p>古亭站為什麼被排除？排除後應該怎麼呈現在儀表板上？</p><details><summary>看解答</summary><p>AQI 是「—」、PM2.5 是「設備維護」，都不符合數字格式。儀表板應顯示「無資料／設備維護」並標示時間，不能顯示 0 或沿用上一次的值。</p></details></li><li><p>若網站只是在表頭前後多了空白，例如 " AQI "，程式會拒絕嗎？</p><details><summary>看解答</summary><p>不會。handle_endtag 已對每個儲存格 strip()。但若是全形空白或換行以外的字元差異，仍會被拒絕；可以視需要先做 Unicode 正規化（unicodedata.normalize）再比對。</p></details></li><li><p>html.parser 和 BeautifulSoup 該怎麼選？</p><details><summary>看解答</summary><p>結構簡單、只需要少數欄位且不想增加相依套件時，html.parser 就夠用。HTML 不規範、需要 CSS 選擇器或大量巢狀查詢時，BeautifulSoup（搭配 lxml）較省力。兩者都需要同樣的驗證步驟。</p></details></li></ol></section><!-- extension:end -->
+prefixmatch 判斷是否為時間開頭： True</code></pre><h3>工程現場案例：網站改了欄位順序，AQI 欄位被當成 PM2.5</h3><p>某儀表板每小時擷取一個公開網頁的空品表格。對方網站調整欄位順序後，程式仍依「第 3 欄」取 PM2.5，結果抓到的是另一個指標，數值看起來合理，所以兩週都沒人發現。</p><p>範例的做法是把表頭當成契約：表頭和預期不完全一致就拒絕整批，並告警請人確認。設備維護、數值為「—」等格式不符的列則個別排除並列出，而不是轉成 0。若官方有開放資料 API，應優先使用 API。</p><ol><li>把預期的表頭寫成常數，擷取時先比對，不一致就停止並告警。</li><li>每個欄位用 re.fullmatch 定義格式，fullmatch 比 match 更能避免部分符合。</li><li>保存原始 HTML 與擷取時間，改版時可回溯比對。</li><li>擷取結果與前一次比較，數值突然大幅變化時標記為待確認。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時 beautifulsoup4 最新版為 4.15.0、lxml 為 6.2.0。空品資料建議優先使用環境部開放資料 API，不要擷取網頁畫面。 <a href="https://pypi.org/project/beautifulsoup4/">來源：PyPI：beautifulsoup4</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼驗證 AQI 用 re.fullmatch 而不是 re.match（或 re.prefixmatch）？</p><details><summary>看解答</summary><p>match／prefixmatch 只檢查開頭，"42abc" 也會符合 \d{1,3}。fullmatch 要求整個字串都符合，才能排除夾雜其他文字的值。</p></details></li><li><p>古亭站為什麼被排除？排除後應該怎麼呈現在儀表板上？</p><details><summary>看解答</summary><p>AQI 是「—」、PM2.5 是「設備維護」，都不符合數字格式。儀表板應顯示「無資料／設備維護」並標示時間，不能顯示 0 或沿用上一次的值。</p></details></li><li><p>若網站只是在表頭前後多了空白，例如 " AQI "，程式會拒絕嗎？</p><details><summary>看解答</summary><p>不會。handle_endtag 對每個儲存格做 strip()，會去掉前後的空白字元，包括半形空白、換行，也包括全形空白 U+3000（以 "\u3000AQI\n" 實際執行仍通過）。會被拒絕的是字元本身不同，例如全形字母「ＡＱＩ」：程式回報「版型變動：欄位 ['測站', 'ＡＱＩ', 'PM2.5', '發布時間']」。若決定接受這類差異，可先用 unicodedata.normalize('NFKC', ...) 轉成 AQI 再比對，並把正規化規則寫進契約與測試。</p></details></li><li><p>html.parser 和 BeautifulSoup 該怎麼選？</p><details><summary>看解答</summary><p>結構簡單、只需要少數欄位且不想增加相依套件時，html.parser 就夠用。HTML 不規範、需要 CSS 選擇器或大量巢狀查詢時，BeautifulSoup（搭配 lxml）較省力。兩者都需要同樣的驗證步驟。</p></details></li><li><p>如果某站的 AQI 儲存格是全形數字「５７」，extract() 會排除這一列嗎？若要只接受 ASCII 數字，怎麼改？</p><details><summary>看解答</summary><p>不會排除。Python 的 str 模式中 \d 比對所有 Unicode 十進位數字，「５７」通過 re.fullmatch(r"\d{1,3}")，int("５７") 也會得到 57，實際執行時松山站照常以 aqi 57 放入 good。若來源規格只允許 ASCII，改用 [0-9]{1,3}，或加上 re.ASCII 旗標；正文研究實作就是用 [0-9] 明確限制。要不要接受全形數字是資料契約的決定，應寫成測試，而不是依賴 \d 的預設行為。</p></details></li><li><p>網站把 AQI 與 PM2.5 兩欄對調，但兩欄的數值都仍在合理範圍。extract() 怎麼處理？為什麼這正是現場案例要防的情況？</p><details><summary>看解答</summary><p>表頭變成 ['測站', 'PM2.5', 'AQI', '發布時間']，與 EXPECTED 不同，extract() 拋出「版型變動」並整批拒絕（已實際執行）。若只依欄位位置取值，兩欄數字都會通過 \d 的格式檢查，AQI 與 PM2.5 會靜默互換，正是案例中兩週沒人發現的錯誤。格式驗證擋不住語意錯置，所以表頭要當成契約。</p></details></li></ol></section><!-- extension:end -->
 </main>
 
   <footer class="site-footer">

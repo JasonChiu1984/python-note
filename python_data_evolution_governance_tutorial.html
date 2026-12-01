@@ -423,6 +423,7 @@ PYTHONPATH=src python3 scripts/run_data_evolution_smoke.py</code></pre>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/data_evolution_governance/scripts/run_data_evolution_smoke.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -438,18 +439,26 @@ def main() -&gt; None:
         raise SystemExit(f"unexpected preflight issues: {issues}")
     checkpoint = Checkpoint()
     first_pass, partial = backfill_records(records, checkpoint=checkpoint, stop_after=2)
-    resumed, summary = backfill_records(first_pass + records[2:], checkpoint=checkpoint)
+    if len(first_pass) != len(records):
+        raise SystemExit("partial run dropped unprocessed records")
     if partial.last_processed_id != 2:
         raise SystemExit("checkpoint did not advance to expected id")
-    if summary.last_processed_id &lt; 2 or not summary.rollback_validated:
+    # 續跑直接吃上一輪的輸出：已處理的 id 會被跳過，第 3 筆才轉換。
+    resumed, summary = backfill_records(first_pass, checkpoint=checkpoint)
+    if summary.last_processed_id != 3 or not summary.rollback_validated:
         raise SystemExit("rollback validation failed")
+    if not all(int(item.get("schema_version", 1)) == 2 for item in resumed):
+        raise SystemExit("records were not upgraded")
     with tempfile.TemporaryDirectory() as tmpdir:
         report_path = Path(tmpdir) / "migration_report.json"
-        write_migration_report(report_path, manifest=sample_manifest(), summary=summary, preflight_issues=issues)
-        if not report_path.exists():
+        report = write_migration_report(report_path, manifest=sample_manifest(), summary=summary, preflight_issues=issues)
+        if json.loads(report_path.read_text(encoding="utf-8")) != report:
             raise SystemExit("migration report not written")
-    if not any(int(item.get("schema_version", 1)) == 2 for item in resumed):
-        raise SystemExit("records were not upgraded")
+    if not report["contract_ready"]:
+        raise SystemExit("contract condition not met")
+    print("partial :", partial)
+    print("resumed :", summary)
+    print("report  :", json.dumps({"summary": report["summary"], "contract_ready": report["contract_ready"]}, ensure_ascii=False))
     print("data evolution smoke passed: compat + checkpoint + rollback + evidence")
 
 
@@ -460,7 +469,7 @@ if __name__ == "__main__":
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/data_evolution_governance/src/data_evolution_governance/migration.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .models import DataEvolutionError, LegacyReader, read_record
 
@@ -476,11 +485,15 @@ class MigrationManifest:
 @dataclass
 class Checkpoint:
     last_processed_id: int = 0
+    # 已越過但轉換失敗的 id：續跑時要重試並重新計入 drifted，
+    # 否則第二輪報告會變成「零漂移」，誤放行 contract。
+    drifted_ids: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class MigrationSummary:
     upgraded: int
+    already_current: int
     skipped: int
     drifted: int
     last_processed_id: int
@@ -506,21 +519,63 @@ def apply_expand(payload: dict[str, object]) -&gt; dict[str, object]:
     return expanded
 
 
+def _record_id(payload: dict[str, object]) -&gt; int | None:
+    """取出正整數 record_id；缺少或格式錯誤回傳 None（算 drift，不可當成 0 跳過）。"""
+    raw = payload.get("record_id")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    try:
+        record_id = int(raw)
+    except ValueError:
+        return None
+    return record_id if record_id &gt; 0 else None
+
+
+def rollback_view_matches(item: dict[str, object]) -&gt; bool:
+    """舊版 reader 讀升版後的資料，必須得到相同的識別欄位、數值與等級。"""
+    try:
+        legacy = LegacyReader().read(item)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        legacy["level"] == item.get("severity")
+        and legacy["record_id"] == item.get("record_id")
+        and legacy["device_id"] == item.get("device_id")
+        and legacy["value"] == item.get("value")
+    )
+
+
 def backfill_records(
     records: list[dict[str, object]],
     *,
     checkpoint: Checkpoint | None = None,
     stop_after: int | None = None,
 ) -&gt; tuple[list[dict[str, object]], MigrationSummary]:
-    active_checkpoint = checkpoint or Checkpoint()
+    """依 record_id 遞增順序回填。
+
+    回傳的 output 一定與 records 等長、同順序：stop_after 提前結束時，
+    尚未處理的資料原樣附在後面，呼叫端把 output 寫回也不會遺失資料。
+    """
+    active_checkpoint = checkpoint if checkpoint is not None else Checkpoint()
+    retry_ids = set(active_checkpoint.drifted_ids)
+    still_drifted: list[int] = []
     upgraded = 0
+    already_current = 0
     skipped = 0
     drifted = 0
     output: list[dict[str, object]] = []
+    converted: list[dict[str, object]] = []
     processed_in_run = 0
-    for payload in records:
-        record_id = int(payload.get("record_id", 0))
-        if record_id &lt;= active_checkpoint.last_processed_id:
+    for index, payload in enumerate(records):
+        if stop_after is not None and processed_in_run &gt;= stop_after:
+            output.extend(records[index:])
+            break
+        record_id = _record_id(payload)
+        if record_id is None:
+            drifted += 1
+            output.append(payload)
+            continue
+        if record_id &lt;= active_checkpoint.last_processed_id and record_id not in retry_ids:
             output.append(payload)
             skipped += 1
             continue
@@ -528,17 +583,25 @@ def backfill_records(
             expanded = apply_expand(payload)
         except (KeyError, TypeError, ValueError, DataEvolutionError):
             drifted += 1
+            still_drifted.append(record_id)
             output.append(payload)
-            continue
-        output.append(expanded)
-        upgraded += 1
-        active_checkpoint.last_processed_id = record_id
+        else:
+            output.append(expanded)
+            converted.append(expanded)
+            if int(payload.get("schema_version", 1)) == 2:
+                already_current += 1
+            else:
+                upgraded += 1
+        retry_ids.discard(record_id)
+        active_checkpoint.last_processed_id = max(active_checkpoint.last_processed_id, record_id)
         processed_in_run += 1
-        if stop_after is not None and processed_in_run &gt;= stop_after:
-            break
-    rollback_validated = all("level" in LegacyReader().read(item) for item in output if int(item.get("schema_version", 1)) == 2)
+    # 本輪沒碰到的舊漂移 id（例如 stop_after 提前結束）要保留，下一輪繼續重試。
+    active_checkpoint.drifted_ids = sorted(retry_ids.union(still_drifted))
+    # 只驗本輪轉換出的資料；本輪什麼都沒轉換時沒有證據，回報 False 而不是空集合的 True。
+    rollback_validated = bool(converted) and all(rollback_view_matches(item) for item in converted)
     return output, MigrationSummary(
         upgraded=upgraded,
+        already_current=already_current,
         skipped=skipped,
         drifted=drifted,
         last_processed_id=active_checkpoint.last_processed_id,
@@ -577,7 +640,9 @@ def read_record(payload: dict[str, object]) -&gt; TelemetryRecord:
         severity = str(payload.get("level", "info"))
         device_group = str(payload.get("device_group", "ungrouped"))
     elif version == 2:
-        severity = str(payload["severity"])
+        severity = str(payload["severity"]).strip()
+        if not severity:
+            raise DataEvolutionError("schema v2 requires a non-empty severity")
         device_group = str(payload.get("device_group", "ungrouped"))
     else:
         raise DataEvolutionError(f"unsupported schema version: {version}")
@@ -621,7 +686,7 @@ def write_migration_report(
     manifest: MigrationManifest,
     summary: MigrationSummary,
     preflight_issues: list[str],
-) -&gt; None:
+) -&gt; dict[str, object]:
     payload = {
         "manifest": {
             "from_version": manifest.from_version,
@@ -631,14 +696,18 @@ def write_migration_report(
         },
         "summary": {
             "upgraded": summary.upgraded,
+            "already_current": summary.already_current,
             "skipped": summary.skipped,
             "drifted": summary.drifted,
             "last_processed_id": summary.last_processed_id,
             "rollback_validated": summary.rollback_validated,
         },
         "preflight_issues": preflight_issues,
+        # manifest 的 contract_condition：舊版 reader 驗證通過、零漂移、預檢無問題。
+        "contract_ready": summary.rollback_validated and summary.drifted == 0 and not preflight_issues,
     }
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return payload
 </code></pre></details>
 <details class="example-file"><summary><code>src/data_evolution_governance/testing.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/data_evolution_governance/src/data_evolution_governance/testing.py">在 GitHub 查看此檔案</a></p>
@@ -738,6 +807,50 @@ class DataEvolutionGovernanceTests(unittest.TestCase):
         self.assertEqual(payload["manifest"]["to_version"], 2)
         self.assertTrue(payload["summary"]["rollback_validated"])
 
+    def test_partial_run_keeps_unprocessed_records(self) -&gt; None:
+        records = sample_records()
+        output, _ = backfill_records(records, checkpoint=Checkpoint(), stop_after=2)
+        self.assertEqual(len(output), len(records))
+        self.assertIs(output[2], records[2])
+
+    def test_already_current_records_are_not_counted_as_upgraded(self) -&gt; None:
+        _, summary = backfill_records(sample_records())
+        self.assertEqual((summary.upgraded, summary.already_current), (2, 1))
+
+    def test_missing_or_invalid_record_id_is_drift(self) -&gt; None:
+        bad = [
+            {"device_id": "x", "timestamp": "t", "value": 1.0},
+            {"record_id": "A-7", "device_id": "x", "timestamp": "t", "value": 1.0},
+        ]
+        _, summary = backfill_records(bad)
+        self.assertEqual((summary.skipped, summary.drifted), (0, 2))
+
+    def test_resume_retries_drifted_ids(self) -&gt; None:
+        records = [{**drift_record(), "record_id": 1}, sample_records()[1]]
+        checkpoint = Checkpoint()
+        _, first = backfill_records(records, checkpoint=checkpoint)
+        self.assertEqual((first.drifted, checkpoint.drifted_ids), (1, [1]))
+        _, second = backfill_records(records, checkpoint=checkpoint)
+        self.assertEqual((second.drifted, second.skipped), (1, 1))
+        fixed = [{**records[0], "device_id": "boiler-09"}, records[1]]
+        _, third = backfill_records(fixed, checkpoint=checkpoint)
+        self.assertEqual((third.upgraded, third.drifted, checkpoint.drifted_ids), (1, 0, []))
+
+    def test_v2_without_severity_is_drift(self) -&gt; None:
+        payload = {**sample_records()[2], "record_id": 4, "severity": " "}
+        _, summary = backfill_records([payload])
+        self.assertEqual(summary.drifted, 1)
+        self.assertFalse(summary.rollback_validated)
+
+    def test_report_blocks_contract_when_drifted(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, summary = backfill_records(sample_records() + [drift_record()])
+            report = write_migration_report(
+                Path(tmpdir) / "r.json", manifest=sample_manifest(), summary=summary, preflight_issues=[]
+            )
+        self.assertEqual(report["summary"]["drifted"], 1)
+        self.assertFalse(report["contract_ready"])
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -757,7 +870,129 @@ if __name__ == "__main__":
 <article class="reading"><h3>先停止擴大影響，再診斷</h3><ul><li><strong>busy / locked：</strong>暫停 worker，縮小批次；查長交易和寫入稽核，再以有上限的退避重試。不可在鎖內等網路或人工確認。</li><li><strong>checkpoint 已到尾但仍有 NULL：</strong>找出相容層漏寫或資料倒灌的來源，修復後對照缺漏列；不能直接改進度來通過收斂。</li><li><strong>語意不符：</strong>核對單位、精度與有效範圍，區分原始值、已換算值及無效資料；不要默默把異常變成零。</li></ul></article><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓資料升版變成可交付、可回退資產</h2><p>版本發布時，schema 狀態、backfill 進度與 rollback 可行性都應被記錄。</p></div></div><article class="reading"><h3>發布前可照做的清單</h3><ol><li>確認應用與 schema 相容矩陣，盤點所有舊讀與寫入者。</li><li>將 expand、回填、切讀與 contract 分成不同發布關卡。</li><li>實測備份、資料驗收、觀察窗與異常回退。正式收斂另安排維護窗口。</li><li>工控場景優先在離線、去識別化遙測副本演練；控制命令、設備設定與現場連鎖不可用這個測試腳本操作。</li></ol><p><a href="https://www.sqlite.org/lang_altertable.html">SQLite ALTER TABLE</a> · <a href="https://www.sqlite.org/lang_transaction.html">SQLite 交易</a> · <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.backup">Python SQLite 備份 API</a></p></article><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明資料演進治理。本節示範一種不需要改寫舊資料的做法：每筆紀錄帶 schema 版本，讀取時依序套用升級函式到最新結構；遇到比程式更新的版本則明確拒絕。</p><h3>可實跑範例：版本化紀錄與逐版升級</h3><p>v1 → v2 補上單位；v2 → v3 欄位改名、單位代碼標準化、新增品質欄位（舊資料標記 unknown）。每個升級函式只處理相鄰兩版，新增版本時只需加一個函式。</p><p><a class="button" download href="extensions/python_data_evolution_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;資料結構演進：每筆紀錄帶 schema 版本，讀取時逐版升級到最新結構；舊資料不改寫也能讀（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明資料演進治理。本節示範一種不需要改寫舊資料的做法：每筆紀錄帶 schema 版本，讀取時依序套用升級函式到最新結構；遇到比程式更新的版本則明確拒絕。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 450" role="img" aria-labelledby="dg-dem-title dg-dem-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dem-title">SQLite 升版實驗的 schema 狀態</title>
+  <desc id="dg-dem-desc">對應正文的 sqlite_data_evolution_lab.py，以 PRAGMA user_version 表示 schema 狀態。V1 的 readings 表只有整數攝氏欄位 c。expand() 在同一交易內檢查欄位，不符就拋出 RuntimeError 停止、不做任何 DDL；符合時新增可為 NULL 的 deci_c 欄位與 migration_state 進度表，last_id 從 0 開始，版本標為 2。V2 期間 backfill_batch() 以 BEGIN IMMEDIATE 取出 id 大於 last_id 的下一批，只填 deci_c 為 NULL 的列，並在同一交易更新 last_id 後提交；回傳大於 0 就繼續下一批，批次中途失敗則整批 ROLLBACK，last_id 不動。回傳 0 後由 validate() 獨立掃描全表，NULL 與差異都必須為 0；不通過時找出漏寫或倒灌的來源，不可直接改 last_id。通過後 contract() 在同一交易內建新表、核對列數、換表並刪除進度表，版本標為 3。rollback_reader() 在 V1、V2 可讀回 c，V3 之後只能走備份還原演練。</desc>
+  <defs>
+    <marker id="dg-dem-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="56" width="190" height="84" rx="8" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="56" width="230" height="84" rx="8"/>
+    <rect class="dg-box" x="630" y="56" width="240" height="84" rx="8"/>
+    <rect class="dg-box" x="630" y="270" width="240" height="84" rx="8"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="280" y="270" width="230" height="84" rx="8" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="20" y="270" width="190" height="84" rx="8" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dem-arrow)">
+    <line x1="210" y1="98" x2="278" y2="98"/>
+    <line x1="115" y1="140" x2="115" y2="268"/>
+    <line x1="510" y1="98" x2="628" y2="98"/>
+    <polyline points="700,56 700,30 800,30 800,54"/>
+    <line x1="820" y1="140" x2="820" y2="268"/>
+    <line x1="630" y1="312" x2="512" y2="312"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-dem-arrow)">
+    <polyline class="dg-line-red" points="680,140 680,190 395,190 395,142" stroke="#d64545" stroke-dasharray="6 4"/>
+    <polyline class="dg-line-red" points="870,312 888,312 888,120 872,120" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="115" y="84" font-weight="700">V1　user_version = 1</text>
+    <text x="115" y="106" font-size="12">readings(id, c)</text>
+    <text x="115" y="126" font-size="12">c 是整數攝氏</text>
+    <text x="395" y="84" font-weight="700">V2 擴展　user_version = 2</text>
+    <text x="395" y="106" font-size="12">新增 deci_c（可為 NULL）</text>
+    <text x="395" y="126" font-size="12">migration_state.last_id = 0</text>
+    <text x="750" y="84" font-weight="700">backfill_batch()</text>
+    <text x="750" y="106" font-size="12">BEGIN IMMEDIATE，取 id &gt; last_id</text>
+    <text x="750" y="126" font-size="12">只填 NULL → 更新 last_id → COMMIT</text>
+    <text x="750" y="298" font-weight="700">validate() 全表掃描</text>
+    <text x="750" y="320" font-size="12">nulls = 0 且 mismatch = 0？</text>
+    <text x="750" y="340" font-size="12">不能把「沒有下一批」當證據</text>
+    <text x="395" y="298" font-weight="700">V3 收斂　user_version = 3</text>
+    <text x="395" y="320" font-size="12">readings(id, deci_c)</text>
+    <text x="395" y="340" font-size="12">migration_state 已刪除</text>
+    <text x="115" y="298" font-weight="700">停止</text>
+    <text x="115" y="320" font-size="12">版本或欄位不符預期</text>
+    <text x="115" y="340" font-size="12">RuntimeError，不做 DDL</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="244" y="90" text-anchor="middle">expand()</text>
+    <text x="125" y="210">不符</text>
+    <text x="569" y="90" text-anchor="middle">開始回填</text>
+    <text x="750" y="24" text-anchor="middle">回傳 &gt; 0：下一批</text>
+    <text x="538" y="208" text-anchor="middle">批次中途失敗：整批 ROLLBACK，last_id 不動</text>
+    <text x="830" y="210">回傳 0</text>
+    <text x="571" y="304" text-anchor="middle">通過</text>
+    <text x="571" y="332" text-anchor="middle">contract()</text>
+    <text x="750" y="380" text-anchor="middle">不通過：找出漏寫或倒灌來源，</text>
+    <text x="750" y="398" text-anchor="middle">補齊後重跑，不可直接改 last_id</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="450" y="426">rollback_reader() 在 V1、V2 都能讀回 c；收斂到 V3 後會拋錯，只能走備份還原演練。</text>
+    <text x="450" y="444">contract() 在同一交易內建新表、核對列數、換表並刪除進度表。</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜SQLite 升版實驗的 schema 狀態</strong>：對應正文的 sqlite_data_evolution_lab.py：以 PRAGMA user_version 標示 V1、V2、V3。回填批次失敗時整批 ROLLBACK，last_id 不動；回傳 0 只代表沒有下一批，收斂前仍要由 validate() 全表確認 NULL 與差異為零。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 410" role="img" aria-labelledby="dg-del-title dg-del-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-del-title">load() 逐版升級的判斷流程</title>
+  <desc id="dg-del-desc">對應延伸範例的 load()。讀入一行 JSON 後先看版本 v 是否大於程式支援的最新版 LATEST（3）：大於時拋出 ValueError，要求先升級讀取程式，範例中的 v4 紀錄就在這裡被拒絕。不大於時再看 v 是否小於 LATEST：小於就套用 UPGRADES[v]，v1 到 v2 補上 unit 為 C，v2 到 v3 把 point 改名為 point_id、單位改成 degC 或 degF 並把 quality 標為 unknown，然後回到同一個判斷；若 UPGRADES 沒有該版本的函式，例如 v0，會拋出 KeyError 停止。等於 LATEST 時回傳最新結構，其他程式只需處理一種格式。舊資料不需要改寫，讀取時才升級。</desc>
+  <defs>
+    <marker id="dg-del-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="320" y="12" width="260" height="44" rx="22" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="450,80 600,112 450,144 300,112"/>
+    <polygon class="dg-box" points="450,190 600,222 450,254 300,222"/>
+    <rect class="dg-box" x="20" y="186" width="230" height="72" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="660" y="84" width="220" height="56" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="20" y="300" width="230" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="330" y="300" width="240" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-del-arrow)">
+    <line x1="450" y1="56" x2="450" y2="78"/>
+    <line x1="600" y1="112" x2="658" y2="112"/>
+    <line x1="450" y1="144" x2="450" y2="188"/>
+    <line x1="300" y1="222" x2="252" y2="222"/>
+    <polyline points="135,186 135,166 446,166"/>
+    <line x1="450" y1="254" x2="450" y2="298"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-del-arrow)">
+    <line class="dg-line-red" x1="135" y1="258" x2="135" y2="298" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="39" font-weight="700">讀入一行：json.loads(line)</text>
+    <text x="450" y="117" font-weight="700">v &gt; LATEST（3）？</text>
+    <text x="450" y="227" font-weight="700">v &lt; LATEST？</text>
+    <text x="135" y="208" font-weight="700">套用 UPGRADES[v](r)</text>
+    <text x="135" y="228" font-size="12">1 → 2：補 unit = "C"</text>
+    <text x="135" y="246" font-size="12">2 → 3：改名、單位代碼、quality</text>
+    <text x="770" y="107" font-weight="700">拒絕：ValueError</text>
+    <text x="770" y="127" font-size="12">v4：請先升級讀取程式</text>
+    <text x="135" y="323" font-weight="700">KeyError：缺升級函式</text>
+    <text x="135" y="343" font-size="12">例如 v0；停下來，不要猜</text>
+    <text x="450" y="323" font-weight="700">回傳最新結構（v3）</text>
+    <text x="450" y="343" font-size="12">其他程式只處理一種格式</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="612" y="104">是</text>
+    <text x="458" y="172">否</text>
+    <text x="268" y="214">是</text>
+    <text x="290" y="160">再判斷一次</text>
+    <text x="145" y="284">查無此版</text>
+    <text x="458" y="282">否（等於 3）</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="450" y="386">每個升級函式只處理相鄰兩版；新增 v4 時只要加一個 v3 → v4 函式並把 LATEST 改成 4。</text>
+    <text x="450" y="404">舊資料不改寫，讀取時才升級。</text>
+  </g>
+</svg><figcaption><strong>流程圖｜load() 逐版升級的判斷流程</strong>：對應延伸範例的 load()：比程式新的版本直接拒絕；較舊的版本逐版套用升級函式，缺少某版的函式（例如 v0）會拋 KeyError 停下，而不是猜測格式。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：版本化紀錄與逐版升級</h3><p>v1 → v2 補上單位；v2 → v3 欄位改名、單位代碼標準化、新增品質欄位（舊資料標記 unknown）。每個升級函式只處理相鄰兩版，新增版本時只需加一個函式。</p><p><a class="button" download href="extensions/python_data_evolution_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;資料結構演進：每筆紀錄帶 schema 版本，讀取時逐版升級到最新結構；舊資料不改寫也能讀（標準函式庫）。&quot;&quot;&quot;
 import json
 
 RECORDS = [
@@ -803,54 +1038,54 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>{&#x27;v&#x27;: 3, &#x27;value&#x27;: 22.5, &#x27;unit&#x27;: &#x27;degC&#x27;, &#x27;point_id&#x27;: &#x27;AHU1_SAT&#x27;, &#x27;quality&#x27;: &#x27;unknown&#x27;}
 {&#x27;v&#x27;: 3, &#x27;value&#x27;: 22.6, &#x27;unit&#x27;: &#x27;degC&#x27;, &#x27;point_id&#x27;: &#x27;AHU1_SAT&#x27;, &#x27;quality&#x27;: &#x27;unknown&#x27;}
 {&#x27;v&#x27;: 3, &#x27;point_id&#x27;: &#x27;AHU1_SAT&#x27;, &#x27;value&#x27;: 22.7, &#x27;unit&#x27;: &#x27;degC&#x27;, &#x27;quality&#x27;: &#x27;good&#x27;}
-拒絕： 版本 4 比程式支援的 3 新，請先升級讀取程式</code></pre><h3>工程現場案例：三年的歷史資料有三種格式，報表程式滿是 if</h3><p>某平台三年來改了兩次資料格式：先加上單位欄位，後來把 point 改名為 point_id 並加入品質。報表程式裡到處是 if 'point' in r 之類的判斷，每次新功能都要記得處理三種格式，錯誤不斷。</p><p>逐版升級把格式差異集中在一處：讀取時一律轉成最新版，其他程式只需處理一種結構。舊資料不需要一次性改寫（改寫數億筆資料本身就有風險）。遇到 v4 這種比程式還新的資料直接拒絕，避免舊程式誤讀新格式。</p><ol><li>每筆紀錄或每個檔案都帶 schema 版本，第一版就要有。</li><li>每次格式變更寫一個升級函式與測試，處理相鄰兩版。</li><li>新增欄位時明確定義舊資料的預設值或「未知」，不要猜。</li><li>寫入端先升級，讀取端要能讀新版後才開始寫新版（或同時部署）。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>單位代碼可參考 UCUM（Unified Code for Units of Measure）；溫度以 Cel 表示攝氏、[degF] 表示華氏。範例的 degC 是常見的簡化寫法，跨系統交換時建議採用正式代碼並寫進資料字典。 <a href="https://ucum.org/">來源：UCUM</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若 v2 的資料中出現 unit 為 "K"（克耳文），v2_to_v3 會怎樣？</p><details><summary>看解答</summary><p>對照表沒有 K，會丟出 KeyError。這是好事：未知單位應該被發現而不是被猜測。可以把例外轉成更清楚的訊息，並在對照表中補上 K。</p></details></li><li><p>為什麼 v1_to_v2 可以直接補 unit 為 C？</p><details><summary>看解答</summary><p>依範例的假設，v1 時期所有資料都是攝氏。這種假設必須有依據並寫在註解或文件中；若不確定，應該標記為 unknown 而不是猜。</p></details></li><li><p>讀取程式只支援到 v3，但寫入端已經開始寫 v4，會發生什麼？部署順序應該怎麼安排？</p><details><summary>看解答</summary><p>舊讀取程式遇到 v4 會拒絕，報表中斷。應先部署能讀 v4 的讀取程式，確認全部更新後，再讓寫入端開始寫 v4。</p></details></li><li><p>升級函式為什麼要回傳新的 dict，而不是直接修改傳入的 r？</p><details><summary>看解答</summary><p>避免副作用：呼叫端若還持有原始物件，原地修改會讓它意外改變，也讓測試難以比對前後差異。</p></details></li></ol></section><!-- extension:end -->
+拒絕： 版本 4 比程式支援的 3 新，請先升級讀取程式</code></pre><h3>工程現場案例：三年的歷史資料有三種格式，報表程式滿是 if</h3><p>某平台三年來改了兩次資料格式：先加上單位欄位，後來把 point 改名為 point_id 並加入品質。報表程式裡到處是 if 'point' in r 之類的判斷，每次新功能都要記得處理三種格式，錯誤不斷。</p><p>逐版升級把格式差異集中在一處：讀取時一律轉成最新版，其他程式只需處理一種結構。舊資料不需要一次性改寫（改寫數億筆資料本身就有風險）。遇到 v4 這種比程式還新的資料直接拒絕，避免舊程式誤讀新格式。</p><ol><li>每筆紀錄或每個檔案都帶 schema 版本，第一版就要有。</li><li>每次格式變更寫一個升級函式與測試，處理相鄰兩版。</li><li>新增欄位時明確定義舊資料的預設值或「未知」，不要猜。</li><li>寫入端先升級，讀取端要能讀新版後才開始寫新版（或同時部署）。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>單位代碼可參考 UCUM（Unified Code for Units of Measure）；溫度以 Cel 表示攝氏、[degF] 表示華氏。範例的 degC 是常見的簡化寫法，跨系統交換時建議採用正式代碼並寫進資料字典。 <a href="https://ucum.org/">來源：UCUM</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若 v2 的資料中出現 unit 為 "K"（克耳文），v2_to_v3 會怎樣？</p><details><summary>看解答</summary><p>對照表沒有 K，會丟出 KeyError。這是好事：未知單位應該被發現而不是被猜測。可以把例外轉成更清楚的訊息，並在對照表中補上 K。</p></details></li><li><p>為什麼 v1_to_v2 可以直接補 unit 為 C？</p><details><summary>看解答</summary><p>依範例的假設，v1 時期所有資料都是攝氏。這種假設必須有依據並寫在註解或文件中；若不確定，應該標記為 unknown 而不是猜。</p></details></li><li><p>讀取程式只支援到 v3，但寫入端已經開始寫 v4，會發生什麼？部署順序應該怎麼安排？</p><details><summary>看解答</summary><p>舊讀取程式遇到 v4 會拒絕，報表中斷。應先部署能讀 v4 的讀取程式，確認全部更新後，再讓寫入端開始寫 v4。</p></details></li><li><p>升級函式為什麼要回傳新的 dict，而不是直接修改傳入的 r？</p><details><summary>看解答</summary><p>避免副作用：呼叫端若還持有原始物件，原地修改會讓它意外改變，也讓測試難以比對前後差異。</p></details></li><li><p>在正文的 SQLite 實驗中，先讓第一批回填在更新 checkpoint 前中斷，接著以 compat_write(db, 5, 30) 新增一筆，再反覆呼叫 backfill_batch() 直到回傳 0。checkpoint 會停在哪裡？各批次依序回傳什麼？第二批的 2 代表更新了 2 筆嗎？</p><details><summary>看解答</summary><p>中斷後整批 ROLLBACK，checkpoint 仍是 0，id 1～3 的 deci_c 都還是 NULL。之後三次呼叫依序回傳 2、2、0，checkpoint 停在 5，四筆的 deci_c 分別是 180、220、270、300（已用 sqlite_data_evolution_lab.py 實際執行驗證）。</p><p>第二批選到 id 3 與 5，但 id 5 已由相容寫入填好 300，<code>WHERE deci_c IS NULL</code> 讓它不被覆寫，實際只更新 id 3。backfill_batch() 回傳的是「掃過的列數」，不是「修改的列數」，所以不能把各批回傳值加總當成回填完成的證據；收斂前要靠 validate() 獨立掃描全表。</p></details></li><li><p>本頁範例專案中，records 為 <code>[缺 device_id 的 record_id 1, 正常的 record_id 2]</code>，用同一個 <code>Checkpoint()</code> 連續呼叫 <code>backfill_records()</code> 兩次。2026-11-30 修正前，第二輪的 summary 是什麼？報告會怎麼誤導？修正後呢？</p><details><summary>看解答</summary><p>修正前：第一輪 upgraded=1、drifted=1，checkpoint 推到 2；第二輪兩筆的 id 都 ≤ 2，全部當成已處理跳過，得到 <code>skipped=2, drifted=0, rollback_validated=True</code>。第二輪的報告看起來是「零漂移、回讀通過」，剛好滿足 manifest 的 contract 條件，壞資料卻從未修好。</p><p>修正後：轉換失敗的 id 記在 <code>Checkpoint.drifted_ids=[1]</code>，第二輪重試 id 1 仍失敗，得到 <code>upgraded=0, already_current=0, skipped=1, drifted=1, rollback_validated=False</code>（本輪沒有轉換任何資料，沒有回讀證據），報告的 <code>contract_ready</code> 為 false。補上 device_id 後再跑一輪，id 1 才會升版並移出清單（已實際執行驗證）。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
     const lessonGroups = {
       overview: [
         ["overview-contract", "Overview", "資料演進先看契約，不先看 SQL", "升版前先定義 schema version、相容期、回退條件與驗收方式。", "schema_version = 1 -> 2", "evolution contract is explicit."],
-        ["overview-compat", "Overview", "新版要先能讀舊資料", "如果新程式上線時不能先讀舊資料，就不適合做平滑部署。", "compat_read(record_v1)", "old records stay readable."],
+        ["overview-compat", "Overview", "新版要先能讀舊資料", "如果新程式上線時不能先讀舊資料，就不適合做平滑部署。", "read_record(payload_v1)", "old records stay readable."],
         ["overview-backfill", "Overview", "backfill 是專案，不是附帶 script", "大量資料回填要有 checkpoint、批次、dry-run 與 summary report。", "backfill --resume", "long job becomes governable."],
-        ["overview-rollback", "Overview", "回退不只是回退程式", "還要驗證舊程式是否仍能讀取已升版資料，或至少有 backup 可恢復。", "rollback_read(record_v2)", "reverse compatibility is checked."]
+        ["overview-rollback", "Overview", "回退不只是回退程式", "還要驗證舊程式是否仍能讀取已升版資料，或至少有 backup 可恢復。", "LegacyReader().read(record_v2)", "reverse compatibility is checked."]
       ],
       architecture: [
-        ["architecture-manifest", "Architecture", "manifest 明確列出 from/to version", "用一個資料結構寫清楚本版要新增什麼欄位、何時允許刪欄位。", "MigrationManifest(from=1, to=2)", "change scope is visible."],
+        ["architecture-manifest", "Architecture", "manifest 明確列出 from/to version", "用一個資料結構寫清楚本版要新增什麼欄位、何時允許刪欄位。", "MigrationManifest(from_version=1, to_version=2, ...)", "change scope is visible."],
         ["architecture-adapter", "Architecture", "compat adapter 負責雙版本讀寫", "不要把 if version==1 的分支散落在整個 service。", "read_record(payload)", "compat logic stays centralized."],
-        ["architecture-checkpoint", "Architecture", "checkpoint 與 backfill 分離", "checkpoint 記錄 last_processed_id，backfill 負責批次轉換與統計。", "Checkpoint(last_id=200)", "resume path is testable."],
-        ["architecture-report", "Architecture", "演進報告要包含 drift 與 rollback 結果", "報告不只列成功筆數，也要列 preflight 發現、跳過原因與 rollback 驗證。", "migration_report.json", "handoff becomes auditable."]
+        ["architecture-checkpoint", "Architecture", "checkpoint 與 backfill 分離", "checkpoint 記錄 last_processed_id 與轉換失敗的 drifted_ids，backfill 負責批次轉換與統計。", "Checkpoint(last_processed_id=200, drifted_ids=[57])", "resume path is testable."],
+        ["architecture-report", "Architecture", "演進報告要包含 drift 與 rollback 結果", "報告不只列成功筆數，也要列 preflight 發現、drifted 筆數、rollback 驗證，以及據此算出的 contract_ready。", "migration_report.json", "handoff becomes auditable."]
       ],
       setup: [
-        ["setup-stdlib", "Setup", "標準庫就足夠示範資料演進", "dataclass、json、tempfile、pathlib 與 unittest 就能構建可驗證教材。", "python3 -m unittest discover -s tests -v", "baseline stays reproducible."],
+        ["setup-stdlib", "Setup", "標準庫就足夠示範資料演進", "dataclass、json、tempfile、pathlib 與 unittest 就能構建可驗證教材。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "baseline stays reproducible."],
         ["setup-sample", "Setup", "sample data 同時包含 v1 與 drift", "測試資料要刻意保留舊版格式與異常欄位，才能驗證 preflight。", "{\"schema_version\": 1}", "drift can be reproduced."],
-        ["setup-backup", "Setup", "回填前先建立備份快照", "哪怕是教學 sample，也要在流程中保留 pre-migration snapshot。", "backup.json", "rollback path is grounded."],
-        ["setup-smoke", "Setup", "smoke script 要驗證 resume 與 rollback", "不只驗成功升版，還要證明中斷續跑與舊版回讀也成立。", "python3 scripts/run_data_evolution_smoke.py", "release smoke is complete."]
+        ["setup-backup", "Setup", "回填前先建立備份快照", "範例專案只在記憶體中轉換，沒有寫回儲存，所以不含這一步；正文的 SQLite 實驗示範用 Connection.backup() 另存快照再還原到隔離檔。正式回填前一定要有 pre-migration snapshot。", "src.backup(dst)", "rollback path is grounded."],
+        ["setup-smoke", "Setup", "smoke script 要驗證 resume 與 rollback", "不只驗成功升版，還要證明中斷續跑與舊版回讀也成立。", "PYTHONPATH=src python3 scripts/run_data_evolution_smoke.py", "release smoke is complete."]
       ],
       configuration: [
         ["config-expand", "Configuration", "expand / contract 要分兩段", "先新增欄位與 compat read，再做 backfill，最後才考慮刪除舊欄位。", "add severity before remove level", "destructive change is delayed."],
         ["config-schema", "Configuration", "schema version 要寫進資料本身", "沒有內嵌版本資訊，讀取端無法判斷該套哪個 adapter。", "\"schema_version\": 2", "reader can branch safely."],
-        ["config-checkpoint", "Configuration", "checkpoint 要能 resume", "長任務中斷後，應從最後完成的 id 繼續，而不是從頭重跑。", "checkpoint.last_processed_id", "recovery cost stays bounded."],
+        ["config-checkpoint", "Configuration", "checkpoint 要能 resume", "長任務中斷後，應從最後完成的 id 繼續，而不是從頭重跑；越過的失敗 id 要記下來，續跑時重試。", "checkpoint.last_processed_id / drifted_ids", "recovery cost stays bounded."],
         ["config-failsafe", "Configuration", "工業控制欄位升版採保守預設", "command/write 相關欄位若缺漏或 drift，不應自動沿用不明值。", "write_enabled = false", "unsafe control path is blocked."]
       ],
       example: [
-        ["example-model", "Example", "RecordModel 保存 schema version 與有效欄位", "範例資料用 telemetry record 展示從 `level` 過渡到 `severity`。", "TelemetryRecord(schema_version=1)", "domain version is explicit."],
-        ["example-compat-read", "Example", "compat reader 先把 v1 正規化", "舊版 `level` 讀進來時先轉成新版 `severity`，讓上層只看一種欄位。", "severity = payload['severity'] if 'severity' in payload else payload['level']", "old data fits new contract."],
-        ["example-migrate", "Example", "migration plan 做欄位 expand", "升版流程先保留 `level`，新增 `severity` 與 `device_group`。", "apply_expand(record)", "new fields are introduced safely."],
-        ["example-backfill", "Example", "backfill 任務批次轉換資料", "用批次提交處理結果與 checkpoint，並累計 upgraded / skipped / drifted；寫入與進度不能分開提交。", "run_backfill(records, checkpoint)", "progress is visible."],
-        ["example-preflight", "Example", "preflight 先檢查 drift", "上線前先掃資料是否缺 id、timestamp、device_id 或 schema_version。", "preflight(records)", "bad input is discovered early."],
-        ["example-rollback", "Example", "rollback read 驗證舊版仍可讀", "在 contract 階段前，要先證明舊版 reader 能吃升版後資料或 backup。", "legacy_read(expanded_record)", "rollback stays realistic."]
+        ["example-model", "Example", "TelemetryRecord 一律是 v2 形狀", "範例資料用 telemetry record 展示從 `level` 過渡到 `severity`；不論輸入是 v1 或 v2，read_record() 產生的 TelemetryRecord 都是 schema_version=2，舊 level 另欄保留。", "read_record(v1).schema_version == 2", "domain version is explicit."],
+        ["example-compat-read", "Example", "compat reader 先把 v1 正規化", "依 schema_version 分支：v1 用 `level`（缺少時為 info）當 `severity`；v2 必須有非空的 `severity`；其他版本丟 DataEvolutionError。", "severity = payload.get('level', 'info') if version == 1 else payload['severity']", "old data fits new contract."],
+        ["example-migrate", "Example", "migration plan 做欄位 expand", "升版流程先保留 `level`，新增 `severity` 與 `device_group`。", "apply_expand(payload)", "new fields are introduced safely."],
+        ["example-backfill", "Example", "backfill 任務批次轉換資料", "依 record_id 順序轉換並推進 checkpoint，累計 upgraded / already_current / skipped / drifted；stop_after 提前結束時，未處理的資料原樣留在 output。正式系統的寫入與進度要在同一筆交易提交。", "backfill_records(records, checkpoint=cp, stop_after=2)", "progress is visible."],
+        ["example-preflight", "Example", "preflight 先檢查 drift", "上線前先掃資料是否缺 record_id、device_id、timestamp 或 value；缺 schema_version 視為 v1，不算缺欄。", "preflight_check(records)", "bad input is discovered early."],
+        ["example-rollback", "Example", "rollback read 驗證舊版仍可讀", "在 contract 階段前，要先證明舊版 reader 讀升版後資料，得到相同的 id、數值與等級。", "LegacyReader().read(expanded_record)", "rollback stays realistic."]
       ],
       verification: [
         ["verify-compile", "Verification", "先跑 py_compile", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/data_evolution_governance/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "單元測試要覆蓋 compat、checkpoint、rollback", "至少驗 v1 轉 v2、resume、drift preflight、rollback read 與報告輸出。", "python3 -m unittest discover -s tests -v", "regressions are caught."],
-        ["verify-smoke", "Verification", "smoke script 要留 migration report", "執行後應輸出 `data evolution smoke passed` 與 `migration_report.json`。", "data evolution smoke passed", "release smoke is visible."],
+        ["verify-unit", "Verification", "單元測試要覆蓋 compat、checkpoint、rollback", "至少驗 v1 轉 v2、resume、drift 續跑重試、rollback read 與報告輸出。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "regressions are caught."],
+        ["verify-smoke", "Verification", "smoke script 要留 migration report", "報告寫在暫存目錄、結束即刪除，所以 smoke 直接印出兩輪 summary 與報告的 contract_ready，最後一行是 `data evolution smoke passed`。", "contract_ready: true", "release smoke is visible."],
         ["verify-html", "Verification", "HTML 教材 script 也要 parse", "互動教材更新後，用 Node 檢查 script，避免搜尋與完成狀態功能壞掉。", "new Function(script)", "tutorial scripts parse."]
       ],
       troubleshooting: [
-        ["trouble-old-read", "Troubleshooting", "新程式讀不到舊資料，多半是 adapter 不完整", "先看 schema version 與 compat reader，不要先懷疑 storage。", "read_record(payload_v1)", "compat gap is isolated."],
-        ["trouble-resume", "Troubleshooting", "backfill 重跑太慢，多半是沒有 checkpoint", "若任務每次都從頭開始，就代表缺 resume contract。", "checkpoint.json", "recovery path becomes obvious."],
-        ["trouble-drift", "Troubleshooting", "preflight 失敗代表線上資料早已漂移", "先處理缺欄位或壞資料，不要直接強跑 migration。", "missing device_id", "data quality issue is surfaced."],
-        ["trouble-rollback", "Troubleshooting", "程式退版卻讀不到資料，代表只做 forward migration", "補 legacy reader 或 restore from backup 的驗證步驟。", "legacy_read(v2_record)", "rollback weakness is exposed."]
+        ["trouble-old-read", "Troubleshooting", "新程式讀不到舊資料，多半是 adapter 不完整", "先看 schema version 與 compat reader，不要先懷疑 storage。", "DataEvolutionError: unsupported schema version: 3", "compat gap is isolated."],
+        ["trouble-resume", "Troubleshooting", "backfill 重跑太慢，多半是沒有 checkpoint", "若任務每次都從頭開始，就代表缺 resume contract；範例的 Checkpoint 在記憶體中，正式系統要持久化（例如與資料同一筆交易寫入）。", "Checkpoint(last_processed_id=2)", "recovery path becomes obvious."],
+        ["trouble-drift", "Troubleshooting", "preflight 失敗代表線上資料早已漂移", "先處理缺欄位或壞資料，不要直接強跑 migration；續跑時 drifted_ids 會被重試，修好前報告的 drifted 不會歸零。", "record 99: missing device_id", "data quality issue is surfaced."],
+        ["trouble-rollback", "Troubleshooting", "程式退版卻讀不到資料，代表只做 forward migration", "補 legacy reader 或 restore from backup 的驗證步驟。", "LegacyReader().read(v2_record)", "rollback weakness is exposed."]
       ],
       bestPractices: [
         ["best-contract", "Best", "schema manifest 要隨版本一起交付", "manifest 是 release artifact，不是口頭說明。", "CHANGELOG + manifest", "version intent stays traceable."],

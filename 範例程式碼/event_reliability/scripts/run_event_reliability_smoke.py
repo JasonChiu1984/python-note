@@ -38,6 +38,8 @@ def main() -> None:
     write_reliability_report(report_path, poison_pipeline)
     assert state["calls"] == 1
     assert poison_pipeline.report.replayed == 1
+    assert pipeline.snapshot_report()["duplicate_skips"] == 1
+    assert poison_pipeline.snapshot_report()["blocked_streams"] == []
     print("event reliability smoke passed: outbox + dedup + dlq + replay + evidence")
 
 

@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明測試策略。本節示範設備邏輯最難測的兩個部分：時間與通訊。用假時鐘與假通訊取代真實設備，就能在毫秒內測完「連續高溫 60 秒才告警」與「通訊逾時不應誤報高溫」。",
  "example_title": "假時鐘與假通訊測試告警延遲",
  "example_desc": "HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。四個測試涵蓋延遲告警、短暫尖峰、剛好等於門檻，以及逾時重置。範例以 unittest 執行並整理輸出。",
@@ -31,6 +31,15 @@
      "url": "https://docs.python.org/3/library/unittest.html"
     }
    ]
+  },
+  {
+   "text": "2026-11-30 核對範例專案 testing_quality_gate（unittest 10 項、run_quality_gate.py 在 CPython 3.13.18、3.14.10、3.15.2 皆通過；新測試套到改寫前的 service.py 得到 6 個失敗、1 個錯誤）：同一冪等鍵被不同客戶或不同品項重用時改拋 IdempotencyConflictError；數量與單價必須是正整數，bool 另外排除，因為 bool 是 int 的子類別。",
+   "sources": [
+    {
+     "title": "Python 文件：內建型別 bool（int 的子類別）",
+     "url": "https://docs.python.org/3/library/functions.html#bool"
+    }
+   ]
   }
  ],
  "exercises": [
@@ -49,6 +58,42 @@
   {
    "q": "FakeModbus 用清單依序回傳值。若被呼叫的次數多於清單長度會怎樣？這是好事嗎？",
    "a": "<p>pop(0) 會丟出 IndexError，測試失敗。這是好事：代表被測程式讀取次數超出預期，可能有重複讀取或迴圈錯誤。</p>"
+  },
+  {
+   "q": "run_sequence([29, 29, 29, 29]) 的結果是什麼？告警之後仍然高溫，poll() 會一直回傳 alarm 嗎？",
+   "a": "<p>['pending', 'pending', 'alarm', 'alarm']（實際執行驗證）。第 3 次讀值距離 since 剛好 60 秒，條件是 ≥，所以告警；之後 since 不變，持續高溫就一直是 alarm。若告警系統每次收到 alarm 都送通知，會變成每 30 秒通知一次，所以通常在 alarm 的「進入」時送一次，或另外記錄已通知狀態，並為此寫測試。</p>"
+  },
+  {
+   "q": "有人把 except TimeoutError 分支裡的 self.since = None 刪掉。哪個測試會失敗？實際回傳的序列是什麼？",
+   "a": "<p>test_timeout_resets_and_is_not_alarm 失敗。序列 [29, 逾時, 29, 29] 變成 ['pending', 'comm_fail', 'alarm', 'alarm']：since 停在 0 秒，第 3 次讀值時已過 60 秒就直接告警，但中間有 30 秒其實不知道溫度（以改寫的類別實際執行驗證）。這正是測試要鎖住的設計決定；若現場要求逾時也要延續計時，要先改測試、寫明理由，再改程式。</p>"
+  },
+  {
+   "q": "改寫前的範例專案：plant-a 用 idempotency_key 'req-001' 下 1 個 sensor（100 分），接著 plant-b 用同一個 key 下 5 個 gateway（每個 8,900 分）。第二次呼叫回傳什麼？原本的測試為什麼沒抓到？",
+   "a": "<p>回傳 plant-a 的訂單：customer_id plant-a、total_cents 100，而且與第一次是同一個物件；plant-b 的 44,500 分訂單沒有建立，也沒有任何錯誤（已實際執行驗證）。原本的 test_duplicate_idempotency_key_returns_existing_order 甚至把「同一個 key、數量改成 99 仍回傳舊訂單」寫成預期行為，測試把缺陷鎖成了規格。改寫後只有客戶與品項都相同的重送才回傳原訂單，其餘拋出 IdempotencyConflictError，並各有一個測試。</p>"
+  },
+  {
+   "q": "OrderLine(sku='sensor', quantity=True, unit_price_cents=100) 在改寫前會被接受嗎？quantity=1.5、unit_price_cents=12.5 或 float('inf') 呢？",
+   "a": "<p>改寫前全部接受：True 的 total_cents 是 100（bool 是 int 的子類別，True <= 0 為 False），1.5 得到 150.0、12.5 × 2 得到 25.0、inf 得到 inf，金額從整數「分」變成浮點數（已實際執行驗證）。只寫 quantity <= 0 的邊界測試抓不到型別錯誤，所以改寫後的表格測試加入 True、1.5、12.5、inf 與 sku=None，驗證時用 isinstance(value, int) and not isinstance(value, bool)。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "HighTempAlarm 的依賴注入：正式環境與單元測試",
+   "file": "diagram-injection-arch.svg",
+   "caption": "HighTempAlarm 只依賴注入的 clock.now() 與 dev.read()。測試端換成 FakeClock 與 FakeModbus，所以「60 秒延遲」與「通訊逾時」都能在毫秒內測完；正式端為示意，設備相容性另用整合測試驗證。"
+  },
+  {
+   "kind": "state",
+   "title": "HighTempAlarm.poll() 的狀態機",
+   "file": "diagram-alarm-state.svg",
+   "caption": "四種回傳值與轉移條件都取自 poll() 的程式碼：v ≤ 28.0 一律回 normal，TimeoutError 回 comm_fail 並清除 since。下方兩組序列為實際執行 run_sequence 與改寫版的結果（見練習 5、6）。"
+  },
+  {
+   "kind": "flow",
+   "title": "範例專案 OrderService.place_order() 的判斷順序",
+   "file": "diagram-place-order-flow.svg",
+   "caption": "對應深度改寫後的 範例程式碼/testing_quality_gate/src/testing_quality_gate/service.py：先驗證輸入與品項型別，再查冪等鍵；已有訂單時要比對客戶與品項，只有同一請求的重送才回傳原訂單（練習 7、8）。"
   }
  ]
 }

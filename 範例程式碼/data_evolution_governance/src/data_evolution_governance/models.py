@@ -28,7 +28,9 @@ def read_record(payload: dict[str, object]) -> TelemetryRecord:
         severity = str(payload.get("level", "info"))
         device_group = str(payload.get("device_group", "ungrouped"))
     elif version == 2:
-        severity = str(payload["severity"])
+        severity = str(payload["severity"]).strip()
+        if not severity:
+            raise DataEvolutionError("schema v2 requires a non-empty severity")
         device_group = str(payload.get("device_group", "ungrouped"))
     else:
         raise DataEvolutionError(f"unsupported schema version: {version}")

@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。",
  "example_title": "Outbox 模式與冪等消費",
  "example_desc": "change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。",
@@ -45,6 +45,42 @@
   {
    "q": "消費端 consumed 表的 event_id 為什麼可以當成去重依據？",
    "a": "<p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p>"
+  },
+  {
+   "q": "把 dispatch() 改成先 UPDATE sent=1、再 deliver()，並在兩步之間崩潰。重啟後 audit 有幾筆？這是哪一種送達保證？",
+   "a": "<p>audit 只有 1 筆（CH-02）。事件 1 已被標記 sent=1 但沒送出，重啟後查不到它，CH-01 的變更就此遺失。這是至多一次（at-most-once）：不會重複，但可能遺漏。稽核、計費、設定下發這類不能漏的資料，要用範例的順序（先送再標記）並在消費端去重。（以改寫的範例實際執行驗證。）</p>"
+  },
+  {
+   "q": "消費端把 INSERT INTO consumed 改成 INSERT OR IGNORE INTO consumed，其他不變。重跑範例，audit 會是幾筆？為什麼？",
+   "a": "<p>3 筆，事件 1 被寫入兩次。INSERT OR IGNORE 遇到主鍵衝突時不丟例外，只是不插入，程式就無法得知「這個事件處理過了」，接著照樣寫 audit。去重靠的是「重複時會失敗」這個訊號；若要用 OR IGNORE，就必須檢查受影響的列數（cursor.rowcount 為 0 代表重複）再決定是否處理。（以改寫的範例實際執行驗證。）</p>"
+  },
+  {
+   "q": "在頁面上方的範例專案（範例程式碼/event_reliability）中，用 FakeBroker([False, True, True]) 建立 EventPipeline，handler 把 payload[\"value\"] 寫成設定點。依序 enqueue 同一 stream_key=\"ahu-3\" 的 sp-1（24.0）與 sp-2（26.0），呼叫 dispatch_pending() 兩次。修正前與修正後，最後的設定點各是多少？",
+   "a": "<p>修正前是 24.0：第一輪 sp-1 發送失敗留在 pending，sp-2 照樣送出並套用；第二輪才送 sp-1，handled_order 為 [\"sp-2\", \"sp-1\"]，舊值蓋掉新值。修正後是 26.0：sp-1 失敗後本輪把 ahu-3 加入 blocked，sp-2 留在 pending（held_for_order 為 1），第二輪依序處理 [\"sp-1\", \"sp-2\"]。設定點、命令這類「最後一筆為準」的事件，同 stream 的失敗必須擋住後面的事件。（新舊實作皆實際執行驗證。）</p>"
+  },
+  {
+   "q": "同一個範例專案，max_delivery_attempts=2，事件 payload 是 {\"val\": 25.0}（欄位拼錯），handler 讀 payload[\"value\"] 會拋 KeyError。連續呼叫 dispatch_pending() 三次，修正前後 broker 各發送幾次？DLQ 有幾筆？",
+   "a": "<p>修正前：三次呼叫都因 KeyError 中斷，broker 發送 3 次、DLQ 0 筆、pending 仍有 1 筆。舊版只攔 RuntimeError，其他例外直接穿出 dispatcher，壞訊息永遠到不了 DLQ，只會每輪重送並讓整個派送器停擺。修正後：前兩輪各失敗一次（consume_failures 為 2），第二輪移入 DLQ，last_error 為 \"KeyError: 'value'\"；第三輪沒有東西可送，broker 總共發送 2 次。（新舊實作皆實際執行驗證。）</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "sequence",
+   "title": "派送器在標記前崩潰時的重送序列",
+   "file": "diagram-crash-sequence.svg",
+   "caption": "對應範例輸出：事件 1 送達後、標記 sent 前崩潰；重啟後事件 1 仍是 sent=0 而被重送，消費端的 consumed 主鍵衝突、ROLLBACK 略過。最後 outbox 未送 0 筆，audit 2 筆。"
+  },
+  {
+   "kind": "state",
+   "title": "outbox 事件列的狀態變化",
+   "file": "diagram-outbox-state.svg",
+   "caption": "上排是範例採用的至少一次：在「已送達、未標記」崩潰只會造成重送，由消費端去重。下排是錯誤順序：先標記再送，崩潰時事件停在「已標記、未送出」，重啟後不會再送；改寫範例實測 audit 只剩 1 筆（見練習 5）。"
+  },
+  {
+   "kind": "flow",
+   "title": "範例專案 dispatch_pending() 對每筆 outbox 事件的判斷順序",
+   "file": "diagram-dispatch-flow.svg",
+   "caption": "對應深度改寫後的 範例程式碼/event_reliability/src/event_reliability/pipeline.py。橘框是同 stream 前面的事件還沒成功時的等待路徑（練習 7）；兩個紅框是發送失敗與 handler 任何例外（練習 8），都經過 _record_failure() 決定重試或移入 DLQ。DLQ 裡的事件會封鎖整條 stream，直到附原因 replay 成功。"
   }
  ]
 }

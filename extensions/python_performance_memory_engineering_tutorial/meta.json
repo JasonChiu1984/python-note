@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁強調先量測再優化。本節走一次完整流程：用 cProfile 找到被大量呼叫的函式、用 lru_cache 消除重複解析、確認結果不變，再用 tracemalloc 比較兩種資料結構的記憶體。",
  "example_title": "cProfile、lru_cache 與 tracemalloc",
  "example_desc": "輸出只印呼叫次數、快取命中與記憶體比例，不印絕對時間，因為時間每次執行都不同。實際排查時用 pstats 依 cumulative 或 tottime 排序看耗時。",
@@ -49,6 +49,18 @@
   {
    "q": "用 sys.getsizeof() 量 \"B1-AHU01-SAT\".split(\"-\") 與 tuple(...) 的容器大小，再量 list(tuple(...))。為什麼同樣三個元素的 list 會有兩種大小？範例印出的「約 1.4 倍」又為什麼比單看容器的比例小？",
    "a": "<p>已在 CPython 3.13.18、3.14.10、3.15.2 實際執行：split() 的 list 是 152 B，list(tuple(...)) 是 88 B；tuple 在 3.13 是 64 B，3.14 起是 72 B。</p><ul><li>152 B ＝ 56 B 的 list 標頭＋12 個槽位 × 8 B：split() 預先配置 12 個槽位且不縮回。</li><li>88 B ＝ 56 B＋4 × 8 B：由已知長度建立時只配置到偶數個槽位。</li><li>tuple 3.14 起多 8 B，來自 tuple 物件結構多了一個欄位，不影響「tuple 比 split 出來的 list 省」的結論。</li></ul><p>tracemalloc 量的是整段配置：外層 1,000 筆的 list 與每筆三個新字串在兩個版本都有，容器省下的部分被這些共同成本稀釋，所以只有約 1.4 倍。報告記憶體改善時要說清楚量的是哪一層，也不要把某一版的位元組數寫死在規格裡。</p>"
+  },
+  {
+   "q": "舊版 smoke 呼叫 <code>evaluate_budget(candidate, baseline, memory, budget)</code>。假設慢版中位數 0.010 秒、快版 0.004 秒，算出的 latency_ratio 是多少？會通過 1.15 的門檻嗎？",
+   "a": "<p>函式簽章是 <code>(baseline, candidate, …)</code>，傳反後算的是 0.010 ÷ 0.004 = 2.5，超過 1.15 而判為失敗；正確傳入時是 0.004 ÷ 0.010 = 0.4，通過（已用舊版實際執行驗證）。範例專案的 smoke 因此在任何機器上都失敗，實測傳反的 ratio 約 1.9。</p><p>這種錯誤不會因「調鬆門檻」而消失，只會被掩蓋。新版把 <code>evaluate_budget</code> 改成只接受關鍵字參數（簽章開頭加 <code>*</code>），位置參數傳入會直接丟 <code>TypeError: evaluate_budget() takes 0 positional arguments but 4 were given</code>。兩個同型別、意義相反的參數，用關鍵字強制呼叫端寫清楚。</p>"
+  },
+  {
+   "q": "舊版若把 <code>PerformanceBudget(max_latency_ratio=float('nan'))</code> 當門檻，候選版本比基線慢 50 倍（0.5 秒對 0.010 秒）會通過嗎？",
+   "a": "<p>會。已用舊版實際執行：<code>passed=True</code>、<code>latency_ratio=50.0</code>、notes 是 <code>performance budget passed</code>。因為 <code>50.0 &gt; nan</code> 是 False，任何比較都不會觸發失敗。設定檔漏填被解析成 NaN、或量測失敗回傳 NaN 中位數時，閘門就形同虛設。</p><p>新版在 <code>PerformanceBudget.__post_init__</code> 檢查門檻必須是有限的正數（也拒絕 True），<code>evaluate_budget</code> 檢查兩個中位數為有限正數、峰值為有限非負數，否則丟 <code>ValueError</code>。原則：閘門的輸入不合法時要「失敗」，不能預設「通過」。</p>"
+  },
+  {
+   "q": "先執行 <code>tracemalloc.start()</code>（或用 <code>PYTHONTRACEMALLOC=1</code> 啟動），再呼叫舊版 <code>run_memory_snapshot()</code>，結束後 <code>tracemalloc.is_tracing()</code> 是什麼？",
+   "a": "<p>舊版是 False（已實際執行驗證）：函式自己 <code>start()</code>，結束時無條件 <code>stop()</code>，把外層正在用的追蹤關掉，外層後續的快照會失敗或缺資料；峰值也包含呼叫前就存在的配置。</p><p>新版先看 <code>is_tracing()</code>：外層已啟用時只呼叫 <code>reset_peak()</code>，回報相對起點增加的量，結束時不關閉；只有自己啟動的才自己停止（測試 <code>test_memory_snapshot_keeps_outer_tracing</code>）。量測工具不應改變被量測環境的狀態。</p>"
   }
  ],
  "diagrams": [
@@ -57,6 +69,12 @@
    "title": "先量再改：何時可以加 lru_cache",
    "file": "diagram-cache-decision-flow.svg",
    "caption": "對應範例與現場案例：先用 cProfile 量到 20,000 次呼叫，再依「輸入會重複、純函式、種類有上限」三個判斷決定快取方式；加上快取後以 r1 == r2 比對輸出，最後用 cache_info() 的 19,000／1,000 確認命中。"
+  },
+  {
+   "kind": "flow",
+   "title": "run_performance_smoke.py 的驗收流程與失敗出口",
+   "file": "diagram-smoke-budget-flow.svg",
+   "caption": "對應本頁「Performance Memory 範例專案」的深度改寫：設定從 pyproject.toml 讀取，先比對輸出再量時間；evaluate_budget 只收關鍵字參數，避免舊版把 baseline 與 candidate 傳反（練習 6），NaN 或 0 的數值直接丟 ValueError（練習 7）。超標時仍先寫出 evidence，方便事後查原因。"
   }
  ]
 }

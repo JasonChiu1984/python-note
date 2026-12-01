@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -14,8 +15,21 @@ from performance_memory_engineering.profiling import run_benchmark, run_memory_s
 from performance_memory_engineering.workload import build_dataset, optimized_group_totals, slow_group_totals
 
 
+def load_settings(pyproject: Path = PROJECT_ROOT / "pyproject.toml") -> dict[str, float | int]:
+    """Read [tool.performance_memory_engineering] so README, config and run agree."""
+    with pyproject.open("rb") as handle:
+        table = tomllib.load(handle)["tool"]["performance_memory_engineering"]
+    expected = {"dataset_size", "max_latency_ratio", "max_peak_kib", "profile_top_n"}
+    unknown = set(table) - expected
+    missing = expected - set(table)
+    if unknown or missing:
+        raise SystemExit(f"bad settings: unknown={sorted(unknown)} missing={sorted(missing)}")
+    return table
+
+
 def main() -> int:
-    readings = build_dataset(1600)
+    settings = load_settings()
+    readings = build_dataset(int(settings["dataset_size"]))
     slow_result = slow_group_totals(readings)
     optimized_result = optimized_group_totals(readings)
     if slow_result != optimized_result:
@@ -23,11 +37,24 @@ def main() -> int:
 
     baseline = run_benchmark("slow_group_totals", lambda: slow_group_totals(readings))
     candidate = run_benchmark("optimized_group_totals", lambda: optimized_group_totals(readings))
-    profile = run_profile("optimized_group_totals", lambda: optimized_group_totals(readings))
+    profile = run_profile(
+        "optimized_group_totals",
+        lambda: optimized_group_totals(readings),
+        top_n=int(settings["profile_top_n"]),
+    )
     memory = run_memory_snapshot("optimized_group_totals", lambda: optimized_group_totals(readings))
-    decision = evaluate_budget(candidate, baseline, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+    decision = evaluate_budget(
+        baseline=baseline,
+        candidate=candidate,
+        memory=memory,
+        budget=PerformanceBudget(
+            max_latency_ratio=float(settings["max_latency_ratio"]),
+            max_peak_kib=float(settings["max_peak_kib"]),
+        ),
+    )
 
     report = {
+        "settings": settings,
         "baseline": baseline.__dict__,
         "candidate": candidate.__dict__,
         "profile_top_functions": profile.top_functions,

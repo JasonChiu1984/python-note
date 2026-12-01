@@ -35,10 +35,12 @@ class EventEnvelope:
 class ReliabilityReport:
     dispatched: int = 0
     publish_failures: int = 0
+    consume_failures: int = 0
     processed: int = 0
     duplicate_skips: int = 0
     dlq_count: int = 0
     replayed: int = 0
     replay_failures: int = 0
+    held_for_order: int = 0
     last_replay_reason: str | None = None
     processed_event_ids: list[str] = field(default_factory=list)

@@ -680,7 +680,125 @@
       </div>
     </section>
 
-  <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁比較了多種打包方案。本節示範最輕量的一種：標準函式庫內建的 zipapp，把一個小工具打包成單一 .pyz 檔，並揭露一個常被忽略的細節：結束碼。</p><h3>可實跑範例：用 zipapp 打包單檔工具</h3><p>zipapp.create_archive() 把整個套件目錄壓成 .pyz，並寫入 shebang 與進入點。zipapp 產生的 __main__.py 只會呼叫 main()，不會把回傳值當成結束碼，所以範例在 main() 裡用 sys.exit() 明確設定。</p><p><a class="button" download href="extensions/cpython/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用標準函式庫 zipapp 把小工具打包成單一 .pyz，並驗證可直接執行（標準函式庫）。
+  <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁比較了多種打包方案。本節示範最輕量的一種：標準函式庫內建的 zipapp，把一個小工具打包成單一 .pyz 檔，並揭露一個常被忽略的細節：結束碼。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="dg-czb-title dg-czb-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-czb-title">zipapp 從建置到排程判斷結束碼的架構圖</title>
+  <desc id="dg-czb-desc">對應延伸範例。建置端的來源目錄 pointcheck 內有 pointcheck/__init__.py 與 pointcheck/cli.py，交給 zipapp.create_archive()，參數為 interpreter="/usr/bin/env python3"、main="pointcheck.cli:main"、compressed=True。產生的 pointcheck.pyz 第一行是 shebang，後面是 zip 內容：自動產生的 __main__.py，以及 pointcheck/__init__.py 與 pointcheck/cli.py。目標機器必須自備相容的 Python，執行 python3 pointcheck.pyz 位址後，直譯器執行 __main__.py，其中只有 import pointcheck.cli 與 pointcheck.cli.main() 兩行，main() 的回傳值會被丟棄。所以 cli.py 用 sys.exit(1 if bad else 0) 明確設定結束碼，排程系統才看得到：範例中 0、40001、65535 得到 0，70000、12 因 70000 超出範圍得到 1。若改成 return 1，結束碼會是 0，排程永遠顯示成功。</desc>
+  <defs>
+    <marker id="dg-czb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="40" width="220" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-box dg-blue" x="20" y="170" width="220" height="96" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="40" width="200" height="226" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="296" y="96" width="168" height="62" rx="4" stroke="currentColor" stroke-dasharray="4 3"/>
+    <rect class="dg-box" x="520" y="40" width="220" height="80" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="520" y="170" width="220" height="96" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="520" y="316" width="220" height="62" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="20" y="316" width="460" height="62" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-czb-arrow)">
+    <line x1="130" y1="120" x2="130" y2="168"/>
+    <line x1="240" y1="218" x2="278" y2="218"/>
+    <line x1="480" y1="80" x2="518" y2="80"/>
+    <line x1="630" y1="120" x2="630" y2="168"/>
+    <line x1="630" y1="266" x2="630" y2="314"/>
+  </g>
+  <g stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-czb-arrow)">
+    <line class="dg-line-red" x1="520" y1="250" x2="482" y2="318" stroke="#d64545"/>
+  </g>
+  <g fill="currentColor" font-size="12" font-weight="700" text-anchor="middle">
+    <text x="130" y="28">建置端</text>
+    <text x="380" y="28">pointcheck.pyz</text>
+    <text x="630" y="28">目標機器（需自備 Python）</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="130" y="66" font-weight="700">來源目錄 pointcheck/</text>
+    <text x="130" y="88" font-size="12">pointcheck/__init__.py</text>
+    <text x="130" y="106" font-size="12">pointcheck/cli.py</text>
+    <text x="130" y="194" font-weight="700">zipapp.create_archive()</text>
+    <text x="130" y="216" font-size="12">interpreter="/usr/bin/env python3"</text>
+    <text x="130" y="234" font-size="12">main="pointcheck.cli:main"</text>
+    <text x="130" y="252" font-size="12">compressed=True</text>
+    <text x="380" y="66" font-size="12">第 1 行：#!/usr/bin/env python3</text>
+    <text x="380" y="84" font-size="12">其後是 zip：</text>
+    <text x="380" y="116" font-weight="700">__main__.py（自動產生）</text>
+    <text x="380" y="134" font-size="12">import pointcheck.cli</text>
+    <text x="380" y="150" font-size="12">pointcheck.cli.main()</text>
+    <text x="380" y="188" font-size="12">pointcheck/__init__.py</text>
+    <text x="380" y="206" font-size="12">pointcheck/cli.py</text>
+    <text x="380" y="242" font-size="12">核對：namelist() 共 3 個檔案</text>
+    <text x="630" y="66" font-weight="700">python3 pointcheck.pyz 位址…</text>
+    <text x="630" y="88" font-size="12">直譯器把 .pyz 當成 sys.path</text>
+    <text x="630" y="106" font-size="12">並執行其中的 __main__.py</text>
+    <text x="630" y="194" font-weight="700">cli.main()</text>
+    <text x="630" y="216" font-size="12">檢查 0 ≤ 位址 ≤ 65535</text>
+    <text x="630" y="234" font-size="12">sys.exit(1 if bad else 0)</text>
+    <text x="630" y="252" font-size="12">回傳值不會成為結束碼</text>
+    <text x="630" y="342" font-weight="700">排程依結束碼判斷</text>
+    <text x="630" y="362" font-size="12">位址都合法 → 0；含 70000 → 1</text>
+    <text x="250" y="342" font-weight="700">若改寫成 return 1 if bad else 0</text>
+    <text x="250" y="362" font-size="12">__main__.py 丟棄回傳值 → 結束碼一律 0，排程永遠顯示成功</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="380" y="412">zipapp 只打包程式碼，不含直譯器；目標機器要有相容版本的 Python。</text>
+    <text x="380" y="434">純 Python 相依可先 pip install --target 到來源目錄；含 C 擴充者不能直接從 zip 載入。</text>
+  </g>
+</svg><figcaption><strong>架構圖｜zipapp 從建置到結束碼</strong>：對應範例：create_archive() 產生的 .pyz 是一行 shebang 加上 zip，自動產生的 __main__.py 只有 import 與呼叫 main() 兩行，回傳值會被丟棄，所以 cli.py 用 sys.exit() 設定結束碼，排程才分得出成功與失敗。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" role="img" aria-labelledby="dg-cpc-title dg-cpc-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-cpc-title">現場小工具的打包方式選擇流程圖</title>
+  <desc id="dg-cpc-desc">對應延伸章節的案例步驟與練習。要把工具發給現場工程師時，先問目標機器是否有相容版本的 Python；沒有就改用 PyInstaller 或 Nuitka 產生含直譯器的獨立執行檔。有的話再問相依套件是否含 C 擴充；含 C 擴充的套件不能直接從 zip 匯入，改用 shiv 或 pex 這類執行時解壓到快取目錄的工具。只用標準函式庫或純 Python 套件時，先以 pip install --target 把相依放進來源目錄，再用 zipapp 產生單一 .pyz。不論哪一條路，最後都要在目標 Python 版本上實際執行，並驗證成功與失敗時的結束碼。</desc>
+  <defs>
+    <marker id="dg-cpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="90" y="12" width="300" height="48" rx="24" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="240,88 400,124 240,160 80,124" stroke="currentColor"/>
+    <polygon class="dg-box" points="240,188 400,224 240,260 80,224" stroke="currentColor"/>
+    <rect class="dg-box" x="90" y="290" width="300" height="52" rx="6" stroke="currentColor"/>
+    <rect class="dg-green" x="90" y="372" width="300" height="52" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="450" y="98" width="290" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="450" y="198" width="290" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box" x="90" y="456" width="650" height="52" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-cpc-arrow)">
+    <line x1="240" y1="60" x2="240" y2="86"/>
+    <line x1="240" y1="160" x2="240" y2="186"/>
+    <line x1="240" y1="260" x2="240" y2="288"/>
+    <line x1="240" y1="342" x2="240" y2="370"/>
+    <line x1="240" y1="424" x2="240" y2="454"/>
+    <line x1="400" y1="124" x2="448" y2="124"/>
+    <line x1="400" y1="224" x2="448" y2="224"/>
+    <polyline points="740,124 752,124 752,482 742,482"/>
+  </g>
+  <line x1="740" y1="224" x2="752" y2="224" stroke="currentColor" stroke-width="1.5"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="240" y="34" font-weight="700">把工具發給現場工程師</text>
+    <text x="240" y="51" font-size="12">例：Modbus 點位表檢查工具</text>
+    <text x="240" y="120">目標機器有相容的 Python？</text>
+    <text x="240" y="138" font-size="12">zipapp 不含直譯器</text>
+    <text x="240" y="220">相依套件含 C 擴充？</text>
+    <text x="240" y="238" font-size="12">C 擴充無法直接從 zip 載入</text>
+    <text x="240" y="312" font-weight="700">純 Python 相依：pip install --target</text>
+    <text x="240" y="330" font-size="12">裝進來源目錄（例：pymodbus）</text>
+    <text x="240" y="394" font-weight="700">zipapp.create_archive() → .pyz</text>
+    <text x="240" y="412" font-size="12">python pointcheck.pyz 檔名；更新時覆蓋單一檔案</text>
+    <text x="595" y="120" font-weight="700">PyInstaller／Nuitka</text>
+    <text x="595" y="139" font-size="12">產生含直譯器的獨立執行檔</text>
+    <text x="595" y="220" font-weight="700">shiv／pex</text>
+    <text x="595" y="239" font-size="12">執行時解壓到快取目錄再載入</text>
+    <text x="415" y="478" font-weight="700">在目標 Python 版本上實測，並驗證結束碼</text>
+    <text x="415" y="497" font-size="12">成功 0、有錯 1；用 sys.exit() 或 raise SystemExit 設定，並寫進測試</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="410" y="116">否</text>
+    <text x="248" y="178">是</text>
+    <text x="410" y="216">是</text>
+    <text x="248" y="278">否</text>
+  </g>
+</svg><figcaption><strong>流程圖｜現場小工具的打包方式選擇</strong>：對應案例步驟與練習：目標機器沒有 Python 才需要 PyInstaller／Nuitka；含 C 擴充改用 shiv／pex；只有標準函式庫或純 Python 相依時，用 zipapp 產生單一 .pyz。每條路最後都要在目標版本上驗證結束碼。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：用 zipapp 打包單檔工具</h3><p>zipapp.create_archive() 把整個套件目錄壓成 .pyz，並寫入 shebang 與進入點。zipapp 產生的 __main__.py 只會呼叫 main()，不會把回傳值當成結束碼，所以範例在 main() 裡用 sys.exit() 明確設定。</p><p><a class="button" download href="extensions/cpython/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;用標準函式庫 zipapp 把小工具打包成單一 .pyz，並驗證可直接執行（標準函式庫）。
 
 zipapp 不包含直譯器，目標機器仍需安裝相容版本的 Python；需要完全獨立的執行檔時才考慮 PyInstaller 等工具。
 &quot;&quot;&quot;
@@ -715,7 +833,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件；檔案建立在暫存目錄</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>封裝內容： [&#x27;__main__.py&#x27;, &#x27;pointcheck/__init__.py&#x27;, &#x27;pointcheck/cli.py&#x27;]
 檔案開頭（shebang）： #!/usr/bin/env python3
 執行 [&#x27;0&#x27;, &#x27;40001&#x27;, &#x27;65535&#x27;] → 結束碼 0；檢查 3 個位址，超出範圍： 無
-執行 [&#x27;70000&#x27;, &#x27;12&#x27;] → 結束碼 1；檢查 2 個位址，超出範圍： [70000]</code></pre><h3>工程現場案例：現場檢查工具要發給十個工程師，但他們不會裝套件</h3><p>某團隊寫了一個檢查 Modbus 點位表的小工具，只用標準函式庫。最初用 git clone 加說明文件發給現場工程師，結果每個人的資料夾結構都不同、執行方式也不同。改成 zipapp 後只需要一個 pointcheck.pyz，用 python pointcheck.pyz 檔名 就能執行，更新時直接覆蓋檔案。</p><p>排程系統依結束碼判斷成功與否。初版的 main() 回傳 1 表示有錯，但 zipapp 不會傳遞回傳值，排程永遠顯示成功。範例的修正是改用 sys.exit()，這是打包任何 CLI 都要驗證的項目。</p><ol><li>工具只用標準函式庫，或把純 Python 相依套件一起放進來源目錄（pip install --target）。</li><li>用 zipapp 產生 .pyz，並在目標 Python 版本上測試。</li><li>CLI 一律以 sys.exit() 或 raise SystemExit 設定結束碼，並寫測試驗證。</li><li>需要 C 擴充或完全不依賴目標機器 Python 時，再考慮 PyInstaller、Nuitka 或 shiv。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時各打包工具最新版：PyInstaller 6.22.3、Nuitka 4.4、Cython 3.3.2、shiv 1.0.8、pex 2.107.1、Briefcase 0.4.7。zipapp 為標準函式庫，隨 Python 版本更新。 <a href="https://docs.python.org/3/library/zipapp.html">來源：Python 文件：zipapp</a> <a href="https://pypi.org/project/pyinstaller/">來源：PyPI：pyinstaller</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 cli.py 的 sys.exit(...) 改回 return 1 if bad else 0，第二次執行的結束碼會是多少？</p><details><summary>看解答</summary><p>0。zipapp 的 __main__.py 只執行 pointcheck.cli.main()，回傳值被丟棄，程序正常結束。這就是範例要用 sys.exit() 的原因。</p></details></li><li><p>.pyz 能在沒有安裝 Python 的電腦上執行嗎？</p><details><summary>看解答</summary><p>不行。zipapp 只打包你的程式碼，不含直譯器。目標機器需要有相容版本的 Python；完全獨立的執行檔要用 PyInstaller 或 Nuitka。</p></details></li><li><p>compressed=True 有什麼影響？</p><details><summary>看解答</summary><p>檔案以 deflate 壓縮，體積較小，但每次匯入模組需要解壓。對小工具影響可以忽略；含大量模組時可比較啟動時間。</p></details></li><li><p>如果工具依賴 pymodbus 這種純 Python 套件，要怎麼放進 .pyz？</p><details><summary>看解答</summary><p>先 pip install pymodbus --target 來源目錄，再建立 .pyz。純 Python 套件可以從 zip 匯入；含 C 擴充的套件（例如部分加密或數值套件）無法直接從 zip 載入，需要改用 shiv 等會解壓到快取目錄的工具。</p></details></li></ol></section><!-- extension:end -->
+執行 [&#x27;70000&#x27;, &#x27;12&#x27;] → 結束碼 1；檢查 2 個位址，超出範圍： [70000]</code></pre><h3>工程現場案例：現場檢查工具要發給十個工程師，但他們不會裝套件</h3><p>某團隊寫了一個檢查 Modbus 點位表的小工具，只用標準函式庫。最初用 git clone 加說明文件發給現場工程師，結果每個人的資料夾結構都不同、執行方式也不同。改成 zipapp 後只需要一個 pointcheck.pyz，用 python pointcheck.pyz 檔名 就能執行，更新時直接覆蓋檔案。</p><p>排程系統依結束碼判斷成功與否。初版的 main() 回傳 1 表示有錯，但 zipapp 不會傳遞回傳值，排程永遠顯示成功。範例的修正是改用 sys.exit()，這是打包任何 CLI 都要驗證的項目。</p><ol><li>工具只用標準函式庫，或把純 Python 相依套件一起放進來源目錄（pip install --target）。</li><li>用 zipapp 產生 .pyz，並在目標 Python 版本上測試。</li><li>CLI 一律以 sys.exit() 或 raise SystemExit 設定結束碼，並寫測試驗證。</li><li>需要 C 擴充或完全不依賴目標機器 Python 時，再考慮 PyInstaller、Nuitka 或 shiv。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>本頁核對時各打包工具最新版：PyInstaller 6.22.3、Nuitka 4.4、Cython 3.3.2、shiv 1.0.8、pex 2.107.1、Briefcase 0.4.7。zipapp 為標準函式庫，隨 Python 版本更新。 <a href="https://docs.python.org/3/library/zipapp.html">來源：Python 文件：zipapp</a> <a href="https://pypi.org/project/pyinstaller/">來源：PyPI：pyinstaller</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 cli.py 的 sys.exit(...) 改回 return 1 if bad else 0，第二次執行的結束碼會是多少？</p><details><summary>看解答</summary><p>0。zipapp 的 __main__.py 只執行 pointcheck.cli.main()，回傳值被丟棄，程序正常結束。這就是範例要用 sys.exit() 的原因。</p></details></li><li><p>.pyz 能在沒有安裝 Python 的電腦上執行嗎？</p><details><summary>看解答</summary><p>不行。zipapp 只打包你的程式碼，不含直譯器。目標機器需要有相容版本的 Python；完全獨立的執行檔要用 PyInstaller 或 Nuitka。</p></details></li><li><p>compressed=True 有什麼影響？</p><details><summary>看解答</summary><p>檔案以 deflate 壓縮，體積較小，但每次匯入模組需要解壓。對小工具影響可以忽略；含大量模組時可比較啟動時間。</p></details></li><li><p>如果工具依賴 pymodbus 這種純 Python 套件，要怎麼放進 .pyz？</p><details><summary>看解答</summary><p>先 pip install pymodbus --target 來源目錄，再建立 .pyz。純 Python 套件可以從 zip 匯入；含 C 擴充的套件（例如部分加密或數值套件）無法直接從 zip 載入，需要改用 shiv 等會解壓到快取目錄的工具。</p></details></li><li><p>呼叫 zipapp.create_archive() 時沒給 main=，來源目錄裡也沒有 __main__.py，會發生什麼？</p><details><summary>看解答</summary><p>建立時就丟出 zipapp.ZipAppError: Archive has no entry point（已實際執行驗證），不會產生一個無法執行的 .pyz。要嘛傳 main="套件.模組:函式"，要嘛自己在來源目錄放 __main__.py；後者可以直接寫 raise SystemExit(main())，把回傳值轉成結束碼。</p></details></li><li><p>用 zipfile 讀出範例 .pyz 裡自動產生的 __main__.py，內容是什麼？</p><details><summary>看解答</summary><p>只有三行：編碼註解 # -*- coding: utf-8 -*-、import pointcheck.cli、pointcheck.cli.main()（已實際執行驗證）。最後一行沒有把回傳值交給 sys.exit()，這就是 main() 回傳 1 時結束碼仍是 0 的原因。</p></details></li></ol></section><!-- extension:end -->
 </main>
 
   <!-- Footer -->

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 640" role="img" aria-labelledby="dg-fpo-title dg-fpo-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-fpo-title">PUT /chillers/{cid}/setpoint 的檢查順序流程圖</title>
+  <desc id="dg-fpo-desc">對應延伸範例的 write()。FastAPI 先解析路徑、If-Match 標頭與 JSON 本文，並呼叫 Depends(get_store)（測試時被 dependency_overrides 換成記憶體 Store）。Setpoint 模型要求 5.0 ≤ value ≤ 15.0，不符就回 422，這個判斷在 write() 執行之前，所以超出範圍的本文即使沒帶 If-Match 或冰機代號不存在，也都回 422，不會回 428 或 404；但 get_store() 在回 422 之前已經被呼叫過一次。進入 write() 後依序檢查：冰機代號不存在回 404；沒有 If-Match 回 428；If-Match 與目前版本不符回 412；全部通過才更新 value、version 加 1，回 200 並附新的 ETag。範例中 25.0 回 422、舊 ETag 回 412、不存在的 CH-99 回 404，皆已實際執行驗證。</desc>
+  <defs>
+    <marker id="dg-fpo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="70" y="12" width="320" height="48" rx="24" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="84" width="320" height="48" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,158 380,192 230,226 80,192" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,260 370,292 230,324 90,292" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,352 370,384 230,416 90,384" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,444 380,476 230,508 80,476" stroke="currentColor"/>
+    <rect class="dg-green" x="70" y="538" width="320" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="440" y="166" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="266" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="358" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="440" y="450" width="300" height="52" rx="6" stroke="#e07b1f"/>
+  </g>
+  <line x1="20" y1="242" x2="740" y2="242" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity=".6"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-fpo-arrow)">
+    <line x1="230" y1="60" x2="230" y2="82"/>
+    <line x1="230" y1="132" x2="230" y2="156"/>
+    <line x1="230" y1="226" x2="230" y2="258"/>
+    <line x1="230" y1="324" x2="230" y2="350"/>
+    <line x1="230" y1="416" x2="230" y2="442"/>
+    <line x1="230" y1="508" x2="230" y2="536"/>
+    <line x1="380" y1="192" x2="438" y2="192"/>
+    <line x1="370" y1="292" x2="438" y2="292"/>
+    <line x1="370" y1="384" x2="438" y2="384"/>
+    <line x1="380" y1="476" x2="438" y2="476"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="34" font-weight="700">PUT /chillers/{cid}/setpoint</text>
+    <text x="230" y="51" font-size="12">路徑、If-Match 標頭、JSON 本文</text>
+    <text x="230" y="105" font-weight="700">解析參數：呼叫 Depends(get_store)</text>
+    <text x="230" y="123" font-size="12">同時驗證本文；測試時換成記憶體 Store</text>
+    <text x="230" y="188">Setpoint 驗證通過？</text>
+    <text x="230" y="206" font-size="12">5.0 ≤ value ≤ 15.0</text>
+    <text x="230" y="297">cid 在 store 中？</text>
+    <text x="230" y="389">有 If-Match？</text>
+    <text x="230" y="481">If-Match == 目前 ETag？</text>
+    <text x="230" y="562" font-weight="700">更新 value，version + 1</text>
+    <text x="230" y="582" font-size="12">200，回應附新 ETag（例："2"）</text>
+    <text x="590" y="188" font-weight="700">422 Unprocessable Content</text>
+    <text x="590" y="207" font-size="12">例：value 25.0；write() 不會執行</text>
+    <text x="590" y="288" font-weight="700">404 unknown chiller</text>
+    <text x="590" y="307" font-size="12">例：GET／PUT CH-99</text>
+    <text x="590" y="380" font-weight="700">428 Precondition Required</text>
+    <text x="590" y="399" font-size="12">拒絕無條件覆寫</text>
+    <text x="590" y="472" font-weight="700">412 Precondition Failed</text>
+    <text x="590" y="491" font-size="12">版本已變更，重新 GET 再決定</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="392" y="184">否</text>
+    <text x="238" y="238">是</text>
+    <text x="382" y="284">否</text>
+    <text x="238" y="342">是</text>
+    <text x="382" y="376">否</text>
+    <text x="238" y="434">是</text>
+    <text x="392" y="468">否</text>
+    <text x="238" y="526">是</text>
+    <text x="740" y="236" text-anchor="end">↑ FastAPI 參數解析　↓ write() 本體</text>
+  </g>
+  <text x="380" y="624" fill="currentColor" font-size="12" text-anchor="middle">422 在 write() 之前決定：超出範圍且沒帶 If-Match → 422 而非 428；但 get_store() 已被呼叫（實測）</text>
+</svg>

@@ -206,6 +206,7 @@ REQUIRED_PAYLOAD_KEYS = {
     "timestamp",
     "status",
 }
+TEXT_PAYLOAD_KEYS = ("schema_version", "device_id", "point", "unit", "status")
 
 
 @dataclass(frozen=True)
@@ -232,21 +233,26 @@ def validate_payload(payload: dict[str, Any]) -&gt; SensorReading:
     missing = sorted(REQUIRED_PAYLOAD_KEYS.difference(payload))
     if missing:
         raise ValueError(f"missing payload keys: {', '.join(missing)}")
-    if not isinstance(payload["value"], (int, float)):
+    # str() 會把 None 變成 "None"、把串列變成 "['x']"，所以文字欄位先檢查型別，不做轉型。
+    wrong_text = sorted(key for key in TEXT_PAYLOAD_KEYS if not isinstance(payload[key], str))
+    if wrong_text:
+        raise ValueError(f"payload keys must be strings: {', '.join(wrong_text)}")
+    # bool 是 int 的子類別：不排除的話 True 會變成 1.0°C 或 epoch 1。
+    if isinstance(payload["value"], bool) or not isinstance(payload["value"], (int, float)):
         raise ValueError("value must be numeric")
-    if not isinstance(payload["timestamp"], int):
+    if isinstance(payload["timestamp"], bool) or not isinstance(payload["timestamp"], int):
         raise ValueError("timestamp must be an integer epoch second")
     try:
-        status = ReadingStatus(str(payload["status"]))
+        status = ReadingStatus(payload["status"])
     except ValueError as exc:
         raise ValueError("status must be ok, stale, or fault") from exc
     typed_payload: ReadingPayload = {
-        "schema_version": str(payload["schema_version"]),
-        "device_id": str(payload["device_id"]),
-        "point": str(payload["point"]),
+        "schema_version": payload["schema_version"],
+        "device_id": payload["device_id"],
+        "point": payload["point"],
         "value": float(payload["value"]),
-        "unit": str(payload["unit"]),
-        "timestamp": int(payload["timestamp"]),
+        "unit": payload["unit"],
+        "timestamp": payload["timestamp"],
         "status": status.value,
     }
     return SensorReading(
@@ -284,6 +290,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TypedDict
 
+# 與 README、pyproject.toml 的 temperature_range_c 一致；NaN 與 ±inf 也會落在範圍外。
+TEMPERATURE_RANGE_C = (0.0, 50.0)
+
 
 class ReadingStatus(str, Enum):
     OK = "ok"
@@ -320,7 +329,8 @@ class SensorReading:
             raise ValueError("point is required")
         if self.unit != "C":
             raise ValueError("only Celsius readings are supported in this sample")
-        if not 0 &lt;= self.value &lt;= 100:
+        low, high = TEMPERATURE_RANGE_C
+        if not low &lt;= self.value &lt;= high:
             raise ValueError("temperature reading is outside the safety envelope")
         if self.timestamp &lt;= 0:
             raise ValueError("timestamp must be positive")
@@ -362,15 +372,23 @@ class GatewayService:
     publisher: AlarmPublisher
     alarm_threshold_c: float = 38.0
     stale_timeout_seconds: int = 30
+    max_future_skew_seconds: int = 5
 
     def evaluate(self, reading: SensorReading, now_epoch: int) -&gt; AlarmEvent | None:
-        stale = now_epoch - reading.timestamp &gt; self.stale_timeout_seconds
-        if reading.status in {ReadingStatus.STALE, ReadingStatus.FAULT} or stale:
+        age = now_epoch - reading.timestamp
+        stale = age &gt; self.stale_timeout_seconds
+        # 時間戳比閘道時鐘還新太多：時鐘不同步時讀值「永遠不會過期」，同樣不能信任。
+        clock_skew = age &lt; -self.max_future_skew_seconds
+        if reading.status in {ReadingStatus.STALE, ReadingStatus.FAULT} or stale or clock_skew:
             event = AlarmEvent(
                 device_id=reading.device_id,
                 point=reading.point,
                 severity="critical",
-                message="reading stale or device fault; fail-safe output required",
+                message=(
+                    "timestamp ahead of gateway clock; fail-safe output required"
+                    if clock_skew
+                    else "reading stale or device fault; fail-safe output required"
+                ),
                 fail_safe_required=True,
             )
             self.publisher.publish(event)
@@ -475,6 +493,35 @@ class TypeContractEngineeringTests(unittest.TestCase):
         self.assertIn('"schema_version": "1.0"', text)
         self.assertIn('"fail_safe_checked": true', text)
 
+    def test_text_fields_are_not_coerced(self) -&gt; None:
+        for key, bad in (("device_id", None), ("schema_version", 1.0), ("point", ["AI_Temp_Supply"])):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, f"must be strings: {key}"):
+                    validate_payload({**BASE_PAYLOAD, key: bad})
+
+    def test_bool_is_not_a_number_or_timestamp(self) -&gt; None:
+        with self.assertRaisesRegex(ValueError, "value must be numeric"):
+            validate_payload({**BASE_PAYLOAD, "value": True})
+        with self.assertRaisesRegex(ValueError, "timestamp must be an integer"):
+            validate_payload({**BASE_PAYLOAD, "timestamp": True})
+
+    def test_range_matches_documented_envelope(self) -&gt; None:
+        self.assertEqual(validate_payload({**BASE_PAYLOAD, "value": 50}).value, 50.0)
+        for bad in (50.1, -0.1, float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                with self.assertRaisesRegex(ValueError, "safety envelope"):
+                    validate_payload({**BASE_PAYLOAD, "value": bad})
+
+    def test_future_timestamp_beyond_skew_requires_fail_safe(self) -&gt; None:
+        service = GatewayService(publisher=InMemoryAlarmPublisher(), max_future_skew_seconds=5)
+        within = validate_payload({**BASE_PAYLOAD, "timestamp": 1778673605})
+        self.assertIsNone(service.evaluate(within, now_epoch=1778673600))
+        ahead = validate_payload({**BASE_PAYLOAD, "timestamp": 1778677200})
+        event = service.evaluate(ahead, now_epoch=1778673600)
+        self.assertIsNotNone(event)
+        self.assertTrue(event.fail_safe_required)
+        self.assertIn("ahead of gateway clock", event.message)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -486,7 +533,141 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>常見問題多半來自邊界混用</h2><p>不要讓外部 payload 直接流進核心 business logic。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓型別契約支援重構與交付</h2><p>型別策略應能幫團隊更快改、更穩交付，而不是增加無效儀式。</p></div></div><div class="cards"></div></section>
       <nav class="pager"><a class="button" href="index.html">回入口</a><a class="button primary" href="#top">回到最上層</a></nav>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁主張把外部 payload 與內部領域狀態分開。本節示範完整的邊界轉換：外部資料用 TypedDict 描述形狀，進入系統時逐欄驗證並收集所有錯誤，通過後才轉成不可變的領域物件。</p><h3>可實跑範例：TypedDict 邊界驗證與領域物件轉換</h3><p>TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍，並把所有錯誤一次回報。bool 是 int 的子類別，要特別排除。</p><p><a class="button" download href="extensions/python_type_contract_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;外部 payload（TypedDict）→ 驗證 → 內部領域物件（frozen dataclass），並收集所有錯誤一次回報（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁主張把外部 payload 與內部領域狀態分開。本節示範完整的邊界轉換：外部資料用 TypedDict 描述形狀，進入系統時逐欄驗證並收集所有錯誤，通過後才轉成不可變的領域物件。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" role="img" aria-labelledby="dg-tca-title dg-tca-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-tca-title">外部 payload 與內部領域物件的邊界</title>
+  <desc id="dg-tca-desc">外部的點位表或第三方 API 送來 dict。PointPayload 這個 TypedDict 只描述預期形狀，執行期它仍是普通 dict，不會自動檢查。to_domain() 是唯一的邊界：逐欄檢查並收集全部錯誤；有錯就以 ValueError 一次回報到錯誤報告，讓使用者一次修完；沒錯才建立 frozen、slots 的 Point dataclass，交給核心邏輯，例如 Modbus 讀取與縮放計算。型別檢查器 mypy 或 pyright 在 CI 中檢查兩件事：核心邏輯只接受 Point，不接受原始 dict；以及程式對 PointPayload 的使用是否符合宣告。Python 3.15 起 TypedDict 可宣告 closed=True，讓型別檢查器拒絕未知鍵，但執行期仍不檢查。</desc>
+  <defs>
+    <marker id="dg-tca-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="60" width="160" height="84" rx="6"/>
+    <rect class="dg-box" x="220" y="60" width="180" height="84" rx="6"/>
+    <rect class="dg-box" x="730" y="60" width="150" height="84" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="440" y="44" width="120" height="116" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="590" y="60" width="110" height="84" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="420" y="226" width="200" height="72" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="220" y="330" width="660" height="92" rx="6" stroke="#e07b1f" stroke-dasharray="6 4"/>
+  </g>
+  <line x1="420" y1="20" x2="420" y2="200" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>
+  <line x1="580" y1="20" x2="580" y2="200" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-tca-arrow)">
+    <line x1="180" y1="102" x2="218" y2="102"/>
+    <line x1="400" y1="102" x2="438" y2="102"/>
+    <line x1="560" y1="102" x2="588" y2="102"/>
+    <line x1="700" y1="102" x2="728" y2="102"/>
+  </g>
+  <line x1="500" y1="160" x2="500" y2="224" class="dg-line-red" stroke="#d64545" stroke-width="1.5" marker-end="url(#dg-tca-arrow)"/>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#dg-tca-arrow)">
+    <line x1="310" y1="328" x2="310" y2="146"/>
+    <line x1="805" y1="328" x2="805" y2="146"/>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="200" y="30" font-weight="700" font-size="13">外部（不可信）</text>
+    <text x="500" y="30" font-weight="700" font-size="13">邊界</text>
+    <text x="740" y="30" font-weight="700" font-size="13">內部（已驗證）</text>
+    <text x="100" y="92" font-weight="700" font-size="13">外部資料</text>
+    <text x="100" y="112">點位表 CSV／JSON</text>
+    <text x="100" y="130">第三方 API</text>
+    <text x="310" y="88" font-weight="700" font-size="13">raw: dict</text>
+    <text x="310" y="108">形狀寫成 PointPayload</text>
+    <text x="310" y="128">執行期仍是普通 dict</text>
+    <text x="500" y="76" font-weight="700" font-size="13">to_domain()</text>
+    <text x="500" y="98">逐欄檢查</text>
+    <text x="500" y="116">收集全部錯誤</text>
+    <text x="500" y="140">唯一入口</text>
+    <text x="645" y="92" font-weight="700" font-size="13">Point</text>
+    <text x="645" y="112">frozen=True</text>
+    <text x="645" y="130">slots=True</text>
+    <text x="805" y="92" font-weight="700" font-size="13">核心邏輯</text>
+    <text x="805" y="112">Modbus 讀取</text>
+    <text x="805" y="130">縮放計算</text>
+    <text x="520" y="250" font-weight="700" font-size="13" fill="#d64545">ValueError：錯誤報告</text>
+    <text x="520" y="270">「；」串接該列所有錯誤</text>
+    <text x="520" y="288">使用者一次修完再上傳</text>
+  </g>
+  <text x="510" y="196" font-size="12" fill="#d64545">有錯</text>
+  <g fill="currentColor" font-size="12">
+    <text x="236" y="354" font-weight="700" font-size="13">型別檢查器（mypy／pyright，在 CI 執行）</text>
+    <text x="236" y="378">檢查對 PointPayload 的使用是否符合宣告；核心函式的參數型別寫 Point，傳入原始 dict 就報錯。</text>
+    <text x="236" y="400">3.15 起可寫 class PointPayload(TypedDict, closed=True)，檢查器拒絕未知鍵；執行期仍不檢查。</text>
+  </g>
+</svg><figcaption><strong>架構圖｜外部 payload 與內部領域物件的邊界</strong>：對應正文「把外部 payload 和 domain state 分開」：TypedDict 只給型別檢查器看，執行期的保護全靠 to_domain()。closed=True 已用 CPython 3.15.2 實測可用，3.14 會因未知關鍵字參數而 TypeError。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 540" role="img" aria-labelledby="dg-tcf-title dg-tcf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-tcf-title">to_domain() 的檢查順序</title>
+  <desc id="dg-tcf-desc">to_domain() 依序做六項檢查，每一項失敗都只把訊息加進 errors，不會停下來：一、name、addr、datatype 三個必要欄位是否存在；二、是否有 PointPayload 沒宣告的未知欄位；三、name 必須是非空字串；四、addr 必須是 int、不能是 bool，範圍 0 到 65535；五、datatype 必須是 int16、uint16 或 float32；六、scale 缺少時用 1.0，必須是數值、不能是 bool、不能是 0、必須是有限值，排除 NaN 與無限大。全部檢查完後，errors 有內容就以全形分號串接成一個 ValueError；沒有錯誤才把 scale 轉成 float 並建立 Point。右側為四筆範例的實際結果：SAT 與 KW 成功，KW 的 scale 補成 1.0；RAT 同時有三個錯誤；第四筆缺少 name、addr 是 True、scale 是 0，也一次列出三個錯誤。</desc>
+  <defs>
+    <marker id="dg-tcf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="40" y="20" width="400" height="42" rx="6"/>
+    <rect class="dg-box" x="40" y="76" width="400" height="42" rx="6"/>
+    <rect class="dg-box" x="40" y="188" width="400" height="42" rx="6"/>
+    <rect class="dg-box" x="40" y="244" width="400" height="42" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="40" y="132" width="400" height="42" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-blue" x="40" y="300" width="400" height="56" rx="6" stroke="#3b82f6"/>
+    <polygon class="dg-orange" points="240,384 360,418 240,452 120,418" stroke="#e07b1f"/>
+    <rect class="dg-red" x="20" y="478" width="200" height="48" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="260" y="478" width="200" height="48" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <rect class="dg-box" x="500" y="20" width="380" height="336" rx="6" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-tcf-arrow)">
+    <line x1="240" y1="62" x2="240" y2="74"/>
+    <line x1="240" y1="118" x2="240" y2="130"/>
+    <line x1="240" y1="174" x2="240" y2="186"/>
+    <line x1="240" y1="230" x2="240" y2="242"/>
+    <line x1="240" y1="286" x2="240" y2="298"/>
+    <line x1="240" y1="356" x2="240" y2="382"/>
+    <polyline points="120,418 120,476"/>
+    <polyline points="360,418 360,476"/>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="56" y="46"><tspan font-weight="700" font-size="13">① 必要欄位</tspan>：name、addr、datatype 都在嗎？</text>
+    <text x="56" y="102"><tspan font-weight="700" font-size="13">② 未知欄位</tspan>：raw 的鍵 − PointPayload 的鍵</text>
+    <text x="56" y="158"><tspan font-weight="700" font-size="13">③ name</tspan>：str，且 strip() 後不是空的</text>
+    <text x="56" y="214"><tspan font-weight="700" font-size="13">④ addr</tspan>：int、不是 bool、0–65535</text>
+    <text x="56" y="270"><tspan font-weight="700" font-size="13">⑤ datatype</tspan>：int16／uint16／float32</text>
+    <text x="56" y="324"><tspan font-weight="700" font-size="13">⑥ scale</tspan>（缺少時 1.0）：數值、不是 bool、</text>
+    <text x="56" y="344">不是 0，且 math.isfinite()（排除 NaN、inf）</text>
+    <text x="98" y="470">有</text>
+    <text x="368" y="470">空的</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="240" y="423" font-weight="700">errors 有內容？</text>
+    <text x="120" y="498" font-weight="700" fill="#d64545">ValueError</text>
+    <text x="120" y="516" font-size="12">"；".join(errors)</text>
+    <text x="360" y="498" font-weight="700">Point(...)</text>
+    <text x="360" y="516" font-size="12">scale 轉成 float</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="458" y="200" font-weight="700" transform="rotate(90 458 200)" text-anchor="middle">每項失敗只記錄、不停下</text>
+    <text x="516" y="46" font-weight="700" font-size="13">四筆範例的實際結果</text>
+    <text x="516" y="74" font-weight="700" fill="#2f9e5b">OK</text>
+    <text x="548" y="74">SAT：scale = 0.1</text>
+    <text x="516" y="100" font-weight="700" fill="#2f9e5b">OK</text>
+    <text x="548" y="100">KW：沒給 scale，補成 1.0</text>
+    <text x="516" y="128" font-weight="700" fill="#d64545">FAIL</text>
+    <text x="556" y="128">RAT：三個錯誤一次列出</text>
+    <text x="556" y="148">② 未知欄位 ['units']</text>
+    <text x="556" y="166">④ addr 收到字串 '1'</text>
+    <text x="556" y="184">⑤ datatype 收到 'int32'</text>
+    <text x="516" y="212" font-weight="700" fill="#d64545">FAIL</text>
+    <text x="556" y="212">第四筆：也是三個錯誤</text>
+    <text x="556" y="232">① 缺少 name</text>
+    <text x="556" y="250">④ addr 收到 True（bool）</text>
+    <text x="556" y="268">⑥ scale 收到 0</text>
+    <text x="516" y="300" font-weight="700" font-size="13">③ 與 isfinite 是這次補上的檢查</text>
+    <text x="516" y="322">沒有它們時，name=123 與 scale=nan</text>
+    <text x="516" y="340">都會被建成 Point（見練習 5）</text>
+  </g>
+</svg><figcaption><strong>流程圖｜to_domain() 的檢查順序</strong>：①～⑥ 依程式碼的實際順序排列，任何一項失敗都只記錄，最後一次丟出。右側為範例四筆資料的實際輸出；③ 與 ⑥ 的 isfinite 是本次補上的檢查。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：TypedDict 邊界驗證與領域物件轉換</h3><p>TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍（scale 還要是有限值，排除 NaN），並把所有錯誤一次回報。bool 是 int 的子類別，要特別排除。</p><p><a class="button" download href="extensions/python_type_contract_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;外部 payload（TypedDict）→ 驗證 → 內部領域物件（frozen dataclass），並收集所有錯誤一次回報（標準函式庫）。&quot;&quot;&quot;
+import math
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict, get_type_hints
 
@@ -518,13 +699,15 @@ def to_domain(raw: dict) -&gt; Point:
     unknown = set(raw) - set(hints)
     if unknown:
         errors.append(f&quot;未知欄位 {sorted(unknown)}&quot;)
+    if &quot;name&quot; in raw and (not isinstance(raw[&quot;name&quot;], str) or not raw[&quot;name&quot;].strip()):
+        errors.append(f&quot;name 必須是非空字串，收到 {raw[&#x27;name&#x27;]!r}&quot;)
     if &quot;addr&quot; in raw and (not isinstance(raw[&quot;addr&quot;], int) or isinstance(raw[&quot;addr&quot;], bool) or not 0 &lt;= raw[&quot;addr&quot;] &lt;= 65535):
         errors.append(f&quot;addr 必須是 0–65535 的整數，收到 {raw[&#x27;addr&#x27;]!r}&quot;)
     if &quot;datatype&quot; in raw and raw[&quot;datatype&quot;] not in ALLOWED_TYPES:
         errors.append(f&quot;datatype 必須是 {sorted(ALLOWED_TYPES)}，收到 {raw[&#x27;datatype&#x27;]!r}&quot;)
     scale = raw.get(&quot;scale&quot;, 1.0)
-    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale == 0:
-        errors.append(f&quot;scale 必須是非零數值，收到 {scale!r}&quot;)
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale == 0 or not math.isfinite(scale):
+        errors.append(f&quot;scale 必須是非零的有限數值，收到 {scale!r}&quot;)
     if errors:
         raise ValueError(&quot;；&quot;.join(errors))
     return Point(raw[&quot;name&quot;], raw[&quot;addr&quot;], raw[&quot;datatype&quot;], float(scale))
@@ -545,7 +728,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.11 以上（typing.NotRequired），無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>OK   Point(name=&#x27;SAT&#x27;, addr=0, datatype=&#x27;int16&#x27;, scale=0.1)
 OK   Point(name=&#x27;KW&#x27;, addr=100, datatype=&#x27;float32&#x27;, scale=1.0)
 FAIL 未知欄位 [&#x27;units&#x27;]；addr 必須是 0–65535 的整數，收到 &#x27;1&#x27;；datatype 必須是 [&#x27;float32&#x27;, &#x27;int16&#x27;, &#x27;uint16&#x27;]，收到 &#x27;int32&#x27;
-FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必須是非零數值，收到 0</code></pre><h3>工程現場案例：點位匯入只回報第一個錯誤，修了十次才成功</h3><p>某匯入工具在遇到第一個錯誤時就丟出例外。一份 300 列的點位表有 12 處錯誤，使用者每修一處就要重新上傳一次。改成收集該列所有錯誤後一次回報，使用者一次就能看到全部問題。</p><p>另一個常見問題是 addr 欄位收到字串 "1" 或布林值 True。若不嚴格檢查，"1" 可能在某處被隱式轉換、True 則等於 1，最後讀錯暫存器。範例對這兩種情況都會明確拒絕。</p><ol><li>外部資料的形狀寫成 TypedDict 或 Pydantic 模型，作為與對方的契約文件。</li><li>邊界轉換函式收集所有錯誤一次回報，並標示列號或來源。</li><li>內部只使用驗證過的 frozen dataclass，型別檢查器可以確保不會把原始 dict 傳進核心邏輯。</li><li>在 CI 執行 mypy 或 pyright，並把未知欄位的處理方式（拒絕或忽略）寫進契約。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>PEP 728 的 TypedDict closed=True 與 extra_items 已在 Python 3.15 加入，可以讓型別檢查器拒絕未知欄位；執行期驗證仍需自行實作或使用 Pydantic。本頁核對時 mypy 最新版為 2.4.1、Pydantic 2.14.4。 <a href="https://peps.python.org/pep-0728/">來源：PEP 728</a> <a href="https://pypi.org/project/pydantic/">來源：PyPI：pydantic</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼檢查 addr 時要加上 not isinstance(raw['addr'], bool)？</p><details><summary>看解答</summary><p>bool 是 int 的子類別，isinstance(True, int) 為 True。不排除的話 True 會被當成位址 1，造成難以察覺的錯誤。</p></details></li><li><p>TypedDict 在執行期會檢查欄位型別嗎？</p><details><summary>看解答</summary><p>不會。TypedDict 在執行期就是普通 dict，只有型別檢查器會使用它的描述。執行期驗證必須自己寫或交給 Pydantic 等工具。</p></details></li><li><p>若要允許 scale 為 0（代表此點位停用），要怎麼修改契約與程式？</p><details><summary>看解答</summary><p>應該新增明確的欄位（例如 enabled: bool），而不是讓 0 同時代表倍率與停用。用一個值表達兩種意思會讓下游計算出錯。若真的要允許，修改 scale 的檢查並在文件中說明語意。</p></details></li><li><p>為什麼 Point 是 frozen dataclass，而不是直接使用驗證過的 dict？</p><details><summary>看解答</summary><p>dict 在任何地方都能被修改，也沒有固定欄位；frozen dataclass 欄位固定、不可修改、型別檢查器可追蹤，確保進入核心邏輯的都是驗證過的資料。</p></details></li></ol></section><!-- extension:end -->
+FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必須是非零的有限數值，收到 0</code></pre><h3>工程現場案例：點位匯入只回報第一個錯誤，修了十次才成功</h3><p>某匯入工具在遇到第一個錯誤時就丟出例外。一份 300 列的點位表有 12 處錯誤，使用者每修一處就要重新上傳一次。改成收集該列所有錯誤後一次回報，使用者一次就能看到全部問題。</p><p>另一個常見問題是 addr 欄位收到字串 "1" 或布林值 True。若不嚴格檢查，"1" 可能在某處被隱式轉換、True 則等於 1，最後讀錯暫存器。範例對這兩種情況都會明確拒絕。</p><ol><li>外部資料的形狀寫成 TypedDict 或 Pydantic 模型，作為與對方的契約文件。</li><li>邊界轉換函式收集所有錯誤一次回報，並標示列號或來源。</li><li>內部只使用驗證過的 frozen dataclass，型別檢查器可以確保不會把原始 dict 傳進核心邏輯。</li><li>在 CI 執行 mypy 或 pyright，並把未知欄位的處理方式（拒絕或忽略）寫進契約。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>PEP 728 的 TypedDict closed=True 與 extra_items 已在 Python 3.15 加入，可以讓型別檢查器拒絕未知欄位；執行期驗證仍需自行實作或使用 Pydantic。本頁核對時 mypy 最新版為 2.4.1、Pydantic 2.14.4。 <a href="https://peps.python.org/pep-0728/">來源：PEP 728</a> <a href="https://pypi.org/project/pydantic/">來源：PyPI：pydantic</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼檢查 addr 時要加上 not isinstance(raw['addr'], bool)？</p><details><summary>看解答</summary><p>bool 是 int 的子類別，isinstance(True, int) 為 True。不排除的話 True 會被當成位址 1，造成難以察覺的錯誤。</p></details></li><li><p>TypedDict 在執行期會檢查欄位型別嗎？</p><details><summary>看解答</summary><p>不會。TypedDict 在執行期就是普通 dict，只有型別檢查器會使用它的描述。執行期驗證必須自己寫或交給 Pydantic 等工具。</p></details></li><li><p>若要允許 scale 為 0（代表此點位停用），要怎麼修改契約與程式？</p><details><summary>看解答</summary><p>應該新增明確的欄位（例如 enabled: bool），而不是讓 0 同時代表倍率與停用。用一個值表達兩種意思會讓下游計算出錯。若真的要允許，修改 scale 的檢查並在文件中說明語意。</p></details></li><li><p>為什麼 Point 是 frozen dataclass，而不是直接使用驗證過的 dict？</p><details><summary>看解答</summary><p>dict 在任何地方都能被修改，也沒有固定欄位；frozen dataclass 欄位固定、不可修改、型別檢查器可追蹤，確保進入核心邏輯的都是驗證過的資料。</p></details></li><li><p>若拿掉 ③ 的 name 檢查與 ⑥ 的 math.isfinite()，{"name": 123, "addr": 5, "datatype": "int16"} 與 scale=float("nan") 會怎樣？</p><details><summary>看解答</summary><p>兩筆都會成功建立 Point：Point(name=123, …) 與 Point(…, scale=nan)。dataclass 的型別註記在執行期不檢查，frozen 只防止事後修改，不驗證型別。NaN 的問題更隱蔽：nan == 0 是 False，所以通過「非零」檢查，之後任何讀值乘上 scale 都變成 nan，報表可能顯示空白或被當成缺值。加上檢查後，實際輸出為「name 必須是非空字串，收到 123」與「scale 必須是非零的有限數值，收到 nan」。</p></details></li><li><p>scale 收到字串 "0.1" 時，math.isfinite("0.1") 會丟出 TypeError 嗎？</p><details><summary>看解答</summary><p>不會執行到。條件用 or 串接且 not isinstance(scale, (int, float)) 放在最前面，字串在第一個條件就成立，後面的 isfinite 被短路略過。實際結果是「scale 必須是非零的有限數值，收到 '0.1'」。如果把 isfinite 放在型別檢查之前，就會在邊界函式內丟出 TypeError，破壞「收集所有錯誤再一次回報」的設計。</p></details></li><li><p>本頁範例專案的 <code>validate_payload()</code> 收到 <code>device_id=None</code>、<code>value=True</code>（其他欄位正常）的 payload。2026-11-30 修正前會怎樣？<code>GatewayService.evaluate()</code> 會告警嗎？修正後呢？</p><details><summary>看解答</summary><p>修正前：文字欄位一律 <code>str()</code> 轉型，None 變成字串 <code>'None'</code>，通過「非空白」檢查；<code>isinstance(True, (int, float))</code> 為 True，value 變成 1.0。結果是一筆 <code>SensorReading(device_id='None', value=1.0, status=OK)</code>，1.0 °C 低於 38 °C 門檻，evaluate() 回傳 None：一筆來源不明、數值錯誤的讀值被當成正常資料，沒有任何告警。</p><p>修正後：先檢查文字欄位必須是 str、value 與 timestamp 不可為 bool，丟出 <code>ValueError: payload keys must be strings: device_id</code>（已實際執行驗證）。同一次修正也把安全範圍改成與 README 一致的 0–50 °C（原程式寫 100），並在時間戳比閘道時鐘新超過 5 秒時觸發 fail-safe。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -553,7 +736,7 @@ FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必�
       overview: [
         ["overview-purpose", "Overview", "型別契約要先回答要保護什麼", "核心目標不是把所有變數都標型別，而是保護 API、資料庫、MQTT、PLC payload 與 service boundary。", "contract = boundary + invariant + evidence", "maintenance risk is explicit."],
         ["overview-static-runtime", "Overview", "Static contract 與 runtime validation 要分工", "type checker 幫開發期重構，runtime validation 保護外部輸入，兩者不能互相取代。", "TypedDict != runtime validator", "external input is still checked."],
-        ["overview-domain", "Overview", "Domain model 不應允許非法狀態", "建立 dataclass 時就檢查 schema、unit、range、timestamp，避免錯誤進入後續流程。", "__post_init__ validates invariants", "invalid state is rejected."],
+        ["overview-domain", "Overview", "Domain model 不應允許非法狀態", "建立 dataclass 時就檢查 schema、unit、range（0–50 °C）、timestamp，避免錯誤進入後續流程。", "__post_init__ validates invariants", "invalid state is rejected."],
         ["overview-team", "Overview", "型別策略要能被團隊採用", "新專案可以 strict；既有專案可先從核心 domain 與 API boundary 漸進導入。", "core=strict legacy=warning", "adoption is practical."]
       ],
       architecture: [
@@ -563,26 +746,26 @@ FAIL 缺少 name；addr 必須是 0–65535 的整數，收到 True；scale 必�
         ["architecture-flow", "Architecture", "Signal flow 要可追蹤", "工業資料從 IO mapping 到 alarm/fail-safe，每一步都應保留欄位、單位與狀態。", "raw -> validate -> model -> alarm", "field flow is auditable."]
       ],
       setup: [
-        ["setup-standard", "Setup", "先用標準庫跑通契約概念", "unittest、dataclasses、typing 已足以示範核心流程，不需要一開始就安裝第三方工具。", "python -m unittest discover -s tests -v", "baseline is reproducible."],
+        ["setup-standard", "Setup", "先用標準庫跑通契約概念", "unittest、dataclasses、typing 已足以示範核心流程，不需要一開始就安裝第三方工具。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "baseline is reproducible."],
         ["setup-typechecker", "Setup", "再接 mypy 或 pyright", "靜態分析工具應放在 CI policy 中，而不是只靠開發者手動執行。", "mypy src or pyright", "static check can be automated."],
-        ["setup-smoke", "Setup", "smoke script 驗證契約閉環", "一支 smoke script 要同時跑 schema、alarm、fail-safe 與 evidence report。", "python scripts/run_type_contract_smoke.py", "contract path is executable."],
-        ["setup-path", "Setup", "範例路徑要固定", "教材範例使用 PYTHONPATH=src，讓學生清楚知道 import boundary。", "PYTHONPATH=src", "imports are predictable."]
+        ["setup-smoke", "Setup", "smoke script 驗證契約閉環", "一支 smoke script 要同時跑 schema、alarm、fail-safe 與 evidence report。", "python3 scripts/run_type_contract_smoke.py", "contract path is executable."],
+        ["setup-path", "Setup", "範例路徑要固定", "unittest 要加 PYTHONPATH=src；smoke script 自己把 src 插進 sys.path，所以可以直接執行。兩種寫法都讓 import boundary 清楚可見。", "PYTHONPATH=src", "imports are predictable."]
       ],
       configuration: [
         ["config-schema", "Configuration", "schema_version 是契約的一部分", "payload 欄位變更時，schema version 與 release note 都要同步更新。", "schema_version = 1.0", "schema drift is visible."],
         ["config-threshold", "Configuration", "alarm threshold 要可設定", "工業點位的高溫、壓力、流量門檻不應硬寫在流程深處。", "alarm_threshold_c = 38", "operation policy is explicit."],
-        ["config-timeout", "Configuration", "stale timeout 對應通訊逾時", "Modbus、OPC UA、BACnet、MQTT 都可能 stale，型別契約要帶入 status 與 timestamp。", "stale_timeout_seconds = 30", "fail-safe timing is clear."],
+        ["config-timeout", "Configuration", "stale timeout 對應通訊逾時", "Modbus、OPC UA、BACnet、MQTT 都可能 stale，型別契約要帶入 status 與 timestamp；時間戳比閘道時鐘新超過 5 秒也視為不可信。", "stale_timeout_seconds = 30 / max_future_skew_seconds = 5", "fail-safe timing is clear."],
         ["config-ci", "Configuration", "CI policy 分成 blocking 和 warning", "核心 model、schema smoke、runtime validation 應 blocking；全專案 strict type check 可分階段導入。", "contract smoke = blocking", "release gate stays workable."]
       ],
       example: [
         ["example-payload", "Example", "範例 payload 包含工業點位欄位", "device_id、point、value、unit、timestamp、status 對應現場訊號、單位與狀態。", "AI_Temp_Supply value=39.2 unit=C", "IO mapping is preserved."],
-        ["example-validation", "Example", "validate_payload 建立 domain model", "缺少必要欄位、錯誤 unit、錯誤 status 都會在進入 service 前失敗。", "validate_payload(payload) -> SensorReading", "bad payload is blocked."],
-        ["example-alarm", "Example", "GatewayService 評估 alarm", "高於 threshold 會 publish warning event，保持控制邏輯可測試。", "value >= alarm_threshold_c", "alarm path is tested."],
-        ["example-failsafe", "Example", "stale 或 fault 觸發 fail-safe", "timestamp 過舊或 status fault 時，不假設讀值仍安全，改發 critical event。", "fail_safe_required=True", "unsafe stale data is handled."]
+        ["example-validation", "Example", "validate_payload 建立 domain model", "缺少必要欄位、文字欄位不是字串（None 不會變成 \"None\"）、value／timestamp 是 bool、錯誤 unit、超出 0–50 °C、錯誤 status 都會在進入 service 前失敗。", "validate_payload(payload) -> SensorReading", "bad payload is blocked."],
+        ["example-alarm", "Example", "GatewayService 評估 alarm", "達到或高於 threshold（>=）會 publish warning event，保持控制邏輯可測試。", "value >= alarm_threshold_c", "alarm path is tested."],
+        ["example-failsafe", "Example", "stale 或 fault 觸發 fail-safe", "timestamp 過舊、比閘道時鐘新超過 5 秒，或 status 為 stale／fault 時，不假設讀值仍安全，改發 critical event。", "fail_safe_required=True", "unsafe stale data is handled."]
       ],
       verification: [
-        ["verify-compile", "Verification", "py_compile 是最低成本檢查", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python -m py_compile src/type_contract_engineering/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "unittest 驗證正常與錯誤路徑", "測試要覆蓋 schema 正常、缺欄位、alarm、fail-safe 與 evidence output。", "python -m unittest discover -s tests -v", "regression tests pass."],
+        ["verify-compile", "Verification", "py_compile 是最低成本檢查", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/type_contract_engineering/*.py", "compile gate passes."],
+        ["verify-unit", "Verification", "unittest 驗證正常與錯誤路徑", "測試要覆蓋 schema 正常、缺欄位、型別不符、範圍邊界、alarm、fail-safe（含時鐘超前）與 evidence output。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "regression tests pass."],
         ["verify-report", "Verification", "contract report 是 release evidence", "報告需包含 schema version、required keys、type hints、alarm 與 fail-safe 狀態。", "type_contract_report.json", "contract evidence exists."],
         ["verify-html", "Verification", "HTML 教材也要做 script parse", "互動教材改版後，用 Node 解析 script，避免入口或卡片 JavaScript 中斷。", "new Function(script)", "tutorial scripts parse."]
       ],

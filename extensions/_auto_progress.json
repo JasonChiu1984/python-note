@@ -221,7 +221,8 @@
    "done": [
     "狀態圖：斷路器 closed／open／half_open（對應 CircuitBreaker.call()，標出 t=10、15、25、41、75）",
     "架構圖：閘道器本地控制路徑與上傳路徑分開（對應現場案例）",
-    "新增練習：成功會清除連續失敗計數，t=20 才開路、t=41 仍略過（已實際執行驗證）"
+    "新增練習：成功會清除連續失敗計數，t=20 才開路、t=41 仍略過（已實際執行驗證）",
+    "2026-11-30 深度改寫：範例專案 integration_resilience 修正 6 個缺陷——斷路器開路後永不恢復（新增 reset_timeout_seconds 與 half_open 試探、state 屬性）、TimeoutError／ConnectionError 直接穿出 call()，不重試、不計入斷路器、不留指標（改為攔 OSError，新增 transport_errors 與 transport_error_* 事件，用完才拋出最後的例外）、重試迴圈不看斷路器，開路後仍繼續打下游（改為重試前檢查，事件 retry_stopped_circuit_open）、重試不消耗配額，limit=3 實際送出 5 次（事件 retry_stopped_rate_limit）、400／404 也計入斷路器，呼叫端送錯參數就能讓閘道器對所有人開路（改為只計 5xx 與 408；正文本來就寫不能把無效輸入與限流混作下游故障）、max_attempts=0 觸發 AssertionError、timeout NaN 等被接受（改拋 ValueError）；入場檢查改為先斷路器後配額，開路時不浪費配額；FakeTransport 可放例外物件；測試 6→13 項，新測試套到舊實作 8 失敗 4 錯誤（三版本皆通過）。卡片修正：retry_statuses 漏列 500、FakeTransport([503, 200]) 寫法不存在；README 設定表補 reset_timeout_seconds 等。新增流程圖 call()；延伸練習 6、7、8（新舊實作皆實際執行驗證）"
    ]
   },
   "python_us_cybersecurity_tutorial": {
@@ -301,19 +302,21 @@
    ]
   },
   "python_security_engineering_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "流程圖：safe_path() resolve 與 is_relative_to，含絕對路徑與 reports-old 例",
     "架構圖：不可信輸入到 SQL、報表目錄、日誌三個輸出點的控制",
-    "新增練習：str.startswith 前綴比對誤放行 reports-old（已實際執行）"
+    "新增練習：str.startswith 前綴比對誤放行 reports-old（已實際執行）",
+    "深度改寫（2026-11-30）：範例專案 verify() 信任紀錄內的迭代數（iterations=1 的紀錄可通過、超大值可耗盡 CPU），改為超出 100,000～5,000,000 一律拒絕並新增 needs_rehash()；salt 少於 16 bytes 拒絕；redact 只比對完全相同鍵名，access_token、client_secret、巢狀 headers.Authorization 原樣寫入稽核紀錄，改為子字串＋遞迴；manifest 閘道接受 sha256:abc123 與版本範圍，改為 64 位十六進位、確切版本、拒絕重複與空清單；validate_user_payload 的 role 傳 list 會 TypeError（500），改為一律 ValidationError，並先檢查長度再跑 regex；RolePolicy 權限內容可被執行期修改，改為 MappingProxyType＋frozenset；限流器新增參數檢查與 prune()；測試 7→15 項。卡片修正：policy.can(role…)、validate_user_payload、len(email) > MAX_EMAIL_LENGTH、audit.record 第三參數是 trace_id。延伸練習 6：舊版漏遮 access_token 與接受假 hash（已實際執行驗證）"
    ]
   },
   "python_industrial_data_gateway_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "架構圖：南向設備 → 點位表／tag() → Sample JSON → MQTT／資料庫 → good 用於計算、其他品質另計",
     "流程圖：tag() 的 bad → uncertain → stale → good 判斷順序（量程先於年齡）",
-    "新增練習：max_age_s 放寬到 120 秒後 good 由 2/5 變 3/5 的風險（已實際執行驗證）"
+    "新增練習：max_age_s 放寬到 120 秒後 good 由 2/5 變 3/5 的風險（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例專案讀取失敗改為 BAD＋None，不再把 fail_safe_value 0.0 當量測值送北向（違反正文「不補 0」）；備援值改列 fail_safe_decisions；OPC UA 預覽改 SignAndEncrypt；BACnet 預覽移除 BBMD 與「路由到 SCADA VLAN」；手寫說明段落移出 example-source 區塊，build_course_examples.py 不再刪除它；新增練習（31.875 vs 42.5 °C，已實際執行）"
    ]
   },
   "python_datacenter_efficiency_tutorial": {
@@ -370,27 +373,33 @@
    ]
   },
   "python_cli_automation_engineering_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "流程圖：run() 決定結束碼 0／1／2／3 的順序",
     "序列圖：夜間排程依結束碼 1 與 JSON failed 清單只重試 CH-03，結束碼 3 才通知值班",
-    "新增練習：範圍檢查改寫成「超出才拒絕」會讓 --value nan 通過；重複設備名稱會寫入兩次（已實際執行驗證）"
+    "新增練習：範圍檢查改寫成「超出才拒絕」會讓 --value nan 通過；重複設備名稱會寫入兩次（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例專案 enabled 只收 JSON 布林（原 \"false\" 字串被 bool() 當成 True 照常執行）、拒絕重複 id、非物件清單；清單／報告讀不到或缺欄改回 3（原為 traceback），報告寫不出回 2；report 摘要 dry_run 改小寫與 apply 一致；新增 5 項測試（共 9 項）。卡片修正：unittest 補 PYTHONPATH=src、必填欄位改 id/action/target/owner（原寫不存在的 window）、apply 範例輸出 executed=2 dry_run=True 自相矛盾、summary 格式、exit code 順序。Configuration 段新增四個範例退出碼對照。延伸練習 7：enabled \"false\" 修正前後（已實際執行驗證）"
    ]
   },
   "python_database_engineering_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "架構圖：WITHOUT ROWID 主鍵 B-tree、idx_reading_ts 與四種查詢計畫（含 COVERING INDEX）",
     "流程圖：寫入時 CHECK → 主鍵衝突 → ON CONFLICT 的檢查順序（已實測 CHECK 先於 UNIQUE，UPSERT 亦同）",
-    "新增練習：BETWEEN 兩端含入造成逐小時重複計算（61 筆 vs 半開區間 60 筆）、覆蓋索引、毫秒時間戳繞過主鍵與範圍 CHECK（SQLite 3.53.1 實測 ALTER TABLE ADD CONSTRAINT CHECK 可用）"
+    "新增練習：BETWEEN 兩端含入造成逐小時重複計算（61 筆 vs 半開區間 60 筆）、覆蓋索引、毫秒時間戳繞過主鍵與範圍 CHECK（SQLite 3.53.1 實測 ALTER TABLE ADD CONSTRAINT CHECK 可用）",
+    "深度改寫（2026-11-30）：範例程式碼/database_unit_of_work 的 UnitOfWork.open() 不再每次跑 initialize_database（INSERT OR IGNORE 讓唯讀查詢也等寫入鎖 5 秒後 OperationalError，且連線外洩）；建表移到 NoteService 建立時一次；isolation_level=None＋寫入 BEGIN IMMEDIATE／唯讀延遲 BEGIN；__exit__ 改 try/finally；mark_done 回報 rowcount、新增 complete_note（LookupError）；測試 3→10 項",
+    "互動卡片修正不存在的 API（add_note／list_open、Note 物件參數、limit 參數、initialize_database(conn)、create_then_fail() 缺參數、3 tests）",
+    "序列圖：另一寫入交易未結束時舊版／新版唯讀查詢的結果",
+    "新增練習 8、9（鎖等待與連線外洩；mark_done(999) 回 None），新舊實作皆實際執行驗證"
    ]
   },
   "python_observability_operations_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "架構圖：NDJSON → 過濾 poll → 成功率／燃燒速率、P95、依設備、失敗事件",
     "流程圖：燃燒速率接正文告警門檻表（樣本數、1h&5m>14.4×、6h&30m>6×、依維度拆解）",
-    "新增練習：quantiles 預設 exclusive 得 251.4 ms 超過最大值；11 秒 9 筆樣本不足以告警、持續 1 小時耗 3.09% 預算（已實際執行驗證）"
+    "新增練習：quantiles 預設 exclusive 得 251.4 ms 超過最大值；11 秒 9 筆樣本不足以告警、持續 1 小時耗 3.09% 預算（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例 build_health_report() 新增 DependencyState.required，可選依賴失敗只標 degraded、不讓 ready=fail（對齊正文探針分工）；新增測試與 README 健康欄位說明；卡片修正 health.readiness → report['ready']、unittest 指令補 PYTHONPATH=src、readiness 只看必要依賴、trace id 改 W3C traceparent、tail sampling 說明、SLO 例子數字一致；參考加 W3C Trace Context；新增練習：80 ms＋可選 cache 中斷 → ok/ok/degraded（實測）"
    ]
   },
   "python_financial_trading_safety_tutorial": {
@@ -402,11 +411,15 @@
    ]
   },
   "python_performance_memory_engineering_tutorial": {
-   "date": "2026-11-28",
+   "date": "2026-11-30",
    "done": [
     "流程圖：先量再改與 lru_cache 適用判斷（重複輸入、純函式、種類上限、r1 == r2、cache_info 19,000／1,000）",
     "修正練習 3：list 較大的主因是 str.split() 預配置 12 槽位不縮回，非 append 超額配置",
-    "新增練習：getsizeof split list 152 B、list(tuple) 88 B、tuple 64 B（3.13）／72 B（3.14、3.15），tracemalloc 1.4 倍被共同成本稀釋（三版實測）"
+    "新增練習：getsizeof split list 152 B、list(tuple) 88 B、tuple 64 B（3.13）／72 B（3.14、3.15），tracemalloc 1.4 倍被共同成本稀釋（三版實測）",
+    "深度改寫（2026-11-30）：範例程式碼/performance_memory_engineering 的 smoke 把 evaluate_budget 的 baseline／candidate 傳反（ratio≈1.9 永遠失敗）→ 改為只收關鍵字參數；NaN／inf／0 門檻與中位數改丟 ValueError（舊版 NaN 判通過）；smoke 改讀 pyproject.toml（舊版寫死 1600 筆）；run_memory_snapshot 不再關掉外層 tracemalloc；測試 6→11 項",
+    "互動卡片：totals.get 寫法、config 來源、trouble-ci 改為先查參數傳反、unittest 涵蓋項目",
+    "流程圖：run_performance_smoke.py 驗收流程與失敗出口",
+    "新增練習 6、7、8（參數傳反 2.5 vs 0.4；NaN 門檻 50 倍仍通過；外層 tracemalloc 被關閉），新舊實作皆實際執行驗證"
    ]
   },
   "python_docker_container_architecture": {
@@ -442,12 +455,390 @@
    ]
   },
   "python_packaging_release_engineering_tutorial": {
-   "date": "2026-11-29",
+   "date": "2026-11-30",
    "done": [
     "流程圖：候選版本號的發行前檢查（標準寫法 → 正規化 → 遞增 → SHA256SUMS）",
     "修正：v2.5.0、2.5.0-beta 不是「不合法」，而是非標準寫法，會被正規化為 2.5.0、2.5.0b0（packaging 26.4 實測）；範例改用規格附錄的標準寫法正規表示式並示範 normalize()",
     "修正：案例標題「排在 2.4.1 前面」不成立（2.5.0b0 > 2.4.1），改寫為標籤與成品檔名不一致的問題",
-    "新增練習：2.5.0-1 是隱含的 post 版本（packaging 判為 2.5.0.post1）"
+    "新增練習：2.5.0-1 是隱含的 post 版本（packaging 判為 2.5.0.post1）",
+    "2026-11-30 深度改寫：01 節補 requires-python 的作用範圍（安裝器比對 Requires-Python、執行時不檢查）、3.10 已 EOL，以及實驗維持 ≥3.10 的原因（改 pyproject 會改成品位元組與摘要）；延伸段新增版本更新與練習 6（requires-python >=3.14 的 wheel 在 pip 26.2.2／CPython 3.13.18 被拒、--ignore-requires-python 可裝可跑，已實際執行驗證）"
+   ]
+  },
+  "python_data_evolution_governance_tutorial": {
+   "date": "2026-11-29",
+   "done": [
+    "狀態圖：SQLite 升版實驗的 user_version 1→2→3（對應 sqlite_data_evolution_lab.py 的 expand／backfill_batch／validate／contract）",
+    "流程圖：load() 逐版升級（含 v4 拒絕、v0 KeyError）",
+    "新增練習：中斷後續跑回傳 2、2、0，回傳值是掃過列數而非修改列數（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例專案 backfill_records() 在 stop_after 提前結束時會丟掉未處理資料（3 筆進 2 筆出，smoke 靠 first_pass + records[2:] 補回），改為原樣附在 output；缺 record_id 被當成 id 0 靜默跳過、非數字 id 直接 ValueError 中斷，改計入 drifted；轉換失敗的 id 記在 Checkpoint.drifted_ids，續跑重試（原本第二輪 drifted 歸零，報告誤顯示零漂移）；已是 v2 的資料改計 already_current（原 upgraded=3 實際只升 2 筆）；rollback_validated 原本只檢查 'level' 鍵存在（恆為 True），改比對 level／id／device_id／value，本輪無轉換時為 False；v2 空白 severity 視為 drift；報告新增 already_current 與 contract_ready；smoke 改印兩輪 summary；新增 6 項測試（共 12 項）。卡片修正：PYTHONPATH=src ×3、MigrationManifest(from=1, to=2) 不是合法語法、Checkpoint(last_id=…)、run_backfill／legacy_read 等不存在的名稱、preflight 實際檢查欄位、TelemetryRecord 一律 v2、smoke 不會留下 migration_report.json、範例專案沒有 backup 步驟。延伸練習：drift 在續跑後消失（已實際執行驗證）"
+   ]
+  },
+  "python_dependency_environment_governance_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：宣告→解析→鎖定檔→wheelhouse→離線安裝→驗收證據→核准或回退",
+    "流程圖：audit() 每行檢查順序",
+    "修正範例：帶 extras（pandas[excel]==3.1.1）的行原本會讓 audit() 拋 TypeError；改為接受 extras，解析不出名稱時回報「無法解析」（預期輸出不變）",
+    "新增練習：=== 任意相等與 == 的差異（packaging 26.4 實測）",
+    "2026-11-30 深度改寫：範例專案 RuntimePolicy 由 minimum 3.11／preview 3.15.0b1 改為 minimum 3.13、recommended 3.14、新增 upgrade_target 3.15、preview 3.16-dev（對齊頁內卡片）；新增 check_runtime_policy() 擋版本順序錯誤與已發布版本留在預覽；新增 3 個測試（共 8 個，三版本皆通過）；頁內卡片同步；延伸段新增版本更新與練習（已實際執行驗證）"
+   ]
+  },
+  "python_web_frontend_dataflow_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "合併 main d352880：SSE 範例改為收到 1、4 後斷線、以 Last-Event-ID: 4 續接（送 5、8），meta 與範例以 main 為準",
+    "序列圖重畫：兩段連線、id 7 與 retry 未送達、retry 放結尾的影響（對應新版範例）",
+    "流程圖更新：stream() 送出判斷，底部改為 Last-Event-ID 4 與實驗游標 5 的對照",
+    "新增練習：結尾補送 pending 後，無中斷 1、4、7、8／游標 4 為 5、8／游標 5 為 6、8（已實際執行驗證）"
+   ]
+  },
+  "_merge_2026-11-29b_main": {
+   "date": "2026-11-29",
+   "done": [
+    "合併 main f677d9a：依賴治理頁的 example.py、正文與練習以 main 為準（新版只接受單一 == 明確版本，=== 與 ==2.* 視為未固定），保留本分支兩張圖並把 diagram-audit-flow.svg 的判斷條件改成新版邏輯；本分支舊的 === 練習已被 main 的新練習取代"
+   ]
+  },
+  "python_industrial_protocol_comparison_tutorial": {
+   "date": "2026-11-29",
+   "done": [
+    "架構圖：22.5 °C 經 Modbus／BACnet／MQTT 三條路徑進入整合層，標出單位與品質各放在哪裡",
+    "流程圖：FLOAT32 怪值判斷（合理範圍 → 字組交換 → 點位表型別 → 位址與封包）",
+    "新增練習：FLOAT32 高字組誤當 INT16×10 讀成 1682.0（已實際執行驗證）"
+   ]
+  },
+  "python_advanced_techniques_tutorial": {
+   "date": "2026-11-29",
+   "done": [
+    "架構圖：匯入期 __set_name__ 與 __init_subclass__ 自動註冊",
+    "流程圖：一個請求寫入 setpoint 的成功／ValueError 路徑與 finally 復原 contextvar",
+    "新增練習：未設定前讀取 setpoint 會丟 AttributeError（_setpoint），以及 obj 為 None 的處理（已實際執行驗證）"
+   ]
+  },
+  "python-312-learning-kit__python-312-complete-guide": {
+   "date": "2026-11-29",
+   "done": [
+    "流程圖（中文）：batched() 分批 → FC03 → 例外碼 03；260 個時最後一批較短、3.13 strict=True 為 ValueError、3.12 傳 strict 為 TypeError",
+    "架構圖：PEP 695 的 TypeAliasType／__type_params__ 與型別檢查工具、執行期不檢查 T",
+    "新增練習：type Later = Missing 延遲到讀 __value__ 才 NameError（3.12.16、3.13 實測）",
+    "執行 refresh_kit_zips.py 更新 python-312-learning-kit.zip（此下載包無 SHA256SUMS）"
+   ]
+  },
+  "python-312-learning-kit__python-312-complete-guide.en": {
+   "date": "2026-11-29",
+   "done": [
+    "流程圖（英文）：batched() 分批 → FC03 → 例外碼 03；260 個時最後一批較短、3.13 strict=True 為 ValueError、3.12 傳 strict 為 TypeError",
+    "架構圖：PEP 695 的 TypeAliasType／__type_params__ 與型別檢查工具、執行期不檢查 T",
+    "新增練習：type Later = Missing 延遲到讀 __value__ 才 NameError（3.12.16、3.13 實測）",
+    "執行 refresh_kit_zips.py 更新 python-312-learning-kit.zip（此下載包無 SHA256SUMS）"
+   ]
+  },
+  "python-313-learning-kit__python-313-complete-guide": {
+   "date": "2026-11-29",
+   "done": [
+    "架構圖：共用可變設定 vs 凍結 dataclass＋copy.replace()（含 FrozenInstanceError、未知欄位 TypeError、無參數 ==/is）",
+    "流程圖：@deprecated 在預設篩選器／record+always／CI -W error 三種結果與移除流程",
+    "新增練習：-W error 下原函式不執行（3.13.18、3.14.10、3.15.2 實測）、copy.replace(sat) 無參數與指定凍結欄位",
+    "更新 SHA256SUMS.txt 與 python-313-learning-kit.zip"
+   ]
+  },
+  "python-313-learning-kit__python-313-complete-guide.en": {
+   "date": "2026-11-29",
+   "done": [
+    "英文版同上兩張圖與兩題練習"
+   ]
+  },
+  "python-314-learning-kit__python-314-complete-guide": {
+   "date": "2026-11-29",
+   "done": [
+    "流程圖：to_sql() 把 t-string 轉成參數化查詢（空字串略過→4 個 part、只取 value 忽略 !r／格式規格、對照 f-string）",
+    "架構圖：PEP 649 __annotate__ 與 STRING／FORWARDREF／VALUE 三種讀法、3.13 以前定義即 NameError",
+    "新增練習：list(t) 為何 4 個、get_annotations 預設 VALUE 的 NameError 與定義後結果（3.14.10 實測）",
+    "3.14.5 撤回增量 GC 經查證屬實，補 discuss.python.org 來源；更新 SHA256SUMS.txt 與 zip"
+   ]
+  },
+  "python-314-learning-kit__python-314-complete-guide.en": {
+   "date": "2026-11-29",
+   "done": [
+    "英文版同上兩張圖、兩題練習與來源"
+   ]
+  },
+  "python_webpack_engineering_tutorial": {
+   "date": "2026-11-29",
+   "done": [
+    "新增 extensions 資料夾：發布演練的 Python 模型（內容雜湊、A／B 差異、舊分頁 200／404、仿 serve.py 路由）",
+    "序列圖：發布 B 版時舊分頁與新分頁各抓哪一版",
+    "流程圖：serve.py 的路由與 Cache-Control",
+    "五題練習（只改 CSS 的差異、publicPath 誤設、路徑穿越 ..%2f 均已實際執行驗證）",
+    "tests 與 README 的範例數 93 → 94"
+   ]
+  },
+  "python_3_15_beautifulsoup_re": {
+   "date": "2026-11-29",
+   "done": [
+    "流程圖：extract() 的表頭契約與欄位驗證",
+    "架構圖：每小時擷取的保存、驗證與發布",
+    "修正練習 3：strip() 會去掉全形空白 U+3000，真正被拒絕的是全形字母（3.15.2 實測）",
+    "新增練習：\\d 接受全形數字「５７」、AQI／PM2.5 欄位對調被表頭契約擋下（已實際執行驗證）"
+   ]
+  },
+  "python-315-learning-kit__python-315-complete-guide": {
+   "date": "2026-11-29",
+   "done": [
+    "流程圖：部署前 3.15 功能檢查",
+    "狀態圖：lazy import 名稱的狀態變化（CPython 3.15.2 實測）",
+    "修正練習 2：3.14 在 C／POSIX 地區設定下也會自動啟用 UTF-8 模式（3.14.10 實測）",
+    "新增練習：lazy import 失敗延到首次使用且名稱仍是代理、函式／類別／try 內是編譯期 SyntaxError",
+    "更新 SHA256SUMS.txt 與 python-315-learning-kit.zip"
+   ]
+  },
+  "python_3_15_Memory": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：list[float]／array('d')／list[dict] 每筆記憶體佈局（CPython 3.15.2 實測 32／8／248 B）",
+    "流程圖：記憶體過高的處理流程（current vs peak → array／frozendict → 部署上限壓測）",
+    "修正：案例步驟 1 原寫可用 Tachyon 找記憶體大戶；3.15.2 的 profiling.sampling 只有 wall／cpu／gil／exception 模式，改為 tracemalloc 並說明 Tachyon 用途",
+    "新增練習：案例 2,016,000 筆時三種結構約 61.5／15.7／476.1 MiB，array 加共用時間軸約 15.5 MiB（已實際執行驗證）"
+   ]
+  },
+  "python_3_15_pandas_getting_started": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：讀檔契約 → map → quality 篩選 → resample → 寬表與有效比例，含預設缺值表的靜默失敗路徑",
+    "架構圖：7 筆良好讀值分成 4 格再 unstack 成 2 列 × 4 欄（數值取自範例輸出）",
+    "新增練習：不給參數時 ts／quality 為 str、point_id 與 value 為 float64、001 → 1.0；無 NA 時才是 int64；ts 為字串時 resample 丟 TypeError（pandas 3.1.1 實測）"
+   ]
+  },
+  "python_async_concurrency_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "序列圖：8 台電表經 wait_for → Semaphore(3) → read_meter，M05 逾時被取消仍釋放名額",
+    "流程圖：排隊／讀取兩個逾時點與 gather 結果分類",
+    "新增練習：外層 wait_for 計時含排隊時間（12 台、上限 3、0.25 s → 6 台逾時；改內層 asyncio.timeout 全成功）、TaskGroup 取消其他任務並丟 ExceptionGroup（CPython 3.15.2 實測）",
+    "深度改寫（2026-11-30）：重建範例清單（build_course_examples --check 原因只是兩個檔尾換行）；卡片修正：背壓測試是第 3 次 submit 才等待（原寫第 2 次）、unittest 指令補 PYTHONPATH=src 且測試數 5 → 10、jitter 改指數退避＋上限＋full jitter（原為線性）、metrics 補 attempt_timeouts 與 timed_out 子集說明、CPU-bound 補 PEP 779 free-threaded；新增練習：預設參數第 12 次 submit 逾時、submitted=11（3.13／3.15.2 實測）"
+   ]
+  },
+  "python_event_driven_reliability_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "序列圖：標記前崩潰 → 重送 → consumed 主鍵衝突略過，audit 2 筆",
+    "狀態圖：outbox 事件列的至少一次路徑與先標記再送的遺失路徑",
+    "新增練習：先標記再送崩潰後 audit 只剩 1 筆、INSERT OR IGNORE 讓去重失效 audit 變 3 筆（改寫範例實測）",
+    "2026-11-30 深度改寫：範例專案 event_reliability 修正 5 個缺陷——同 stream 前一筆發送失敗時後一筆照送造成亂序（handled 變 [evt-6, evt-5]，改為本輪封鎖該 stream、計入 held_for_order）、事件在 DLQ 時同 stream 後續事件照樣處理，replay 後舊設定點蓋掉新值（改為 DLQ 封鎖 stream，報告新增 blocked_streams）、handler 拋 KeyError 等非 RuntimeError 時 dispatcher 每輪崩潰、壞訊息永遠進不了 DLQ（改為攔所有 Exception，last_error 記「類型: 訊息」，新增 consume_failures）、dispatch_batch_size=0／max_delivery_attempts=0 或 True 被接受（改拋 ValueError）、replay_reason 空白仍可重放（改拋 ValueError）；報告 duplicate_skips 改從 consumer 重算（直接呼叫 consume() 後不再停在 0）；測試 6→12 項，新測試套到舊實作 7 失敗 1 錯誤（三版本皆通過）。卡片修正：dispatcher.dispatch_pending()、replay_dlq_entry(entry_id)、dlq_entries.append、replay_dlq(entry_id)、write_reliability_report(path, report) 皆與實際 API 不符；互動卡實際 34 張（原標 32）。新增流程圖 dispatch_pending()；延伸練習 7、8（新舊實作皆實際執行驗證）"
+   ]
+  },
+  "python_deployment_runtime_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "序列圖：SIGTERM → stop.set() → 完成 job-2、寫回 job-3/4 → join 返回，含 SIGKILL 與 shell 形式等例外路徑",
+    "狀態圖：執行中／停止接新工作／正常結束／SIGKILL 137／未處理 SIGTERM 143",
+    "新增練習：非主執行緒註冊訊號丟 ValueError（3.15.2 實測）、結束碼 137 與 143 的意義（本機 shell 實測）",
+    "2026-11-30 深度改寫：修正範例專案 healthcheck.py（原本在檢查程序內重建 RuntimeState，恆回 200，無服務時也 exit 0；設定錯誤回 Docker 保留碼 2）→ 改為對 127.0.0.1:APP_PORT/healthz 發請求、2 秒逾時、200 才回 0，其餘回 1；新增 4 個測試（3.13.18／3.14.6／3.15.2 皆通過）；README、health-liveness 與 docker-base 卡片（3.15 發布後的 base image 升級前提）同步；新增流程圖 diagram-healthcheck-flow.svg 與練習 7（舊／新版退出碼 0/1、2/1 本機實測）"
+   ]
+  },
+  "python_testing_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：clock／dev 注入，正式環境與 FakeClock／FakeModbus 對照",
+    "狀態機：normal／pending／alarm／comm_fail 與轉移條件",
+    "新增練習：持續高溫維持 alarm、刪除逾時重置 since 時的失敗序列（實際執行驗證）；核對 pytest 最新版仍為 9.2.0",
+    "2026-11-30 深度改寫：範例專案 testing_quality_gate 修正冪等鍵重用——不同客戶用同一 key 會拿到別人的訂單、自己的訂單消失，原測試還把「key 相同、數量改 99 仍回舊單」鎖成預期（改拋 IdempotencyConflictError）；數量／單價接受 True、1.5、12.5、inf 且 sku=None 拋 AttributeError（改為正整數檢查並排除 bool）；測試 8→10 項，新測試套到舊實作 6 失敗 1 錯誤。卡片修正：place_order(key=…) 參數名不存在、repo.get(id).total 不存在（改 find_by_idempotency_key().total_cents）、8 tests → 10 tests；新增流程圖 place_order()；延伸練習 7、8（已實際執行驗證）"
+   ]
+  },
+  "python_workflow_state_machine_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "狀態圖：TRANSITIONS 五筆轉移、表外事件 ValueError 且不改 state／log，附兩組實測結果",
+    "序列圖：CH-03 離線時先記舊值再寫、reversed(applied) 補償 CH-02 → CH-01",
+    "新增練習：CH-02 離線只補償 CH-01、CH-03 不寫入；done 後再 approve 被拒（已實際執行驗證）",
+    "2026-11-30 深度改寫：修正範例 engine 的 expired → manual_review 規則永遠走不到（apply() 對 expired 一律丟 WorkflowTimeoutError）、重複 enforce_timeout() 會新增重複紀錄；新增測試（6 個）、smoke 改為驗證人工接手、README 說明 timeout_step 是轉移次數；卡片補 PYTHONPATH=src 與期限說明；新增練習（failed 在補償前逾時，只能交 manual_review，已實際執行驗證）"
+   ]
+  },
+  "python_batch_scheduler_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：UTC 觸發 → 當地日期 → day_window()（11-01 04:00Z→11-02 05:00Z，25 h）→ 批次鍵冪等，含 02:30 與 +24h 兩個反例",
+    "狀態圖：批次鍵資料與完成標記同交易 vs 分開提交的兩種中間態",
+    "新增練習：雪梨 2026-04-05 25 h／10-04 23 h；倫敦 03-29 23 h／10-25 25 h（已實際執行驗證）",
+    "2026-11-30 深度改寫：範例 runner 的 dead_letter_count／dead_letters 原為整個 runner 的累積值（回補報告會出現 count 0 卻列出別次失敗項目），改為只列本次執行；新增測試（8 個）與 README 說明 checkpoint 會越過 dead-letter 項目；卡片補 PYTHONPATH=src、lease 無到期與 fencing 的限制、backfill 只有起點；新增練習（checkpoint 越過 item 5 後以 backfill 重放，已實際執行驗證）"
+   ]
+  },
+  "python_configuration_governance_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：env／file／預設三層 → load() → evidence() 實際輸出與遮蔽",
+    "流程圖：load() 的 break／for…else、轉型失敗不退回較低層、未知設定與 SystemExit",
+    "新增練習：env MODBUS_PORT=abc 不退回設定檔；\"TRUE \" 與 \"1502.0\" 被拒（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例專案 timeout 擋 nan／inf（原 NaN <= 0 為 False 被接受）、port 拒絕 9400.9／True／非數字、secret file 與 CLI 未知鍵（如 prot）改為 ConfigError（原靜默略過）、expires_on 須 YYYY-MM-DD；新增 expired_flags() 與報告 as_of／expired_flags 欄位；smoke 改印已遮蔽報告內容（原印出結束即刪除的暫存路徑）並檢查 token 未外洩；新增 6 項測試（共 12 項）。卡片修正：PYTHONPATH=src ×3、AppConfig 不存在的 debug／timeout 欄位、BaseConfig／ConfigReport 改實際名稱、flag 範例改含 owner／expires_on。延伸練習 7：nan／-5／70000 都被範例接受及範圍表修法（已實際執行驗證）"
+   ]
+  },
+  "python_type_contract_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：外部 dict／PointPayload → to_domain() 邊界 → frozen Point → 核心，型別檢查器與 3.15 closed=True（3.15.2 實測、3.14 TypeError）",
+    "流程圖：to_domain() 六項檢查與四筆範例實際結果",
+    "修正範例：name 未檢查型別（123 可通過）、scale=nan 可通過；新增 name 非空字串與 math.isfinite 檢查",
+    "新增練習：拿掉檢查時的結果；isfinite 被 or 短路的原因",
+    "核對 mypy 2.4.1、pydantic 2.14.4（PyPI）",
+    "深度改寫（2026-11-30）：範例專案 validate_payload() 原本對文字欄位 str() 轉型（device_id=None 變成 'None' 通過）、value／timestamp 接受 bool（True → 1.0 °C／epoch 1），改為型別不符即拒收；SensorReading 安全範圍原寫 0–100 °C，與 README、pyproject、卡片的 0–50 °C 不一致，改為 TEMPERATURE_RANGE_C=(0, 50)；GatewayService 新增 max_future_skew_seconds=5，時間戳超前閘道時鐘時觸發 fail-safe（原本未來時間戳永遠不會過期）；新增 4 項測試（共 10 項）。卡片修正：unittest 補 PYTHONPATH=src、alarm 條件是 >= 不是「高於」、validation 與 fail-safe 條件補齊。README 補 skew 設定與疑難排解。延伸練習：None／True 被接受且不告警（已實際執行驗證）"
+   ]
+  },
+  "python_architecture_governance_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：四層依賴方向與範例抓到的兩個反向依賴（對應 ALLOWED 與 FILES）",
+    "流程圖：violations() 的判斷順序（layer_of() 為 None 時略過）",
+    "新增練習：from bms import adapters 繞過檢查，實際輸出只剩 1 筆（已實際執行驗證）",
+    "深度改寫（2026-11-30）：範例專案 deprecation 只檢查欄位有填，sunset_date 2026-08-31 已過三個月報告仍 governance_passed（新增 as_of 比對，過期且模組仍在即失敗；smoke 加 --as-of、失敗回 1 且不覆寫報告）；淘汰清單由程式寫死改為 deprecations.json，新增 ADR-003 記錄延期至 2027-03-31；ADR 空白欄位、空白 owner、未知模組 owner、缺 import rule（原被當成空 allowlist）、規則拼錯模組名、規則允許循環皆改為擋下；缺檔／壞 JSON 改回 GovernanceError；修正 _parse_adr_blocks 混用縮排；測試 5→15 項。卡片修正：unittest 補 PYTHONPATH=src、remove_after→sunset_date、validate_import_rules(policy, graph) 不存在、replacement 範例、ADR 標題與 supersedes。延伸練習 6：sunset 過期舊版仍通過（已實際執行驗證）"
+   ]
+  },
+  "python_ci_quality_gate_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：risk_of() 分級與 decide() 三道檢查順序（雜湊 → False → None）",
+    "架構圖：建置一次、測試與部署用同一份成品",
+    "新增練習：空的變更清單被判成 docs 而放行（('docs', '通過，可以部署')，已實際執行驗證）",
+    "2026-11-30 深度改寫：範例專案 runtime matrix 由 3.14＋3.15-dev（beta）改為 3.14、3.15 兩條必過 lane 與 3.16-dev 非阻擋預覽 lane（checks.py、tests、workflow、pyproject、README 與頁內卡片同步，build_course_examples.py 重建清單）；新增測試：已發布版本留在 preview lane 會被標出；延伸段新增 3.15 發布的版本更新與練習 6（已實際執行驗證）"
+   ]
+  },
+  "python_modernization_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：scan() 的匯入檢查與呼叫檢查兩條路徑",
+    "架構圖：靜態掃描、-W error 測試、相依套件確認匯成修正清單與 CI 矩陣",
+    "新增練習：try/except 保護的 import 誤報、datetime.datetime.utcnow() 漏報（已實際執行驗證）",
+    "2026-11-30 深度改寫：範例專案 python_version_readiness 的 python_315_beta 政策改為 3.15 正式功能 builtin_frozendict（PEP 814）與 explicit_lazy_imports（PEP 810）；recommended_ci 由 3.12/3.13/3.14/3.15-dev 改為必過 3.13/3.14/3.15，新增 preview_ci 3.16-dev；supported_baseline 與 requires-python 改 3.13（對齊頁內政策卡片）；新增 3 個測試（共 6 個，3.13.14／3.14.6／3.15.2 皆通過）；頁內範例卡片同步；延伸段新增版本更新與練習（已實際執行驗證）"
+   ]
+  },
+  "python_project_delivery_blueprint_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：check() 四項檢查與 version 為 None 時悄悄跳過的分支",
+    "架構圖：結構檢查＋專用秘密掃描都過才打包，密碼執行時注入",
+    "新增練習：單引號版本與 .env／.ini 秘密時 check() 回傳 (None, [])（已實際執行驗證）",
+    "2026-11-30 深度改寫：範例專案 project_delivery_blueprint 修正 5 個缺陷——temperature_alarm_c 為 nan 時告警永不觸發（改為拒絕非有限值）、拼錯設定鍵悄悄用預設值（改為拒絕未知鍵）、超過 max_batch_size 的快照被截掉不留紀錄（改放 report.deferred，operator_action resend_deferred_snapshots）、NaN 讀值與 fault／comm_loss 狀態被當成正常（改走 fail-safe，事件 device.snapshot.fail_safe）、先記 message_id 再 publish 導致發送失敗後重送被當重複（改為發送成功才記錄）；fail_safe_devices 去重並新增 fail_safe_reasons；operator_action 改名 notify_and_hold_fail_safe_devices；測試 3→10 項（三版本皆通過）。正文設定表、執行順序、驗證表、排錯表（新增 2 列）與 Fail-safe 卡片同步；新增流程圖 run_cycle()；延伸練習 6、7（已實際執行驗證）"
+   ]
+  },
+  "python_regression_analysis_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：依時間切分 → 訓練期擬合 → MAE 比較與殘差門檻 → 逐日 streak 累計，第 28 天告警；紅線標出用全部資料擬合的錯誤做法",
+    "狀態機：first_alarm() 的正常／超限 1 天／超限 2 天／告警／維修重新訓練",
+    "範例新增 first_alarm()（連續 NEED=3 天超限才告警），對應案例步驟 3",
+    "新增練習：全部 30 天擬合時門檻變 ±1.64、第 26–30 天不再被標出；第 27 天回到門檻內改在第 30 天告警、NEED=5／6 的結果（已實際執行驗證）"
+   ]
+  },
+  "python_3_15_oop_classes": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：Meter 類別階層與實際 MRO 編號、被 C3 拒絕的 Bad、Readable Protocol 與 ThirdPartySensor 的 isinstance 結果",
+    "序列圖：Meter().describe() 沿 MRO 的 super() 呼叫與回傳組字",
+    "新增練習：ModbusMixin 不呼叫 super() 得到 Log:Modbus；Bare(LoggingMixin) 的 AttributeError（3.15.2 實際執行驗證）"
+   ]
+  },
+  "python_3_15_oop_interactive_lab": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：CSV → 轉型 → Point → __post_init__ 驗證 → frozen Point；直接賦值被拒、replace() 再驗證",
+    "流程圖：with_changes() 的 v is not UNSET 判斷與 None 的語意，附範例三次呼叫實際結果",
+    "新增練習：replace(addr=70000) 丟 ValueError、object.__setattr__ 可繞過 frozen（3.15.2 實際執行驗證）"
+   ]
+  },
+  "python_3_15_syntax_parallel_lab": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：多層預設值的合併順序（{**d for d in defaults} → frozendict）",
+    "流程圖：update_setpoint() 以 is 區分 MISSING／None／數值，附 if not value 的錯誤路徑",
+    "新增練習：if not value 時三種呼叫的結果（CPython 3.15.2 實測）",
+    "新增練習：reversed(defaults) 合併結果 {'scale': 1.0, 'unit': 'degC'}（實測）"
+   ]
+  },
+  "fastapi_api": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：PUT 設定點的檢查順序（422 → 404 → 428 → 412 → 200）",
+    "架構圖：Depends(get_store) 與 dependency_overrides 隔離設備",
+    "新增練習：超出範圍且無 If-Match 回 422 而非 428（實測）",
+    "新增練習：422 請求仍呼叫 get_store() 一次（實測）"
+   ]
+  },
+  "cpython": {
+   "date": "2026-11-30",
+   "done": [
+    "架構圖：zipapp 建置、.pyz 結構與結束碼傳遞",
+    "流程圖：現場小工具的打包方式選擇（zipapp／shiv、pex／PyInstaller、Nuitka）",
+    "新增練習：無 main= 且無 __main__.py 時 ZipAppError（實測）",
+    "新增練習：自動產生的 __main__.py 內容（實測）"
+   ]
+  },
+  "python_numpy_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：valid 遮罩與冷量加權（對應 __main__，0.627 vs 0.645）",
+    "架構圖：24 × 6 陣列的軸與化簡方向（停機 2 格、缺值 1 格位置）",
+    "新增練習：只遮罩分子時冰機 3 變 0.599、被誤排為最有效率（已實際執行驗證）",
+    "深度改寫（2026-12-01）：範例專案 numpy_feature_pipeline 修正 stats.json 帶 float32 尾數（21.850000381469727 → 21.85，改以 float64 累加後 round）、nan/inf 字串錯誤訊息補 CSV 列號、只有表頭時明確報錯（原為 shape (0,) 的誤導訊息）；測試 3 → 8 項；README 補實測 stats.json；Case 4 互動卡片由虛構的 npstats 改為本專案實際指令與輸出；新增練習 6"
+   ]
+  },
+  "python_pandas_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：合併點位表的兩道防線（validate many_to_one → 筆數比對）",
+    "序列圖：merge_asof backward 對齊設定點，並標出 tolerance 與 nearest 的差異",
+    "新增練習：tolerance=5s 時 08:00:07 為 NaN（已實際執行驗證）",
+    "深度改寫（2026-12-01）：範例專案 pandas_etl_report 依正文「不要把無時區當作 UTC」規則拒絕無偏移量的 created_at、拒絕重複 order_id（原 revenue 40 / orders 1 互相矛盾）與空白 order_id／created_at（原 month 為 null 仍計入營收），錯誤列出 CSV 行號；測試 6 → 11 項；README 補 sample 實測輸出；Case 4 互動卡片由虛構的 report-tool 改為本專案實際指令與輸出；datetime 卡片補 utc=True 會把無偏移量當 UTC 的步驟；新增練習 6"
+   ]
+  },
+  "python_fastapi_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "序列圖：lifespan 包住整段測試（startup → healthz → 503 problem+json → shutdown）",
+    "流程圖：設備讀值請求的錯誤分流（503 設備離線 vs 500 未註冊例外）",
+    "新增練習：shutdown 後不用 with 再查 /healthz 得 503 degraded（FastAPI 0.141.1 實測）",
+    "核對既有練習：不用 with 時 /healthz 丟 AttributeError（實測屬實）",
+    "深度改寫（2026-11-30 第二次）：下載包 get_repo 在 lifespan 外回 503（原為 AttributeError→500）；新增 telemetry_api/healthcheck.py 並在 Dockerfile 加 HEALTHCHECK 實際探測 /health/ready；新增 5 項測試（共 13 項）；頁內程式、驗證紀錄與練習同步"
+   ]
+  },
+  "python_intermediate_engineering_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：點位表逐列驗證與例外分流（PointError 格式／範圍 → continue；KeyError 不攔截、timed() finally 仍記錄完成）",
+    "新增練習：表頭打成 adress 時先印 INFO 完成、再 KeyError: 'addr'（已實際執行驗證）"
+   ]
+  },
+  "python_advanced_engineering_cases": {
+   "date": "2026-11-30",
+   "done": [
+    "狀態圖：debounce() 的 normal／alarm 狀態機與逐筆 streak 軌跡（t=6 告警、t=13 解除）",
+    "架構圖：validate → debounce → pipeline → 注入 notify（測試 sent.append／上線簡訊、Teams）",
+    "修正案例敘述：999 未過濾時不是多一次告警，而是告警提早到 t=5 且由錯誤值觸發",
+    "新增練習：省略 validate() 時 t=5 告警、None 造成 TypeError（已實際執行驗證）"
+   ]
+  },
+  "python_beginner_interactive_tutorial": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：classify() 判斷順序與邊界值（偏熱 3、注意 3、舒適 2）",
+    "架構圖：readings 元組串列 → temps／counts／hot → summary 字典與 f-string 輸出",
+    "新增練習：兩個 if 對調後變成 {'注意': 6, '舒適': 2}（已實際執行驗證）"
+   ]
+  },
+  "python_3_15": {
+   "date": "2026-11-30",
+   "done": [
+    "流程圖：Py_GIL_DISABLED → sys._is_gil_enabled() → 共享狀態寫法（對應範例前兩行輸出與案例步驟 1–3）",
+    "架構圖：partial_sum() 分割—處理—合併 vs locked_counter() 加鎖，紅虛線為練習 1",
+    "練習 1 補實測：CPython 3.15.2 一般建置 5 次皆 200,000，3.15.2t 5 次皆少於 200,000",
+    "新增練習 5：free-threaded 建置但 GIL 啟用（以 3.15.2t + PYTHON_GIL=1 實際執行驗證）"
+   ]
+  },
+  "PythonReleaseNote__index": {
+   "date": "2026-11-30",
+   "done": [
+    "狀態圖：預發布 → bugfix → 僅安全修正 → EOL，對應 2026-11-28 查詢結果",
+    "流程圖：status(ver, on) 判斷順序與 KeyError 分支（練習 3）",
+    "intro 與版本更新註明正文是 2026-05-13 快照，列出 3.10／3.13／3.15 三列已過時；補 PEP 602 來源",
+    "新增練習 5、6（today=2027-10-01 的 fleet 變化；快照日與核對日狀態比較，皆已實際執行驗證）",
+    "2026-11-30 深度改寫正文：範圍、總覽指標、建議結論、版本狀態表（3.10 改 EOL、3.13 改 security、3.15 改正式版 2026-10-09／約 2031-10）、時間軸節點顏色與圖例、3.10／3.13／3.14／3.15 卡片、升級路線、pyproject 與 CI matrix 加 3.15、風險矩陣、Troubleshooting（3.15 beta 列改為缺 cp315 wheel）、官方來源（3.15.0 發布頁、PEP 790、PEP 826）；延伸段 intro／updates／練習 6 措辭同步"
    ]
   }
  },
@@ -460,8 +851,8 @@
   ]
  },
  "next_candidates": {
-  "date": "2026-11-28",
-  "note": "仍無 SVG 圖的頁面：python_data_evolution_governance_tutorial、python_dependency_environment_governance_tutorial、python_packaging_release_engineering_tutorial、python_web_frontend_dataflow_tutorial、python_3_15_Memory、python_3_15_oop_classes、python_3_15_oop_interactive_lab、python_advanced_techniques_tutorial、python_industrial_protocol_comparison_tutorial、python-311／312 learning-kit（含 .en 頁）。python_webpack_engineering_tutorial 尚無 extensions 資料夾（新增時需把 tests 與 README 的 93 個範例改為 94）。python-313／314 learning-kit 頁改動需跑 refresh_kit_zips.py。CPython 3.15.2：uv 0.11.x 只有 3.15.0b4，需在 venv 以 pip 安裝 uv 0.13.x（0.13.10 可用）後 `uv python install 3.14 3.15.2`；EXT_PYTHON_313 用裝好 fastapi、httpx 等套件的 3.13 venv。cairosvg 預覽中文需把 font-family 換成 Noto Sans CJK TC。pytest 要用 `python -m pytest -q tests`。"
+  "date": "2026-12-01",
+  "note": "深度改寫模式（每輪 2 頁）。本輪（2026-12-01）已處理 python_numpy_engineering_tutorial、python_pandas_engineering_tutorial。下一輪候選：仍未深度改寫且有範例專案的頁面，例如 python_network_packet_analysis_tutorial（範例程式碼/network_packet_analysis_lab）、python_docker_interop_tutorial（範例程式碼/docker_python_interop_lab）、python_industrial_protocol_comparison_tutorial（範例程式碼/industrial_protocol_lab）；也檢查互動卡片是否引用不存在的虛構 CLI（如本輪的 npstats、report-tool）——逐條比對互動卡片中的函式名、參數名、欄位名與測試數是否存在／一致，並對照正文自己寫的設計規則找出範例違反之處。環境：venv 內 pip 安裝 uv 0.13+ 後 `uv python install 3.14 3.15`；build_extensions 需設 EXT_PYTHON_313（venv）／314／315。cairosvg 沒有 CJK 字型，SVG 檢查改用 Playwright Chromium 截圖。改範例原始碼後要跑 scripts/build_course_examples.py。pytest 用 `python -m pytest -q tests`。meta.json 用 indent=1 寫回，保留原檔結尾換行。舊實作比對：git archive HEAD <專案> | tar x -C <scratchpad>。"
  },
  "merge_2026_11_28": {
   "date": "2026-11-28",

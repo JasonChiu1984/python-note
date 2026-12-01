@@ -66,12 +66,20 @@ class IndustrialGatewayTests(unittest.TestCase):
         self.assertEqual(len(alarms), 1)
         self.assertEqual(alarms[0].severity, "critical")
 
-    def test_timeout_uses_fail_safe_value(self) -> None:
+    def test_timeout_is_bad_without_fake_value(self) -> None:
         high, low = encode_float32_words(42.5)
         gateway = IndustrialGateway(default_points(), MockModbusDevice({1: high, 2: low, 11: 1}, response_delay_seconds=10.0), timeout_seconds=1.0)
         readings, alarms = gateway.poll_once()
-        self.assertTrue(all(item.quality == "FAIL_SAFE" for item in readings))
+        self.assertEqual([(r.quality, r.value) for r in readings], [("BAD", None), ("BAD", None)])
         self.assertTrue(all(alarm.severity == "critical" for alarm in alarms))
+        report = gateway.build_gateway_report(readings, alarms)
+        # Northbound payload says "no value", not 0.0 degC.
+        self.assertEqual(json.loads(report["mqtt"][0]["payload"]),
+                         {"value": None, "unit": "degC", "quality": "BAD"})
+        self.assertTrue(report["fail_safe_active"])
+        self.assertEqual(report["fail_safe_decisions"],
+                         [{"point_id": "boiler_supply_temp", "fallback_value": 0.0},
+                          {"point_id": "pump_run_feedback", "fallback_value": False}])
 
     def test_long_scan_does_not_make_a_new_read_stale(self) -> None:
         high, low = encode_float32_words(91.2)
@@ -91,15 +99,17 @@ class IndustrialGatewayTests(unittest.TestCase):
                                         timeout_seconds=1)
             readings, alarms = gateway.poll_once()
             rows.append(gateway.build_gateway_report(readings, alarms)["bacnet"]["objects"][1])
-        self.assertEqual([row["present_value"] for row in rows], [False, False])
-        self.assertEqual([row["quality"] for row in rows], ["GOOD", "FAIL_SAFE"])
+        self.assertEqual([row["present_value"] for row in rows], [False, None])
+        self.assertEqual([row["quality"] for row in rows], ["GOOD", "BAD"])
 
     def test_gateway_report_contains_protocol_contracts(self) -> None:
         high, low = encode_float32_words(42.5)
         gateway = IndustrialGateway(default_points(), MockModbusDevice({1: high, 2: low, 11: 1}))
         readings, alarms = gateway.poll_once()
         report = gateway.build_gateway_report(readings, alarms)
-        self.assertEqual(report["opcua"]["security_mode"], "None")
+        self.assertEqual(report["opcua"]["security_mode"], "SignAndEncrypt")
+        self.assertIsNone(report["bacnet"]["bbmd"])
+        self.assertEqual(report["fail_safe_decisions"], [])
         self.assertEqual(report["opcua"]["nodes"][0]["node_id"], "ns=2;s=Boiler.SupplyTemperature")
         self.assertEqual(report["bacnet"]["objects"][0]["object_type"], "analog-input")
         mqtt_payload = json.loads(report["mqtt"][0]["payload"])

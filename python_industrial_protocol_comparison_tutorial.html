@@ -1491,7 +1491,115 @@ python python_roadmap_ot_research_lab.py protocol --test</code></pre>
 <details><summary>本章核心運算（簡化節錄）</summary><pre><code>usable = [point for point in points if point[&quot;state&quot;] == &quot;GOOD&quot;]</code></pre></details>
 <p>一手資料：<a href="https://www.modbus.org/modbus-specifications">Modbus Organization 規格</a> · <a href="https://reference.opcfoundation.org/specs/OPC-10000-4/full">OPC UA Part 4</a> · <a href="https://bacnetinternational.org/">BACnet International</a> · <a href="https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html">OASIS MQTT 5.0</a></p>
 </section>
-<!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁比較十個協定家族。本節用同一個數值「送風溫度 22.5 °C」，看它在 Modbus、BACnet 與 MQTT 中實際變成哪些位元組，以及每種協定把單位與品質放在哪裡。</p><h3>可實跑範例：同一個數值在三種協定中的表示</h3><p>Modbus 示範 INT16 乘 10 與 FLOAT32 兩種常見做法，並展示字組順序弄反時的結果；BACnet 示範 REAL 的應用標籤編碼；MQTT 示範專案自訂的 JSON payload。</p><p><a class="button" download href="extensions/python_industrial_protocol_comparison_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;同一個「送風溫度 22.5 °C」在 Modbus、BACnet、MQTT 中的資料表示方式對照（標準函式庫）。&quot;&quot;&quot;
+<!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁比較十個協定家族。本節用同一個數值「送風溫度 22.5 °C」，看它在 Modbus、BACnet 與 MQTT 中實際變成哪些位元組，以及每種協定把單位與品質放在哪裡。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" role="img" aria-labelledby="dg-ipa-title dg-ipa-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-ipa-title">同一個 22.5 °C 經三條協定路徑進入 Python 整合層</title>
+  <desc id="dg-ipa-desc">對應延伸範例。AHU1 送風溫度 22.5 °C 分別經三條路徑送到 Python 整合層。Modbus 從站把它放在保持暫存器：FLOAT32 佔兩個暫存器 41B4 0000，或用 INT16 乘 10 存成 00E1 也就是 225；整合層以功能碼 03 讀取，單位、倍率與字組順序都不在封包裡，要查協定外的點位表。BACnet 的 Analog Input 物件以 REAL 編碼 44 41 B4 00 00 表示 Present_Value，整合層用 ReadProperty 讀取，Units 屬性 62 代表 degrees-celsius，Status_Flags 提供狀態，單位與品質在協定內。MQTT 發布端經 Broker 送出 95 bytes 的 JSON，value、unit、ts 與 q 欄位都是專案自訂，整合層訂閱主題後依資料契約解析。三條路徑最後都轉成同一種點位：value 22.5、unit degC、quality good 與 UTC 時間。</desc>
+  <defs>
+    <marker id="dg-ipa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="195" width="140" height="80" rx="8"/>
+    <rect class="dg-box dg-blue" x="210" y="20" width="320" height="90" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="210" y="190" width="320" height="90" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box dg-blue" x="210" y="360" width="320" height="90" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-green" x="680" y="20" width="200" height="430" rx="8" stroke="#2f9e5b"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="210" y="116" width="320" height="28" rx="5" stroke="#e07b1f"/>
+    <rect class="dg-green" x="210" y="286" width="320" height="28" rx="5" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="210" y="456" width="320" height="28" rx="5" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ipa-arrow)">
+    <line x1="160" y1="225" x2="206" y2="70"/>
+    <line x1="160" y1="235" x2="206" y2="235"/>
+    <line x1="160" y1="245" x2="206" y2="400"/>
+    <line x1="530" y1="65" x2="676" y2="65"/>
+    <line x1="530" y1="235" x2="676" y2="235"/>
+    <line x1="530" y1="405" x2="676" y2="405"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="90" y="228" font-weight="700">AHU1 送風溫度</text>
+    <text x="90" y="250">22.5 °C</text>
+    <text x="370" y="44" font-weight="700">Modbus 從站：保持暫存器</text>
+    <text x="370" y="68" font-size="12">FLOAT32：41B4 0000（佔 2 個暫存器）</text>
+    <text x="370" y="90" font-size="12">或 INT16×10：00E1 = 225</text>
+    <text x="370" y="214" font-weight="700">BACnet Analog Input 物件</text>
+    <text x="370" y="238" font-size="12">Present_Value（REAL）：44 41 B4 00 00</text>
+    <text x="370" y="260" font-size="12">Units = 62（degrees-celsius）、Status_Flags</text>
+    <text x="370" y="384" font-weight="700">MQTT 發布端 → Broker</text>
+    <text x="370" y="408" font-size="12">JSON payload，95 bytes</text>
+    <text x="370" y="430" font-size="12">value、unit、ts、q 欄位都由專案自訂</text>
+    <text x="370" y="135" font-size="12">單位、倍率、字組順序：查點位表（協定外）</text>
+    <text x="370" y="305" font-size="12">單位與狀態：物件屬性提供（協定內）</text>
+    <text x="370" y="475" font-size="12">單位與品質：寫進專案資料契約（payload 內）</text>
+    <text x="605" y="57" font-size="12">FC03 讀暫存器</text>
+    <text x="605" y="227" font-size="12">ReadProperty</text>
+    <text x="605" y="397" font-size="12">SUBSCRIBE 主題</text>
+    <text x="780" y="180" font-weight="700">Python 整合層</text>
+    <text x="780" y="202" font-size="12">轉成同一種點位</text>
+    <text x="780" y="240" font-size="12">value：22.5</text>
+    <text x="780" y="262" font-size="12">unit：degC</text>
+    <text x="780" y="284" font-size="12">quality：good</text>
+    <text x="780" y="306" font-size="12">ts：UTC 時間</text>
+  </g>
+</svg><figcaption><strong>架構圖｜同一個 22.5 °C 經三條協定路徑進入 Python 整合層</strong>：對應延伸範例的三段輸出：數值相同，但單位與品質放的位置不同。Modbus 要靠協定外的點位表，BACnet 由物件屬性提供，MQTT 則取決於專案自訂的資料契約；整合層要把三者轉成同一種點位。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 540" role="img" aria-labelledby="dg-ipf-title dg-ipf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-ipf-title">FLOAT32 點位讀出怪值時的判斷流程</title>
+  <desc id="dg-ipf-desc">對應延伸範例與現場案例。用功能碼 03 讀回兩個暫存器後，先依高字組在前解成 FLOAT32。若數值落在該點位的合理範圍，就採用並把字組順序記入點位表。若不合理，先試著交換兩個字組：設備低字組在前時原始值是 0000 41B4，直接解讀得到 2.357e-41，交換後才是 22.5，此時把字組順序寫進點位表。交換後仍不合理，就核對點位表的資料型別是否與設備手冊一致；不一致時更正型別與倍率，例如把 FLOAT32 的高字組 41B4 當成 INT16 乘 10 會讀成 1682.0。型別也一致仍不合理，才去核對位址是從 0 還是 1 起算、功能碼是否正確，並抓封包比對。最後用現場已知值比對一次，不要只憑數字看起來合理就結案。</desc>
+  <defs>
+    <marker id="dg-ipf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="120" y="14" width="300" height="40" rx="20" stroke="#3b82f6"/>
+    <rect class="dg-box" x="120" y="82" width="300" height="40" rx="6"/>
+    <path class="dg-box" d="M270,150 L420,182 L270,214 L120,182 Z"/>
+    <path class="dg-box" d="M270,244 L420,276 L270,308 L120,276 Z"/>
+    <path class="dg-box" d="M270,338 L420,370 L270,402 L120,370 Z"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="560" y="160" width="320" height="44" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="560" y="254" width="320" height="44" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="560" y="348" width="320" height="44" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="120" y="436" width="300" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ipf-arrow)">
+    <line x1="270" y1="54" x2="270" y2="78"/>
+    <line x1="270" y1="122" x2="270" y2="146"/>
+    <line x1="270" y1="214" x2="270" y2="240"/>
+    <line x1="270" y1="308" x2="270" y2="334"/>
+    <line x1="270" y1="402" x2="270" y2="432"/>
+    <line x1="420" y1="182" x2="556" y2="182"/>
+    <line x1="420" y1="276" x2="556" y2="276"/>
+    <line x1="420" y1="370" x2="556" y2="370"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="270" y="39" font-weight="700">FC03 讀回兩個暫存器</text>
+    <text x="270" y="107">依「高字組在前」解成 FLOAT32</text>
+    <text x="270" y="187">落在點位的合理範圍？</text>
+    <text x="270" y="281">交換兩個字組後合理？</text>
+    <text x="270" y="375">點位表型別與手冊一致？</text>
+    <text x="270" y="459" font-weight="700">核對位址起算（0 或 1）與功能碼</text>
+    <text x="270" y="480" font-size="12">抓封包比對原始位元組</text>
+    <text x="720" y="179" font-weight="700">採用</text>
+    <text x="720" y="196" font-size="12">字組順序記入點位表</text>
+    <text x="720" y="273" font-weight="700">設備低字組在前</text>
+    <text x="720" y="290" font-size="12">0000 41B4 讀成 2.357e-41，交換後是 22.5</text>
+    <text x="720" y="367" font-weight="700">更正型別與倍率</text>
+    <text x="720" y="384" font-size="12">把 FLOAT32 的 41B4 當 INT16×10 → 1682.0</text>
+    <text x="450" y="524" font-size="12">結案前用現場已知值（例如手持溫度計）比對一次，不要只憑「數字看起來合理」</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="440" y="175">是</text>
+    <text x="440" y="269">是</text>
+    <text x="440" y="363">否</text>
+    <text x="280" y="232">否</text>
+    <text x="280" y="326">否</text>
+    <text x="280" y="422">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜FLOAT32 點位讀出怪值時的判斷流程</strong>：對應現場案例「FLOAT32 讀出來是 2.357e-41」：先懷疑字組順序，再懷疑點位表的型別，最後才查位址與封包。1682.0 的情況見第 5 題。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：同一個數值在三種協定中的表示</h3><p>Modbus 示範 INT16 乘 10 與 FLOAT32 兩種常見做法，並展示字組順序弄反時的結果；BACnet 示範 REAL 的應用標籤編碼；MQTT 示範專案自訂的 JSON payload。</p><p><a class="button" download href="extensions/python_industrial_protocol_comparison_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;同一個「送風溫度 22.5 °C」在 Modbus、BACnet、MQTT 中的資料表示方式對照（標準函式庫）。&quot;&quot;&quot;
 import json
 import struct
 
@@ -1526,7 +1634,7 @@ MQTT payload（95 bytes）：{&quot;point&quot;: &quot;AHU1_SAT&quot;, &quot;val
 比較：
   Modbus  只有數值，單位與倍率要看點位表      2 或 4 bytes
   BACnet  物件自帶單位、狀態旗標與名稱       5 bytes（值本身）
-  MQTT    格式自訂，要寫進資料契約         95 bytes</code></pre><h3>工程現場案例：FLOAT32 讀出來是 2.357e-41</h3><p>整合新設備時，FLOAT32 點位讀出一個極小的數字，很多人第一反應是設備壞了。其實是字組順序：設備把低位字組放在前面，讀取端卻以高位字組在前解讀。範例重現了這個現象：22.5 被讀成 2.357e-41。</p><p>這也說明了協定之間的根本差異：Modbus 只傳數字，倍率、單位、字組順序全部依賴點位表；BACnet 物件自帶單位與狀態旗標；MQTT 則完全由專案定義。跨協定整合時，點位表或資料契約就是唯一的真相來源。</p><ol><li>Modbus 點位表為每個點位記錄資料型別、倍率、單位與字組順序。</li><li>新設備上線時用已知數值（例如面板顯示 22.5）驗證讀取結果。</li><li>BACnet 讀取時同時取 Present_Value、Units 與 Status_Flags。</li><li>MQTT payload 格式寫成文件與 JSON Schema，版本變更要有遷移計畫。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>本頁核對時常用 Python 協定套件版本：pymodbus 3.16.2、BAC0 2026.7.25、asyncua 2.1.0、paho-mqtt 2.2.0。BACnet 工程單位代碼依 ASHRAE 135 的 BACnetEngineeringUnits 列舉，degrees-celsius 為 62。 <a href="https://pypi.org/project/BAC0/">來源：PyPI：BAC0</a> <a href="https://pypi.org/project/pymodbus/">來源：PyPI：pymodbus</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>22.5 的 FLOAT32 是 0x41B40000。若設備同時交換字組與位元組，讀到的原始位元組順序是什麼？</p><details><summary>看解答</summary><p>位元組完全反轉：00 00 B4 41。常見的四種順序是 ABCD、CDAB（字組交換）、BADC（位元組交換）、DCBA（全部反轉），新設備上線時要逐一驗證。</p></details></li><li><p>INT16 乘 10 的做法，可表示的溫度範圍是多少？</p><details><summary>看解答</summary><p>INT16 為 −32,768 到 32,767，除以 10 為 −3,276.8 到 3,276.7 °C，精度 0.1 °C。若需要更高精度或更大範圍，要改用乘 100 或 FLOAT32，範圍與精度要一起考慮。</p></details></li><li><p>BACnet 的 0x44 標籤位元組代表什麼？</p><details><summary>看解答</summary><p>高 4 位元 4 是應用標籤編號（REAL），低 4 位元 4 是長度（4 bytes）。後面 41 B4 00 00 就是 IEEE 754 單精度的 22.5，BACnet 規定以 big-endian 傳送。</p></details></li><li><p>MQTT 的 payload 比 Modbus 大很多，在現場網路上會是問題嗎？</p><details><summary>看解答</summary><p>對一般乙太網路或 4G 通常不是問題，95 bytes 每秒一筆只有約 0.8 kbps。但在 LoRaWAN 等低頻寬網路就必須改用精簡格式（例如 CBOR 或固定欄位的二進位格式）。</p></details></li></ol></section><!-- extension:end -->
+  MQTT    格式自訂，要寫進資料契約         95 bytes</code></pre><h3>工程現場案例：FLOAT32 讀出來是 2.357e-41</h3><p>整合新設備時，FLOAT32 點位讀出一個極小的數字，很多人第一反應是設備壞了。其實是字組順序：設備把低位字組放在前面，讀取端卻以高位字組在前解讀。範例重現了這個現象：22.5 被讀成 2.357e-41。</p><p>這也說明了協定之間的根本差異：Modbus 只傳數字，倍率、單位、字組順序全部依賴點位表；BACnet 物件自帶單位與狀態旗標；MQTT 則完全由專案定義。跨協定整合時，點位表或資料契約就是唯一的真相來源。</p><ol><li>Modbus 點位表為每個點位記錄資料型別、倍率、單位與字組順序。</li><li>新設備上線時用已知數值（例如面板顯示 22.5）驗證讀取結果。</li><li>BACnet 讀取時同時取 Present_Value、Units 與 Status_Flags。</li><li>MQTT payload 格式寫成文件與 JSON Schema，版本變更要有遷移計畫。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>本頁核對時常用 Python 協定套件版本：pymodbus 3.16.2、BAC0 2026.7.25、asyncua 2.1.0、paho-mqtt 2.2.0。BACnet 工程單位代碼依 ASHRAE 135 的 BACnetEngineeringUnits 列舉，degrees-celsius 為 62。 <a href="https://pypi.org/project/BAC0/">來源：PyPI：BAC0</a> <a href="https://pypi.org/project/pymodbus/">來源：PyPI：pymodbus</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>22.5 的 FLOAT32 是 0x41B40000。若設備同時交換字組與位元組，讀到的原始位元組順序是什麼？</p><details><summary>看解答</summary><p>位元組完全反轉：00 00 B4 41。常見的四種順序是 ABCD、CDAB（字組交換）、BADC（位元組交換）、DCBA（全部反轉），新設備上線時要逐一驗證。</p></details></li><li><p>INT16 乘 10 的做法，可表示的溫度範圍是多少？</p><details><summary>看解答</summary><p>INT16 為 −32,768 到 32,767，除以 10 為 −3,276.8 到 3,276.7 °C，精度 0.1 °C。若需要更高精度或更大範圍，要改用乘 100 或 FLOAT32，範圍與精度要一起考慮。</p></details></li><li><p>BACnet 的 0x44 標籤位元組代表什麼？</p><details><summary>看解答</summary><p>高 4 位元 4 是應用標籤編號（REAL），低 4 位元 4 是長度（4 bytes）。後面 41 B4 00 00 就是 IEEE 754 單精度的 22.5，BACnet 規定以 big-endian 傳送。</p></details></li><li><p>MQTT 的 payload 比 Modbus 大很多，在現場網路上會是問題嗎？</p><details><summary>看解答</summary><p>對一般乙太網路或 4G 通常不是問題，95 bytes 每秒一筆只有約 0.8 kbps。但在 LoRaWAN 等低頻寬網路就必須改用精簡格式（例如 CBOR 或固定欄位的二進位格式）。</p></details></li><li><p>點位表把這個 FLOAT32 點誤登記成 INT16×10，讀取端只讀第一個暫存器，會顯示幾度？為什麼這種錯比 2.357e-41 更危險？</p><details><summary>看解答</summary><p>第一個暫存器是高字組 0x41B4，以有號 INT16 解讀是 16820，乘 0.1 得到 1682.0 °C（已實際執行驗證：<code>struct.unpack('&gt;h', bytes.fromhex('41b4'))[0] / 10</code>）。</p><p>2.357e-41 一看就不合理；1682.0 雖然也離譜，但換成其他點位（例如壓力或流量）時，錯誤的值可能剛好落在看似合理的範圍內，告警與趨勢都不會發現。驗收時要用現場已知值比對，並在點位表中同時記錄資料型別、暫存器數量與字組順序。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>

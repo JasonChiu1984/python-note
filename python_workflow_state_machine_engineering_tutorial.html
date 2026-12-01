@@ -164,14 +164,18 @@ def main() -&gt; None:
     engine.apply(delayed, "validate", operator="qa")
     engine.apply(delayed, "approve", operator="lead")
     engine.enforce_timeout(delayed, operator="system", reason="deadline exceeded")
+    expired_state = delayed.state
+    engine.apply(delayed, "manual_review", operator="ops", reason="deadline exceeded")
 
     completed = engine.audit_report(success)
     compensated = engine.audit_report(failed)
     expired = engine.audit_report(delayed)
     assert completed["state"] == "completed"
     assert compensated["state"] == "compensated"
-    assert expired["state"] == "expired"
-    print("workflow state machine smoke passed: transition + compensation + timeout + audit")
+    assert expired_state == "expired"
+    assert expired["state"] == "manual_review"
+    assert [record["event"] for record in expired["history"]][-2:] == ["timeout", "manual_review"]
+    print("workflow state machine smoke passed: transition + compensation + timeout + manual review + audit")
 
 
 if __name__ == "__main__":
@@ -243,7 +247,8 @@ class WorkflowEngine:
         reason: str = "",
         step_increment: int = 1,
     ) -&gt; WorkflowInstance:
-        if instance.state == "expired":
+        # An expired workflow only accepts the manual-review handoff.
+        if instance.state == "expired" and event != "manual_review":
             raise WorkflowTimeoutError(f"workflow {instance.workflow_id} already expired")
         if event == "approve" and not instance.payload_ready:
             raise InvalidTransitionError("payload is not ready for approval")
@@ -271,7 +276,8 @@ class WorkflowEngine:
         return instance
 
     def enforce_timeout(self, instance: WorkflowInstance, *, operator: str, reason: str) -&gt; WorkflowInstance:
-        if instance.state in {"completed", "compensated", "manual_review"}:
+        # Already-expired workflows are left alone so a repeated check adds no record.
+        if instance.state in {"completed", "compensated", "manual_review", "expired"}:
             return instance
         if instance.step &lt; self.config.timeout_step:
             return instance
@@ -361,6 +367,21 @@ class WorkflowStateMachineEngineeringTests(unittest.TestCase):
         with self.assertRaises(WorkflowTimeoutError):
             self.engine.apply(flow, "execute_success", operator="runner")
 
+    def test_expired_workflow_hands_off_to_manual_review(self) -&gt; None:
+        flow = self.engine.start("wf-006", payload_ready=True)
+        self.engine.apply(flow, "validate", operator="qa")
+        self.engine.apply(flow, "approve", operator="lead")
+        self.engine.enforce_timeout(flow, operator="system", reason="deadline exceeded")
+        self.engine.enforce_timeout(flow, operator="system", reason="deadline exceeded")
+        self.engine.apply(flow, "manual_review", operator="ops", reason="call site engineer")
+        report = self.engine.audit_report(flow)
+        self.assertEqual(report["state"], "manual_review")
+        self.assertEqual(report["manual_review_reason"], "call site engineer")
+        self.assertEqual(
+            [record["event"] for record in report["history"]],
+            ["validate", "approve", "timeout", "manual_review"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -372,7 +393,133 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>流程失控時先看 transition history</h2><p>多數問題來自狀態規則不集中、逾時缺位或人工交接不清楚。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓 audit evidence 進更新紀錄與 release note</h2><p>下一位工程師要能從記錄知道流程怎麼走、在哪裡失敗、怎麼補償。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁介紹轉移表與補償。本節以 BAS 常見的批次操作為例：一次調整多台冰機的設定點，其中一台離線時，已改過的設備要依相反順序回復，最後狀態要能從日誌完整還原。</p><h3>可實跑範例：多設備設定點變更與補償</h3><p>TRANSITIONS 是唯一允許的狀態轉移；任何不在表內的事件都會被拒絕。寫入前記錄每台設備的舊值，失敗時依相反順序回寫，這就是 Saga 模式的補償。</p><p><a class="button" download href="extensions/python_workflow_state_machine_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多台設備設定點變更的工作流：狀態轉移表、逾時、部分失敗時依相反順序補償（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁介紹轉移表與補償。本節以 BAS 常見的批次操作為例：一次調整多台冰機的設定點，其中一台離線時，已改過的設備要依相反順序回復，最後狀態要能從日誌完整還原。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-labelledby="dg-wfs-title dg-wfs-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wfs-title">Workflow 的轉移表 TRANSITIONS</title>
+  <desc id="dg-wfs-desc">工作流從 draft 開始，approve 事件進入 approved，apply 事件進入 applying。applying 收到 all_ok 進入終點 done；收到 failed 進入 compensating，依相反順序回寫舊值後以 rolled_back 事件進入終點 rolled_back。轉移表只有這五筆，其他任何狀態與事件的組合都會讓 fire() 丟出 ValueError，狀態與日誌都不改變，例如 draft 收到 apply、done 收到 approve。下方為實際執行結果：全部在線時三台設定點都變成 7.5；CH-03 離線時補償 CH-02、CH-01，三台都回到 7.0。</desc>
+  <defs>
+    <marker id="dg-wfs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="22" cy="90" r="8" fill="currentColor"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="50" y="62" width="150" height="56" rx="24"/>
+    <rect class="dg-box" x="270" y="62" width="150" height="56" rx="24"/>
+    <rect class="dg-blue" x="490" y="62" width="150" height="56" rx="24" stroke="#3b82f6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-green" x="720" y="62" width="160" height="56" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="726" y="68" width="148" height="44" rx="19" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="490" y="212" width="150" height="56" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="720" y="212" width="160" height="56" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-orange" x="726" y="218" width="148" height="44" rx="19" stroke="#e07b1f"/>
+    <rect class="dg-red" x="20" y="182" width="400" height="104" rx="8" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="20" y="326" width="420" height="124" rx="6"/>
+    <rect class="dg-box" x="460" y="326" width="420" height="124" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wfs-arrow)">
+    <line x1="30" y1="90" x2="48" y2="90"/>
+    <line x1="200" y1="90" x2="268" y2="90"/>
+    <line x1="420" y1="90" x2="488" y2="90"/>
+    <line x1="640" y1="90" x2="718" y2="90"/>
+    <line x1="565" y1="118" x2="565" y2="210"/>
+    <line x1="640" y1="240" x2="718" y2="240"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="125" y="95" font-weight="700">draft</text>
+    <text x="345" y="95" font-weight="700">approved</text>
+    <text x="565" y="86" font-weight="700">applying</text>
+    <text x="565" y="104" font-size="12">逐台記舊值再寫入</text>
+    <text x="800" y="86" font-weight="700">done</text>
+    <text x="800" y="102" font-size="12">終點：全部套用</text>
+    <text x="565" y="236" font-weight="700">compensating</text>
+    <text x="565" y="254" font-size="12">reversed(applied)</text>
+    <text x="800" y="236" font-weight="700">rolled_back</text>
+    <text x="800" y="252" font-size="12">終點：全部回復</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="235" y="80">approve</text>
+    <text x="455" y="80">apply</text>
+    <text x="679" y="80">all_ok</text>
+    <text x="679" y="230">rolled_back</text>
+  </g>
+  <text x="575" y="170" font-size="12" fill="#d64545">failed（任一台逾時）</text>
+  <g fill="currentColor" font-size="12">
+    <text x="36" y="206" font-weight="700" font-size="13" fill="#d64545">不在表內的（狀態, 事件）</text>
+    <text x="36" y="230">fire() 丟出 ValueError，</text>
+    <text x="36" y="250">self.state 與 self.log 都不改變</text>
+    <text x="36" y="272">例：draft + apply、done + approve</text>
+    <text x="36" y="350" font-weight="700" font-size="13">實測：全部在線</text>
+    <text x="36" y="374">CH-01、CH-02、CH-03 依序 7.0 → 7.5</text>
+    <text x="36" y="396">applying --all_ok--&gt; done</text>
+    <text x="36" y="418">設定點：三台都是 7.5</text>
+    <text x="476" y="350" font-weight="700" font-size="13">實測：CH-03 離線</text>
+    <text x="476" y="374">CH-01、CH-02 已改成 7.5，CH-03 寫入逾時</text>
+    <text x="476" y="396">補償順序：CH-02 → CH-01（相反順序）</text>
+    <text x="476" y="418">設定點：三台都回到 7.0</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜Workflow 的轉移表 TRANSITIONS</strong>：五條箭頭就是 TRANSITIONS 的五筆資料；表外的組合一律由 fire() 拒絕，且在修改 state 與 log 之前就丟出 ValueError。下方兩組結果取自範例的實際輸出。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-labelledby="dg-wfq-title dg-wfq-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-wfq-title">CH-03 離線時的寫入與補償順序</title>
+  <desc id="dg-wfq-desc">Workflow 依計畫順序處理三台冰機。先讀 CH-01 的舊值 7.0、寫入 7.5，把（CH-01, 7.0）加進 applied；CH-02 同樣處理。輪到 CH-03 時偵測到離線，視為寫入逾時，Workflow 觸發 failed 進入 compensating。接著依 reversed(applied) 先把 CH-02 回寫 7.0，再把 CH-01 回寫 7.0，最後觸發 rolled_back。CH-03 從未被寫入，所以不需要補償。範例以 offline 旗標模擬逾時，沒有真的送出請求。</desc>
+  <defs>
+    <marker id="dg-wfq-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="40" y="20" width="180" height="48" rx="6"/>
+    <rect class="dg-box" x="340" y="20" width="140" height="48" rx="6"/>
+    <rect class="dg-box" x="530" y="20" width="140" height="48" rx="6"/>
+  </g>
+  <rect class="dg-red" x="720" y="20" width="140" height="48" rx="6" stroke="#d64545" stroke-width="1.5" fill="none"/>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" fill="none">
+    <line x1="130" y1="68" x2="130" y2="262"/>
+    <line x1="130" y1="318" x2="130" y2="440"/>
+    <line x1="410" y1="68" x2="410" y2="500"/>
+    <line x1="600" y1="68" x2="600" y2="500"/>
+    <line x1="790" y1="68" x2="790" y2="500"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="130" y="42" font-weight="700">Workflow</text>
+    <text x="130" y="59" font-size="12">applied = []</text>
+    <text x="410" y="49" font-weight="700">CH-01</text>
+    <text x="600" y="49" font-weight="700">CH-02</text>
+    <text x="790" y="42" font-weight="700">CH-03</text>
+    <text x="790" y="59" font-size="12">offline = True</text>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-wfq-arrow)">
+    <line x1="130" y1="112" x2="408" y2="112"/>
+    <line x1="130" y1="168" x2="598" y2="168"/>
+  </g>
+  <line x1="130" y1="224" x2="788" y2="224" class="dg-line-red" stroke="#d64545" stroke-width="1.5" marker-end="url(#dg-wfq-arrow)"/>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="1.5" fill="none" marker-end="url(#dg-wfq-arrow)">
+    <line x1="130" y1="358" x2="598" y2="358"/>
+    <line x1="130" y1="414" x2="408" y2="414"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-orange" x="60" y="262" width="260" height="56" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="60" y="440" width="260" height="48" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="146" y="104">① 舊值 7.0 → 寫入 7.5</text>
+    <text x="146" y="130">applied = [(CH-01, 7.0)]</text>
+    <text x="420" y="160">② 舊值 7.0 → 寫入 7.5</text>
+    <text x="420" y="186">applied 再加 (CH-02, 7.0)</text>
+    <text x="146" y="346">④ 補償 CH-02 → 回復 7.0</text>
+    <text x="146" y="402">⑤ 補償 CH-01 → 回復 7.0</text>
+    <text x="620" y="402">CH-03 從未被寫入，</text>
+    <text x="620" y="420">不在 applied，不用補償</text>
+  </g>
+  <text x="610" y="216" font-size="12" fill="#d64545">③ 寫入逾時（離線）</text>
+  <g fill="currentColor" font-size="12">
+    <text x="74" y="284" font-weight="700" font-size="13">fire("failed")</text>
+    <text x="74" y="305">applying → compensating</text>
+    <text x="74" y="461" font-weight="700" font-size="13">fire("rolled_back")</text>
+    <text x="74" y="480">三台設定點都是 7.0</text>
+  </g>
+</svg><figcaption><strong>序列圖｜CH-03 離線時的寫入與補償順序</strong>：對應 run() 的迴圈：每台先記 (設備, 舊值) 再寫入，失敗時走 reversed(applied)。範例用 offline 旗標模擬逾時；實際寫入要設定逾時，且補償寫入本身也可能失敗（見現場案例第 4 步）。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：多設備設定點變更與補償</h3><p>TRANSITIONS 是唯一允許的狀態轉移；任何不在表內的事件都會被拒絕。寫入前記錄每台設備的舊值，失敗時依相反順序回寫，這就是 Saga 模式的補償。</p><p><a class="button" download href="extensions/python_workflow_state_machine_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多台設備設定點變更的工作流：狀態轉移表、逾時、部分失敗時依相反順序補償（標準函式庫）。&quot;&quot;&quot;
 
 TRANSITIONS = {
     (&quot;draft&quot;, &quot;approve&quot;): &quot;approved&quot;,
@@ -447,7 +594,7 @@ applying --failed--&gt; compensating
   補償 CH-01 → 回復 7.0
 compensating --rolled_back--&gt; rolled_back
 設定點： {&#x27;CH-01&#x27;: 7.0, &#x27;CH-02&#x27;: 7.0, &#x27;CH-03&#x27;: 7.0}
-非法轉移： 狀態 draft 不接受事件 apply</code></pre><h3>工程現場案例：批次調整設定點，一半成功一半失敗</h3><p>某冰水廠在尖峰前要把三台冰機的出水溫度從 7.0 °C 調到 7.5 °C。第三台因通訊中斷寫入失敗，操作人員沒注意到，結果兩台 7.5 °C、一台 7.0 °C，負載分配失衡，7.0 °C 那台長時間滿載。</p><p>以工作流處理後，任何一台失敗都會進入 compensating 狀態，依相反順序把已修改的設備改回 7.0 °C，最終狀態 rolled_back，三台一致；同時日誌記錄每一步，值班人員可以清楚知道發生了什麼，排除通訊問題後再重新執行。</p><ol><li>把批次操作拆成明確的狀態與事件，寫成轉移表並放進版本控制。</li><li>寫入前讀取並記錄每台設備的現值，作為補償依據。</li><li>每台設備的寫入設定逾時，逾時視為失敗並觸發補償。</li><li>補償本身也可能失敗，要有告警與人工處理流程，並把狀態持久化以便重啟後繼續。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>範例只用標準函式庫。需要持久化與重試的工作流可考慮 Temporal、Prefect 等平台，或 transitions 等狀態機套件；不論工具為何，轉移表、補償與冪等這三件事都要明確設計。 <a href="https://docs.python.org/3/library/enum.html">來源：Python 文件：enum（狀態常數建議用 Enum）</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼補償要依相反順序進行？</p><details><summary>看解答</summary><p>後執行的步驟可能依賴先執行的結果（例如先開閥再啟泵），回復時要先撤銷後面的步驟。對設定點這類獨立操作順序影響較小，但統一採相反順序能避免在有依賴的情境出錯。</p></details></li><li><p>若 CH-01 離線（第一台就失敗），補償會做哪些事？</p><details><summary>看解答</summary><p>applied 是空的，沒有設備需要回復，狀態直接 applying → compensating → rolled_back。可把 offline 改成 CH-01 驗證。</p></details></li><li><p>範例的狀態只存在記憶體中。程式在 compensating 途中崩潰，重啟後會怎樣？要怎麼改？</p><details><summary>看解答</summary><p>重啟後不知道哪些設備已回復，可能留下不一致的設定點。應在每次狀態轉移與每台設備寫入後持久化（例如寫入 SQLite），重啟時從最後狀態繼續補償。</p></details></li><li><p>把狀態從字串改成 Enum 有什麼好處？</p><details><summary>看解答</summary><p>拼錯狀態名稱會在載入時就報錯，而不是在執行到那一行才發現；IDE 與型別檢查器也能協助補全與檢查轉移表的鍵。</p></details></li></ol></section><!-- extension:end -->
+非法轉移： 狀態 draft 不接受事件 apply</code></pre><h3>工程現場案例：批次調整設定點，一半成功一半失敗</h3><p>某冰水廠在尖峰前要把三台冰機的出水溫度從 7.0 °C 調到 7.5 °C。第三台因通訊中斷寫入失敗，操作人員沒注意到，結果兩台 7.5 °C、一台 7.0 °C，負載分配失衡，7.0 °C 那台長時間滿載。</p><p>以工作流處理後，任何一台失敗都會進入 compensating 狀態，依相反順序把已修改的設備改回 7.0 °C，最終狀態 rolled_back，三台一致；同時日誌記錄每一步，值班人員可以清楚知道發生了什麼，排除通訊問題後再重新執行。</p><ol><li>把批次操作拆成明確的狀態與事件，寫成轉移表並放進版本控制。</li><li>寫入前讀取並記錄每台設備的現值，作為補償依據。</li><li>每台設備的寫入設定逾時，逾時視為失敗並觸發補償。</li><li>補償本身也可能失敗，要有告警與人工處理流程，並把狀態持久化以便重啟後繼續。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>範例只用標準函式庫。需要持久化與重試的工作流可考慮 Temporal、Prefect 等平台，或 transitions 等狀態機套件；不論工具為何，轉移表、補償與冪等這三件事都要明確設計。 <a href="https://docs.python.org/3/library/enum.html">來源：Python 文件：enum（狀態常數建議用 Enum）</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼補償要依相反順序進行？</p><details><summary>看解答</summary><p>後執行的步驟可能依賴先執行的結果（例如先開閥再啟泵），回復時要先撤銷後面的步驟。對設定點這類獨立操作順序影響較小，但統一採相反順序能避免在有依賴的情境出錯。</p></details></li><li><p>若 CH-01 離線（第一台就失敗），補償會做哪些事？</p><details><summary>看解答</summary><p>applied 是空的，沒有設備需要回復，狀態直接 applying → compensating → rolled_back。可把 offline 改成 CH-01 驗證。</p></details></li><li><p>範例的狀態只存在記憶體中。程式在 compensating 途中崩潰，重啟後會怎樣？要怎麼改？</p><details><summary>看解答</summary><p>重啟後不知道哪些設備已回復，可能留下不一致的設定點。應在每次狀態轉移與每台設備寫入後持久化（例如寫入 SQLite），重啟時從最後狀態繼續補償。</p></details></li><li><p>把狀態從字串改成 Enum 有什麼好處？</p><details><summary>看解答</summary><p>拼錯狀態名稱會在載入時就報錯，而不是在執行到那一行才發現；IDE 與型別檢查器也能協助補全與檢查轉移表的鍵。</p></details></li><li><p>把離線設備改成 CH-02（第二台），日誌會出現哪幾行補償？CH-03 會被寫入嗎？</p><details><summary>看解答</summary><p>實際執行結果：CH-01 7.0 → 7.5 之後，CH-02 寫入逾時，applying --failed--&gt; compensating，接著只有一行「補償 CH-01 → 回復 7.0」，然後 rolled_back。迴圈在失敗時就 return，CH-03 不會被寫入；三台最後都是 7.0。補償的範圍只取決於 applied，而不是整份計畫。</p></details></li><li><p>一個已經 done 的 Workflow 再呼叫 fire("approve") 會怎樣？如果要讓同一批變更重跑，應該怎麼做？</p><details><summary>看解答</summary><p>會丟出 ValueError：「狀態 done 不接受事件 approve」，state 仍是 done、log 不增加。終點狀態不應該再被重新啟用，重跑要建立新的 Workflow（新的執行編號），並在日誌中連結到前一次執行，才能分辨兩次各改了什麼。</p></details></li><li><p>範例專案的 WorkflowEngine 設 timeout_step=2。一個流程依序 validate、approve、execute_fail（reason="device busy"），補償前排程呼叫了 enforce_timeout()。這時狀態是什麼？還能 compensate 嗎？要怎麼交接？</p><details><summary>看解答</summary><p>execute_fail 後 step 為 3，failed 不在 enforce_timeout() 的略過集合中，所以狀態變成 expired。之後 <code>apply(flow, "compensate", ...)</code> 會丟出 WorkflowTimeoutError，只剩 <code>apply(flow, "manual_review", operator="ops", reason=...)</code> 可用；最終狀態 manual_review、compensation_count 為 0，歷程為 validate → approve → execute_fail → timeout → manual_review（已實際執行驗證）。</p><p>這代表已經對設備做過的預約或寫入還沒有回復，接手的人要依歷程手動補償。若希望失敗後一定先補償，可把 failed 也加進略過集合，或給補償另設較長的期限；但補償本身也可能卡住，所以仍需要逾時與人工接手。修正前的範例在 expired 時連 manual_review 都會被拒絕，流程會永遠停在 expired。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -460,7 +607,7 @@ compensating --rolled_back--&gt; rolled_back
       architecture: [
         ["architecture-transition", "Architecture", "transition table 先定義", "先寫 from_state、event、to_state，程式才不會散掉。", "(validated, approve) -> approved", "transition ownership is clear."],
         ["architecture-guard", "Architecture", "guard 保護流程前置條件", "payload 未就緒時不能核准，避免狀態提前前進。", "payload_ready == True", "invariant stays enforced."],
-        ["architecture-timeout", "Architecture", "timeout 與 manual review 要配套", "逾時不是卡死，而是進入可交接的人工接手狀態。", "expired -> manual_review", "operator path is defined."]
+        ["architecture-timeout", "Architecture", "timeout 與 manual review 要配套", "逾時不是卡死，而是進入可交接的人工接手狀態。範例中 expired 只接受 manual_review 事件，其他事件一律丟出 WorkflowTimeoutError。", "engine.apply(flow, \"manual_review\", operator=\"ops\", reason=...)", "operator path is defined."]
       ],
       setup: [
         ["setup-engine", "Setup", "本機先用小型 engine 驗規則", "先把 transition、timeout 與 compensation 驗清楚，不必一開始就引入外部流程引擎。", "WorkflowEngine", "core behavior is testable."],
@@ -469,17 +616,17 @@ compensating --rolled_back--&gt; rolled_back
       ],
       configuration: [
         ["config-operator", "Configuration", "transition 要帶 operator", "沒有操作者與原因，流程異常時無法交接。", "\"operator\": \"lead\"", "responsibility is explicit."],
-        ["config-timeout", "Configuration", "timeout 門檻要明文", "deadline 不清楚，逾時就只會變成人工猜測。", "timeout_step = 3", "timeout policy is bounded."],
+        ["config-timeout", "Configuration", "timeout 門檻要明文", "deadline 不清楚，逾時就只會變成人工猜測。範例的 timeout_step 是「已發生幾次轉移」的門檻，方便測試；正式系統要保存實際期限時間（UTC），由排程定期呼叫 enforce_timeout()。", "timeout_step = 3", "timeout policy is bounded."],
         ["config-compensation", "Configuration", "補償路徑不能臨時想", "fail 後要明確知道誰能 compensate、補什麼、留下哪些證據。", "failed -> compensated", "rollback scope is explicit."]
       ],
       example: [
         ["example-guard", "Example", "guard 會阻擋非法核准", "payload 未就緒時，approve 事件應直接被拒絕。", "InvalidTransitionError", "unsafe advance is blocked."],
-        ["example-timeout", "Example", "流程逾時會進 expired", "超過 deadline 後應停止正常執行，改走人工接手流程。", "event=\"timeout\"", "expired path is visible."],
+        ["example-timeout", "Example", "流程逾時會進 expired", "超過 deadline 後應停止正常執行，改走人工接手流程。重複檢查已逾時的流程不會再新增 timeout 紀錄。", "event=\"timeout\"", "expired path is visible."],
         ["example-compensate", "Example", "失敗後要能補償", "execute_fail 後應能走 compensate，並留下補償次數與歷程。", "compensation_count = 1", "rollback is auditable."]
       ],
       verification: [
         ["verify-compile", "Verification", "先跑 py_compile", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/workflow_state_machine_engineering/*.py scripts/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "單元測試覆蓋 transition / guard / timeout", "至少要驗 happy path、guard、非法轉移、compensation 與 timeout。", "python3 -m unittest discover -s tests -v", "workflow regressions are caught."],
+        ["verify-unit", "Verification", "單元測試覆蓋 transition / guard / timeout", "至少要驗 happy path、guard、非法轉移、compensation、timeout，以及逾時後交給 manual review。測試從 src 匯入套件，須設定 PYTHONPATH=src。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "Ran 6 tests … OK"],
         ["verify-smoke", "Verification", "smoke script 要印固定成功訊息", "讓 release note 可直接引用，不依賴人工拼接輸出。", "workflow state machine smoke passed", "publication result is stable."]
       ],
       troubleshooting: [

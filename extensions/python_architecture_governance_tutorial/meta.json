@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明 ADR、ownership 與邊界規則。本節把「分層之間不可反向依賴」寫成可以放進 CI 的檢查：用 ast 讀出每個檔案的 import，比對允許表。",
  "example_title": "分層 import 規則檢查器",
  "example_desc": "ALLOWED 定義每一層可以依賴的下層；domain 不能依賴任何其他層。程式只剖析不執行，所以可以在沒有安裝相依套件的 CI 環境中執行。範例的檔案內容是內嵌字串，實際使用時改成讀取專案目錄。",
@@ -45,6 +45,28 @@
   {
    "q": "相對匯入 from ..adapters import modbus 會被正確判斷嗎？",
    "a": "<p>不會。ImportFrom 的 module 是 'adapters'，level 為 2，layer_of() 無法辨識。完整實作要依檔案所在套件與 level 換算成絕對模組名稱。</p>"
+  },
+  {
+   "q": "把 alarm.py 改寫成 from bms import adapters（之後用 adapters.modbus.read_register 呼叫），檢查器還抓得到 domain 的違規嗎？",
+   "a": "<p>抓不到。實際執行後只剩 bms/services/report.py:2 一筆。這個 ImportFrom 的 module 是 'bms'，只有一段，layer_of() 回傳 None，被當成專案外的模組略過；直接寫 import bms 也一樣。依賴其實還在，只是換了寫法就繞過檢查。修正方式：ImportFrom 時把 module 與每個 alias.name 組成完整名稱（bms.adapters）再判斷；或把「以 bms 開頭卻判斷不出層」的名稱另外列為需要人工確認。這類邊角也是大型專案改用 import-linter 的原因。</p>"
+  },
+  {
+   "q": "回到本頁的範例專案（範例程式碼/architecture_governance）。舊版 _validate_deprecations() 只檢查 replacement 與 sunset_date 有沒有填。若 deprecations.json 的 sunset_date 仍是 2026-08-31，在 2026-11-30 執行閘道，舊版與修正後各得到什麼結果？",
+   "a": "實際執行：舊版回傳 governance_passed 為 True，報告照常寫出，看不出舊介面已過期三個月。修正後拋出 GovernanceError：Deprecation legacy_gateway.run is past sunset_date 2026-08-31 by 91 days and legacy_gateway is still present；smoke 腳本結束碼為 1，也不會覆寫既有報告。只有日期欄位、沒有拿檢查當天去比對，deprecation 等於沒有期限。修正方式有兩種：把 legacy_gateway 從模組圖移除（完成淘汰），或像範例的 ADR-003 寫下延期理由與新日期。測試要固定 as_of，結果才不會隨日曆改變。"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "architecture",
+   "title": "四層依賴方向與範例抓到的兩個反向依賴",
+   "file": "diagram-layers-arch.svg",
+   "caption": "四層與允許方向就是範例的 ALLOWED；每層方框內的箭頭是 FILES 實際寫的 import。紅色虛線是 violations() 的兩筆輸出：services/report.py:2 匯入 bms.app.cli、domain/alarm.py:1 匯入 bms.adapters.modbus，都是下層依賴上層。"
+  },
+  {
+   "kind": "flow",
+   "title": "violations() 對每一個 import 的判斷順序",
+   "file": "diagram-check-flow.svg",
+   "caption": "三個菱形依序對應程式中的 layer_of() 結果、target != here 與 target not in ALLOWED[here]。橘色分支是 layer_of() 回傳 None 的情況：相對匯入（練習 4）與 from bms import adapters（練習 5）都會在這裡被略過。"
   }
  ]
 }

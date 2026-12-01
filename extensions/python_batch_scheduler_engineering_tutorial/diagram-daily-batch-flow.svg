@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" role="img" aria-labelledby="dg-bsf-title dg-bsf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-bsf-title">一次日批次的執行流程</title>
+  <desc id="dg-bsf-desc">排程器以 UTC 觸發，決定要處理的當地日期，例如紐約 2026 年 11 月 1 日。day_window() 以當地午夜到隔天當地午夜為一天，轉成 UTC 是 11 月 1 日 04:00 到 11 月 2 日 05:00，長度 25 小時，用這個 UTC 範圍查詢資料。接著檢查批次鍵 site-a/daily-kwh/2026-11-01 是否已存在：已存在就略過，這是冪等；不存在就寫入 18240.5 並記錄實際小時數。右側兩個反例：若在當地 02:30 觸發，3 月 8 日不存在、11 月 1 日 01:30 出現兩次；若把 start 轉成 UTC 再加 24 小時，視窗結束在 11 月 1 日 23:00 EST，當天少算 1 小時、隔天多算 1 小時。</desc>
+  <defs>
+    <marker id="dg-bsf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="40" y="20" width="460" height="52" rx="6"/>
+    <rect class="dg-box" x="40" y="108" width="460" height="52" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="40" y="196" width="460" height="92" rx="6" stroke="#3b82f6"/>
+    <polygon class="dg-orange" points="270,326 490,376 270,426 50,376" stroke="#e07b1f"/>
+    <rect class="dg-green" x="40" y="490" width="200" height="72" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-green" x="300" y="490" width="200" height="72" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="560" y="20" width="320" height="104" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+    <rect class="dg-red" x="560" y="196" width="320" height="124" rx="6" stroke="#d64545" stroke-dasharray="6 4"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-bsf-arrow)">
+    <line x1="270" y1="72" x2="270" y2="106"/>
+    <line x1="270" y1="160" x2="270" y2="194"/>
+    <line x1="270" y1="288" x2="270" y2="324"/>
+    <polyline points="130,398 130,488"/>
+    <polyline points="410,398 410,488"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#dg-bsf-arrow)">
+    <line x1="558" y1="46" x2="502" y2="46"/>
+    <line x1="558" y1="242" x2="502" y2="242"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="270" y="43" font-weight="700">① 排程器以 UTC 觸發</text>
+    <text x="270" y="62" font-size="12">不用當地 02:30 這類可能不存在或重複的時刻</text>
+    <text x="270" y="131" font-weight="700">② 決定當地日期 d</text>
+    <text x="270" y="150" font-size="12">例：2026-11-01，America/New_York</text>
+    <text x="270" y="219" font-weight="700">③ day_window(d, tz)</text>
+    <text x="270" y="240" font-size="12">start = 11-01 00:00 EDT，end = 11-02 00:00 EST</text>
+    <text x="270" y="259" font-size="12">轉 UTC：11-01 04:00Z → 11-02 05:00Z</text>
+    <text x="270" y="278" font-size="12">長度 25 小時；用這個 UTC 範圍查資料</text>
+    <text x="270" y="370" font-weight="700">④ 批次鍵已存在？</text>
+    <text x="270" y="390" font-size="12">site-a/daily-kwh/2026-11-01</text>
+    <text x="140" y="518" font-weight="700">是：略過</text>
+    <text x="140" y="540" font-size="12">重跑或補跑不重複寫入</text>
+    <text x="400" y="518" font-weight="700">否：寫入 18240.5</text>
+    <text x="400" y="540" font-size="12">同時記錄 hours = 25</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="118" y="450">是</text>
+    <text x="420" y="450">否</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="576" y="44" font-weight="700" font-size="13" fill="#d64545">反例：以當地 02:30 觸發</text>
+    <text x="576" y="68">紐約 3 月 8 日 02:00 直接跳到 03:00，</text>
+    <text x="576" y="88">02:30 不存在；11 月 1 日 01:30 出現兩次。</text>
+    <text x="576" y="108">排程器可能跳過、延後或執行兩次。</text>
+    <text x="576" y="220" font-weight="700" font-size="13" fill="#d64545">反例：start 轉 UTC 再加 24 小時</text>
+    <text x="576" y="244">11-01 04:00Z + 24 h = 11-02 04:00Z</text>
+    <text x="576" y="264">＝ 11-01 23:00 EST，視窗缺最後 1 小時，</text>
+    <text x="576" y="284">那 1 小時被算進隔天。</text>
+    <text x="576" y="306">紐約 3 月 8 日則相反：23 小時的日子多切 1 小時。</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="560" y="372" font-weight="700" font-size="13">實測視窗長度（day_window）</text>
+    <text x="560" y="396">紐約 2026-03-07：24 小時</text>
+    <text x="560" y="418">紐約 2026-03-08：23 小時</text>
+    <text x="560" y="440">紐約 2026-11-01：25 小時</text>
+    <text x="560" y="462">台北 2026-03-08：24 小時（無夏令時間）</text>
+  </g>
+</svg>

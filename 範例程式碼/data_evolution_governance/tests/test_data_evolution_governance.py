@@ -48,6 +48,50 @@ class DataEvolutionGovernanceTests(unittest.TestCase):
         self.assertEqual(payload["manifest"]["to_version"], 2)
         self.assertTrue(payload["summary"]["rollback_validated"])
 
+    def test_partial_run_keeps_unprocessed_records(self) -> None:
+        records = sample_records()
+        output, _ = backfill_records(records, checkpoint=Checkpoint(), stop_after=2)
+        self.assertEqual(len(output), len(records))
+        self.assertIs(output[2], records[2])
+
+    def test_already_current_records_are_not_counted_as_upgraded(self) -> None:
+        _, summary = backfill_records(sample_records())
+        self.assertEqual((summary.upgraded, summary.already_current), (2, 1))
+
+    def test_missing_or_invalid_record_id_is_drift(self) -> None:
+        bad = [
+            {"device_id": "x", "timestamp": "t", "value": 1.0},
+            {"record_id": "A-7", "device_id": "x", "timestamp": "t", "value": 1.0},
+        ]
+        _, summary = backfill_records(bad)
+        self.assertEqual((summary.skipped, summary.drifted), (0, 2))
+
+    def test_resume_retries_drifted_ids(self) -> None:
+        records = [{**drift_record(), "record_id": 1}, sample_records()[1]]
+        checkpoint = Checkpoint()
+        _, first = backfill_records(records, checkpoint=checkpoint)
+        self.assertEqual((first.drifted, checkpoint.drifted_ids), (1, [1]))
+        _, second = backfill_records(records, checkpoint=checkpoint)
+        self.assertEqual((second.drifted, second.skipped), (1, 1))
+        fixed = [{**records[0], "device_id": "boiler-09"}, records[1]]
+        _, third = backfill_records(fixed, checkpoint=checkpoint)
+        self.assertEqual((third.upgraded, third.drifted, checkpoint.drifted_ids), (1, 0, []))
+
+    def test_v2_without_severity_is_drift(self) -> None:
+        payload = {**sample_records()[2], "record_id": 4, "severity": " "}
+        _, summary = backfill_records([payload])
+        self.assertEqual(summary.drifted, 1)
+        self.assertFalse(summary.rollback_validated)
+
+    def test_report_blocks_contract_when_drifted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, summary = backfill_records(sample_records() + [drift_record()])
+            report = write_migration_report(
+                Path(tmpdir) / "r.json", manifest=sample_manifest(), summary=summary, preflight_issues=[]
+            )
+        self.assertEqual(report["summary"]["drifted"], 1)
+        self.assertFalse(report["contract_ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

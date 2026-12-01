@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 REQUIRED_COLUMNS = {"order_id", "customer_id", "country", "created_at", "amount"}
+# 時間戳記結尾必須是 Z 或 ±HH:MM／±HHMM；沒有偏移量的本地時間不能當作 UTC。
+_EXPLICIT_OFFSET = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$")
+
+
+def _csv_rows(mask: pd.Series) -> list[int]:
+    """把 DataFrame 列位置換成 CSV 行號（表頭是第 1 行）。"""
+    return [int(position) + 2 for position in mask.to_numpy().nonzero()[0]]
 
 
 def load_orders(csv_path: Path) -> pd.DataFrame:
@@ -19,6 +27,7 @@ def load_orders(csv_path: Path) -> pd.DataFrame:
             "order_id": "string",
             "customer_id": "string",
             "country": "string",
+            "created_at": "string",
             "amount": "float64",
         },
     )
@@ -26,7 +35,18 @@ def load_orders(csv_path: Path) -> pd.DataFrame:
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")
 
-    orders["created_at"] = pd.to_datetime(orders["created_at"], utc=True, errors="raise")
+    for column in ("order_id", "created_at"):
+        blank = orders[column].isna()
+        if blank.any():
+            raise ValueError(f"{column} is required; blank at CSV rows {_csv_rows(blank)}")
+    duplicated = orders["order_id"].duplicated(keep=False)
+    if duplicated.any():
+        raise ValueError(f"duplicate order_id at CSV rows {_csv_rows(duplicated)}")
+    naive = ~orders["created_at"].str.strip().str.contains(_EXPLICIT_OFFSET)
+    if naive.any():
+        raise ValueError(f"created_at needs Z or a UTC offset; naive at CSV rows {_csv_rows(naive)}")
+
+    orders["created_at"] = pd.to_datetime(orders["created_at"], utc=True, format="ISO8601", errors="raise")
     return orders
 
 

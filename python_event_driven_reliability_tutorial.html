@@ -90,7 +90,7 @@
         <a href="#troubleshooting">Troubleshooting</a>
         <a href="#best-practices">Best Practices</a>
       </nav>
-      <div class="progress-box" id="progressSummary">完成 0 / 32</div>
+      <div class="progress-box" id="progressSummary">完成 0 / 34</div>
     </aside>
     <main>
       <section class="hero" id="top">
@@ -98,7 +98,7 @@
           <span class="eyebrow">Python Event-Driven Reliability Engineering</span>
           <h1>把事件流做成可重送可驗收的工程邊界</h1>
           <p>這條路線聚焦真實專案常見的訊息可靠性問題：資料先寫成功但事件沒送出、consumer 重複處理、poison message 卡住整條管線、順序被打亂、修正後如何 replay。教材以 outbox、idempotent consumer、dead-letter queue、replay policy、ordering 與 evidence report 組成完整閉環。</p>
-          <div class="status-strip"><span>v3.1.0</span><span>32 張互動卡</span><span>standard library sample</span><span>event delivery / replay</span></div>
+          <div class="status-strip"><span>v3.1.0</span><span>34 張互動卡</span><span>standard library sample</span><span>event delivery / replay</span></div>
           <div class="hero-actions"><a class="button primary" href="#overview">開始事件可靠性課程</a><a class="button green" href="#example">看範例專案</a><a class="button" href="index.html">回教材入口</a></div>
         </div>
         <div class="surface">
@@ -182,6 +182,8 @@ def main() -&gt; None:
     write_reliability_report(report_path, poison_pipeline)
     assert state["calls"] == 1
     assert poison_pipeline.report.replayed == 1
+    assert pipeline.snapshot_report()["duplicate_skips"] == 1
+    assert poison_pipeline.snapshot_report()["blocked_streams"] == []
     print("event reliability smoke passed: outbox + dedup + dlq + replay + evidence")
 
 
@@ -227,11 +229,13 @@ class EventEnvelope:
 class ReliabilityReport:
     dispatched: int = 0
     publish_failures: int = 0
+    consume_failures: int = 0
     processed: int = 0
     duplicate_skips: int = 0
     dlq_count: int = 0
     replayed: int = 0
     replay_failures: int = 0
+    held_for_order: int = 0
     last_replay_reason: str | None = None
     processed_event_ids: list[str] = field(default_factory=list)
 </code></pre></details>
@@ -284,6 +288,17 @@ class InMemoryEventStore:
         self.pending.append(OutboxEntry(event=event))
 
 
+def _positive_int(name: str, value: object) -&gt; int:
+    # bool 是 int 的子類別，True 會被當成 1，要先排除。
+    if isinstance(value, bool) or not isinstance(value, int) or value &lt; 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def _describe(exc: Exception) -&gt; str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 class EventPipeline:
     def __init__(
         self,
@@ -296,8 +311,8 @@ class EventPipeline:
         self.store = InMemoryEventStore()
         self.broker = broker
         self.consumer = consumer
-        self.max_delivery_attempts = max_delivery_attempts
-        self.dispatch_batch_size = dispatch_batch_size
+        self.max_delivery_attempts = _positive_int("max_delivery_attempts", max_delivery_attempts)
+        self.dispatch_batch_size = _positive_int("dispatch_batch_size", dispatch_batch_size)
         self.report = ReliabilityReport()
 
     def enqueue_change(self, event: DomainEvent) -&gt; None:
@@ -312,71 +327,88 @@ class EventPipeline:
             payload=event.payload,
         )
 
+    def blocked_streams(self) -&gt; set[str]:
+        """DLQ 裡還有事件的 stream：後續事件要等 replay 完成才可送出。"""
+        return {entry.event.stream_key for entry in self.store.dlq}
+
     def dispatch_pending(self) -&gt; None:
         remaining: list[OutboxEntry] = []
+        blocked = self.blocked_streams()
         for entry in self.store.pending[: self.dispatch_batch_size]:
+            if entry.event.stream_key in blocked:
+                # 同一 stream 前面的事件還沒成功，先送後面的會亂序。
+                self.report.held_for_order += 1
+                remaining.append(entry)
+                continue
             envelope = self._to_envelope(entry.event)
             try:
                 self.broker.publish(envelope)
-                self.report.dispatched += 1
-                if self._consume_entry(entry, envelope):
-                    remaining.append(entry)
-            except RuntimeError as exc:
-                entry.delivery_attempts += 1
-                entry.last_error = str(exc)
+            except Exception as exc:
                 self.report.publish_failures += 1
-                if entry.delivery_attempts &gt;= self.max_delivery_attempts:
-                    self.store.dlq.append(entry)
-                    self.report.dlq_count = len(self.store.dlq)
-                else:
-                    remaining.append(entry)
+                self._record_failure(entry, exc, remaining)
+                blocked.add(entry.event.stream_key)
+                continue
+            self.report.dispatched += 1
+            if not self._consume_entry(entry, envelope, remaining):
+                blocked.add(entry.event.stream_key)
         remaining.extend(self.store.pending[self.dispatch_batch_size :])
         self.store.pending = remaining
-        self.report.processed_event_ids = sorted(self.consumer.processed_event_ids)
+        self._sync_report()
 
-    def _consume_entry(self, entry: OutboxEntry, envelope: EventEnvelope) -&gt; bool:
+    def _record_failure(self, entry: OutboxEntry, exc: Exception, remaining: list[OutboxEntry]) -&gt; None:
+        entry.delivery_attempts += 1
+        entry.last_error = _describe(exc)
+        if entry.delivery_attempts &gt;= self.max_delivery_attempts:
+            self.store.dlq.append(entry)
+        else:
+            remaining.append(entry)
+
+    def _consume_entry(self, entry: OutboxEntry, envelope: EventEnvelope, remaining: list[OutboxEntry]) -&gt; bool:
         try:
             consumed = self.consumer.consume(envelope)
-        except RuntimeError as exc:
-            entry.delivery_attempts += 1
-            entry.last_error = str(exc)
-            if entry.delivery_attempts &gt;= self.max_delivery_attempts:
-                self.store.dlq.append(entry)
-                self.report.dlq_count = len(self.store.dlq)
-            else:
-                return True
+        except Exception as exc:
+            # 任何 handler 例外都算這則訊息失敗；只接 RuntimeError 的話，
+            # KeyError 之類的壞資料會讓 dispatcher 每輪崩潰，永遠進不了 DLQ。
+            self.report.consume_failures += 1
+            self._record_failure(entry, exc, remaining)
             return False
         if consumed:
             self.report.processed += 1
-        else:
-            self.report.duplicate_skips = self.consumer.duplicate_skips
-        return False
+        return True
 
     def replay_dlq(self, index: int, replay_reason: str) -&gt; None:
+        if not isinstance(replay_reason, str) or not replay_reason.strip():
+            raise ValueError("replay_reason is required for the audit trail")
         entry = self.store.dlq.pop(index)
         entry.replay_count += 1
         entry.last_error = None
         entry.delivery_attempts = 0
         envelope = self._to_envelope(entry.event)
+        self.report.last_replay_reason = replay_reason
         try:
-            self.consumer.consume(envelope)
-        except RuntimeError as exc:
-            entry.last_error = str(exc)
-            self.store.dlq.append(entry)
+            consumed = self.consumer.consume(envelope)
+        except Exception as exc:
+            entry.last_error = _describe(exc)
+            self.store.dlq.insert(index, entry)
             self.report.replay_failures += 1
-            self.report.dlq_count = len(self.store.dlq)
-            self.report.last_replay_reason = replay_reason
+            self._sync_report()
             return
         self.report.replayed += 1
-        self.report.processed += 1
+        if consumed:
+            self.report.processed += 1
+        self._sync_report()
+
+    def _sync_report(self) -&gt; None:
+        # 計數一律從實際狀態重算，避免直接呼叫 consumer.consume() 後報告停在舊值。
+        self.report.duplicate_skips = self.consumer.duplicate_skips
         self.report.dlq_count = len(self.store.dlq)
-        self.report.last_replay_reason = replay_reason
         self.report.processed_event_ids = sorted(self.consumer.processed_event_ids)
 
     def snapshot_report(self) -&gt; dict[str, object]:
+        self._sync_report()
         data = asdict(self.report)
         data["pending_count"] = len(self.store.pending)
-        data["dlq_count"] = len(self.store.dlq)
+        data["blocked_streams"] = sorted(self.blocked_streams())
         data["handled_order"] = list(self.consumer.handled)
         return data
 </code></pre></details>
@@ -509,6 +541,72 @@ class EventReliabilityTests(unittest.TestCase):
         pipeline.dispatch_pending()
         self.assertEqual(handled, ["evt-5", "evt-6"])
 
+    def test_publish_failure_does_not_let_later_event_overtake(self) -&gt; None:
+        handled: list[str] = []
+        pipeline = EventPipeline(FakeBroker([False, True, True]), IdempotentConsumer(lambda e: handled.append(e.event_id)))
+        pipeline.enqueue_change(make_event("evt-5", stream_key="line-1"))
+        pipeline.enqueue_change(make_event("evt-6", stream_key="line-1"))
+        pipeline.enqueue_change(make_event("evt-7", stream_key="line-2"))
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["evt-7"])
+        self.assertEqual(pipeline.report.held_for_order, 1)
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["evt-7", "evt-5", "evt-6"])
+
+    def test_stream_waits_while_its_event_is_in_dlq(self) -&gt; None:
+        handled: list[str] = []
+
+        def handler(envelope) -&gt; None:
+            if envelope.payload.get("should_fail"):
+                raise RuntimeError("poison payload")
+            handled.append(envelope.event_id)
+
+        consumer = IdempotentConsumer(handler)
+        pipeline = EventPipeline(FakeBroker(), consumer, max_delivery_attempts=1)
+        pipeline.enqueue_change(make_event("sp-1", payload={"should_fail": True}, stream_key="ahu-3"))
+        pipeline.enqueue_change(make_event("sp-2", stream_key="ahu-3"))
+        pipeline.dispatch_pending()
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, [])
+        self.assertEqual(pipeline.snapshot_report()["blocked_streams"], ["ahu-3"])
+        consumer.handler = lambda envelope: handled.append(envelope.event_id)
+        pipeline.replay_dlq(0, "payload fixed")
+        pipeline.dispatch_pending()
+        self.assertEqual(handled, ["sp-1", "sp-2"])
+
+    def test_any_handler_exception_reaches_dlq(self) -&gt; None:
+        def handler(envelope) -&gt; None:
+            envelope.payload["setpoint"]
+
+        pipeline = EventPipeline(FakeBroker(), IdempotentConsumer(handler), max_delivery_attempts=2)
+        pipeline.enqueue_change(make_event("evt-8"))
+        pipeline.dispatch_pending()
+        pipeline.dispatch_pending()
+        self.assertEqual(len(pipeline.store.dlq), 1)
+        self.assertEqual(pipeline.store.dlq[0].last_error, "KeyError: 'setpoint'")
+        self.assertEqual(pipeline.report.consume_failures, 2)
+
+    def test_invalid_settings_are_rejected(self) -&gt; None:
+        for kwargs in ({"dispatch_batch_size": 0}, {"max_delivery_attempts": 0}, {"max_delivery_attempts": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                EventPipeline(FakeBroker(), IdempotentConsumer(lambda e: None), **kwargs)
+
+    def test_replay_requires_reason(self) -&gt; None:
+        pipeline = EventPipeline(FakeBroker([False]), IdempotentConsumer(lambda e: None), max_delivery_attempts=1)
+        pipeline.enqueue_change(make_event("evt-9"))
+        pipeline.dispatch_pending()
+        with self.assertRaises(ValueError):
+            pipeline.replay_dlq(0, "  ")
+        self.assertEqual(len(pipeline.store.dlq), 1)
+
+    def test_report_counts_direct_duplicate(self) -&gt; None:
+        consumer = IdempotentConsumer(lambda e: None)
+        pipeline = EventPipeline(FakeBroker(), consumer)
+        pipeline.enqueue_change(make_event("evt-10"))
+        pipeline.dispatch_pending()
+        consumer.consume(pipeline.broker.published[0])
+        self.assertEqual(pipeline.snapshot_report()["duplicate_skips"], 1)
+
     def test_report_is_written(self) -&gt; None:
         pipeline = EventPipeline(FakeBroker(), IdempotentConsumer(lambda envelope: None))
         pipeline.enqueue_change(make_event("evt-7"))
@@ -531,7 +629,199 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>故障要能被定位，不要讓 queue 默默卡死</h2><p>queue lag、DLQ 堆積、重複事件與順序錯亂都需要清楚的診斷步驟與保守處理。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>可靠性結論必須來自證據，不是口頭保證</h2><p>事件驅動設計應產生可追溯的交付證據，能被 release note、營運 runbook 與事故檢討直接引用。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。</p><h3>可實跑範例：Outbox 模式與冪等消費</h3><p>change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。</p><p><a class="button" download href="extensions/python_event_driven_reliability_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Outbox 模式：業務資料與待送事件同一交易寫入，派送器至少送一次，消費端以事件 ID 去重（標準函式庫 sqlite3）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 640" role="img" aria-labelledby="dg-eds-title dg-eds-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-eds-title">派送器在標記前崩潰時的重送序列</title>
+  <desc id="dg-eds-desc">對應範例程式的輸出。change_setpoint 在同一個交易內更新 setpoint 並寫入 outbox，CH-01 與 CH-02 各產生事件 1、2。派送器查詢 sent=0 的事件並依 id 排序，送出事件 1；消費端在同一交易寫入 consumed(1) 與 audit。派送器在標記 sent 之前崩潰。重啟後再次查詢，事件 1 仍是 sent=0，所以重送；消費端寫入 consumed 時主鍵衝突，ROLLBACK 並略過。派送器接著標記事件 1，送出事件 2、標記事件 2。最後 outbox 未送 0 筆，audit 2 筆，沒有遺漏也沒有重複。</desc>
+  <defs>
+    <marker id="dg-eds-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="20" width="160" height="44" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="250" y="20" width="160" height="44" rx="6"/>
+    <rect class="dg-box" x="480" y="20" width="160" height="44" rx="6"/>
+    <rect class="dg-box" x="710" y="20" width="170" height="44" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="100" y1="64" x2="100" y2="560"/>
+    <line x1="330" y1="64" x2="330" y2="560"/>
+    <line x1="560" y1="64" x2="560" y2="560"/>
+    <line x1="795" y1="64" x2="795" y2="560"/>
+  </g>
+  <rect class="dg-orange" x="240" y="290" width="650" height="190" rx="6" fill="none" stroke="#e07b1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-eds-arrow)">
+    <line x1="100" y1="105" x2="327" y2="105"/>
+    <line x1="560" y1="150" x2="333" y2="150"/>
+    <line x1="560" y1="195" x2="792" y2="195"/>
+    <line x1="560" y1="335" x2="333" y2="335"/>
+    <line x1="560" y1="380" x2="792" y2="380"/>
+    <line x1="560" y1="455" x2="333" y2="455"/>
+    <line x1="560" y1="500" x2="792" y2="500"/>
+    <line x1="560" y1="540" x2="333" y2="540"/>
+  </g>
+  <g class="dg-line-green" stroke="#2f9e5b" stroke-width="2" fill="none">
+    <rect x="770" y="210" width="50" height="22" rx="4"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="2.5" fill="none">
+    <line x1="546" y1="236" x2="574" y2="264"/>
+    <line x1="574" y1="236" x2="546" y2="264"/>
+    <rect x="770" y="395" width="50" height="22" rx="4"/>
+  </g>
+  <rect class="dg-green" x="20" y="576" width="860" height="50" rx="6" fill="none" stroke="#2f9e5b" stroke-width="1.5"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="100" y="40" font-weight="700">change_setpoint</text>
+    <text x="100" y="56" font-size="12">設定 API</text>
+    <text x="330" y="40" font-weight="700">SQLite</text>
+    <text x="330" y="56" font-size="12">setpoint＋outbox</text>
+    <text x="560" y="40" font-weight="700">dispatch()</text>
+    <text x="560" y="56" font-size="12">派送器</text>
+    <text x="795" y="40" font-weight="700">deliver()</text>
+    <text x="795" y="56" font-size="12">consumed＋audit</text>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="215" y="91">BEGIN：UPSERT＋INSERT outbox</text>
+    <text x="215" y="124">COMMIT（事件 1、2）</text>
+    <text x="445" y="143">SELECT sent=0 ORDER BY id</text>
+    <text x="677" y="188">deliver(1, CH-01)</text>
+    <text x="795" y="226">寫入</text>
+    <text x="677" y="226">同一交易</text>
+    <text x="677" y="242">consumed＋audit</text>
+    <text x="445" y="254" fill="#d64545">崩潰：sent 還沒標記</text>
+    <text x="565" y="310" font-weight="700">重啟派送器</text>
+    <text x="445" y="328">事件 1 仍是 sent=0</text>
+    <text x="677" y="373">deliver(1) 重送</text>
+    <text x="795" y="411">略過</text>
+    <text x="677" y="432">consumed 主鍵衝突</text>
+    <text x="677" y="448">→ ROLLBACK</text>
+    <text x="445" y="448">UPDATE sent=1（1）</text>
+    <text x="677" y="493">deliver(2, CH-02)</text>
+    <text x="445" y="533">UPDATE sent=1（2）</text>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="597" font-weight="700">outbox 未送 0 筆；audit 2 筆</text>
+    <text x="450" y="616" font-size="12">at-least-once 派送＋事件 ID 去重 = 不遺漏也不重複處理</text>
+  </g>
+</svg><figcaption><strong>序列圖｜派送器在標記前崩潰時的重送序列</strong>：對應範例輸出：事件 1 送達後、標記 sent 前崩潰；重啟後事件 1 仍是 sent=0 而被重送，消費端的 consumed 主鍵衝突、ROLLBACK 略過。最後 outbox 未送 0 筆，audit 2 筆。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="state"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="dg-eos-title dg-eos-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-eos-title">outbox 事件列的狀態變化</title>
+  <desc id="dg-eos-desc">事件由 change_setpoint 在同一交易寫入 outbox，狀態為待送（sent=0）。派送器 deliver 成功後進入「已送達、未標記」，再 UPDATE sent=1 變成已標記，之後依稽核保留期限歸檔或刪除。若在已送達、未標記時崩潰，事件回到待送，重啟後重送，由消費端的 consumed 主鍵去重，這是範例採用的至少一次。下方是錯誤順序：先標記 sent=1 再 deliver，若在兩步之間崩潰，事件停在「已標記、未送出」，重啟後不會再送，事件遺失，變成至多一次；改寫範例實測 audit 只剩 1 筆。</desc>
+  <defs>
+    <marker id="dg-eos-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <circle cx="30" cy="123" r="8" fill="currentColor"/>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-blue" x="70" y="95" width="170" height="56" rx="24" stroke="#3b82f6"/>
+    <rect class="dg-orange" x="350" y="95" width="190" height="56" rx="24" stroke="#e07b1f"/>
+    <rect class="dg-green" x="660" y="95" width="200" height="56" rx="24" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="200" y="300" width="210" height="56" rx="24" stroke="#d64545"/>
+    <rect class="dg-red" x="540" y="300" width="320" height="56" rx="6" stroke="#d64545"/>
+  </g>
+  <rect class="dg-box" x="660" y="210" width="200" height="46" rx="24" stroke="currentColor" stroke-width="1.5" fill="none"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-eos-arrow)">
+    <line x1="38" y1="123" x2="68" y2="123"/>
+    <line x1="240" y1="123" x2="348" y2="123"/>
+    <line x1="540" y1="123" x2="658" y2="123"/>
+    <line x1="760" y1="151" x2="760" y2="208"/>
+  </g>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" marker-end="url(#dg-eos-arrow)">
+    <polyline points="445,151 445,200 175,200 175,153" stroke-dasharray="6 4"/>
+    <polyline points="110,151 110,328 198,328"/>
+    <line x1="410" y1="328" x2="538" y2="328"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="155" y="20" font-weight="700" font-size="14">範例採用：至少一次（at-least-once）</text>
+    <text x="155" y="119" font-weight="700">待送</text>
+    <text x="155" y="137" font-size="12">sent=0</text>
+    <text x="445" y="119" font-weight="700">已送達、未標記</text>
+    <text x="445" y="137" font-size="12">消費端已寫入 consumed</text>
+    <text x="760" y="119" font-weight="700">已標記</text>
+    <text x="760" y="137" font-size="12">sent=1</text>
+    <text x="760" y="238" font-weight="700">歸檔或刪除</text>
+    <text x="305" y="324" font-weight="700">已標記、未送出</text>
+    <text x="305" y="342" font-size="12">重啟後查不到 sent=0</text>
+    <text x="700" y="324" font-weight="700">事件遺失：至多一次（at-most-once）</text>
+    <text x="700" y="342" font-size="12">改寫範例實測：audit 只剩 1 筆（CH-02）</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="30" y="80">同一交易寫入</text>
+    <text x="295" y="115" text-anchor="middle">deliver()</text>
+    <text x="600" y="115" text-anchor="middle">UPDATE</text>
+    <text x="772" y="186">依稽核保留期限</text>
+    <text x="310" y="220" text-anchor="middle" fill="#d64545">崩潰 → 重啟後重送，consumed 主鍵去重</text>
+    <text x="120" y="268">錯誤順序：</text>
+    <text x="120" y="286">先標記再送</text>
+    <text x="474" y="320" text-anchor="middle" fill="#d64545">崩潰</text>
+  </g>
+</svg><figcaption><strong>狀態圖｜outbox 事件列的狀態變化</strong>：上排是範例採用的至少一次：在「已送達、未標記」崩潰只會造成重送，由消費端去重。下排是錯誤順序：先標記再送，崩潰時事件停在「已標記、未送出」，重啟後不會再送；改寫範例實測 audit 只剩 1 筆（見練習 5）。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 670" role="img" aria-labelledby="dg-edf-title dg-edf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-edf-title">範例專案 EventPipeline.dispatch_pending() 對每筆 outbox 事件的判斷順序</title>
+  <desc id="dg-edf-desc">dispatch_pending 取前 dispatch_batch_size 筆，並先把 DLQ 裡還有事件的 stream 列為 blocked。每筆事件先看 stream 是否在 blocked：是就留在 pending、held_for_order 加一，不發送，避免同一 stream 後面的事件超車。接著呼叫 broker.publish，失敗時 publish_failures 加一；成功後呼叫 consumer.consume，handler 拋出任何例外（不只 RuntimeError，例如 KeyError）時 consume_failures 加一。兩種失敗都進入 _record_failure：delivery_attempts 加一，last_error 記錄「例外類型: 訊息」；若次數達到 max_delivery_attempts 就移入 DLQ，該 stream 封鎖到 replay 成功為止，否則留在 pending 下一輪先重試。不論哪一種，本輪都把該 stream 加入 blocked。consume 沒有拋例外時，回傳 True 代表 processed 加一，回傳 False 代表重複事件、duplicate_skips 增加。</desc>
+  <defs>
+    <marker id="dg-edf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="360" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="250,96 400,132 250,168 100,132" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,198 400,240 250,282 100,240" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,306 410,348 250,390 90,348" stroke="#3b82f6"/>
+    <rect class="dg-green" x="70" y="420" width="360" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="70" y="505" width="360" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="510" y="107" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="510" y="215" width="240" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="510" y="323" width="240" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-box" x="510" y="420" width="370" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="695,494 825,530 695,566 565,530" stroke="#3b82f6"/>
+    <rect class="dg-red" x="510" y="600" width="370" height="50" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-edf-arrow)">
+    <line x1="250" y1="66" x2="250" y2="94"/>
+    <line x1="250" y1="168" x2="250" y2="196"/>
+    <line x1="250" y1="282" x2="250" y2="304"/>
+    <line x1="250" y1="390" x2="250" y2="418"/>
+    <line x1="400" y1="132" x2="508" y2="132"/>
+    <line x1="400" y1="240" x2="508" y2="240"/>
+    <line x1="410" y1="348" x2="508" y2="348"/>
+    <polyline points="750,240 820,240 820,418"/>
+    <line x1="695" y1="470" x2="695" y2="492"/>
+    <line x1="565" y1="530" x2="432" y2="530"/>
+    <line x1="695" y1="566" x2="695" y2="598"/>
+  </g>
+  <line x1="750" y1="348" x2="820" y2="348" stroke="currentColor" stroke-width="1.5"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="250" y="37" font-weight="700">dispatch_pending()</text>
+    <text x="250" y="56" font-size="12">前 dispatch_batch_size 筆；blocked = DLQ 裡的 stream</text>
+    <text x="250" y="137" font-weight="700">stream 在 blocked？</text>
+    <text x="250" y="245" font-weight="700">broker.publish() 成功？</text>
+    <text x="250" y="344" font-weight="700">consumer.consume() 拋例外？</text>
+    <text x="250" y="362" font-size="12">任何 Exception，不只 RuntimeError</text>
+    <text x="250" y="441" font-weight="700" fill="#2f9e5b">True：processed += 1</text>
+    <text x="250" y="460" font-size="12">False：重複事件，duplicate_skips 增加</text>
+    <text x="250" y="526" font-weight="700">留在 pending，下一輪先重試</text>
+    <text x="250" y="545" font-size="12">本輪把該 stream 加入 blocked</text>
+    <text x="695" y="128" font-weight="700" fill="#e07b1f">留在 pending，held_for_order += 1</text>
+    <text x="695" y="147" font-size="12">不發送：同 stream 前面的事件還沒成功</text>
+    <text x="630" y="245" font-weight="700" fill="#d64545">publish_failures += 1</text>
+    <text x="630" y="353" font-weight="700" fill="#d64545">consume_failures += 1</text>
+    <text x="695" y="441" font-weight="700">_record_failure()</text>
+    <text x="695" y="460" font-size="12">attempts += 1；last_error = "KeyError: 'setpoint'"</text>
+    <text x="695" y="535" font-weight="700">attempts ≥ max？</text>
+    <text x="695" y="621" font-weight="700" fill="#d64545">移入 DLQ</text>
+    <text x="695" y="640" font-size="12">stream 封鎖到 replay 成功；需附 replay_reason</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="408" y="124">是</text>
+    <text x="260" y="188">否</text>
+    <text x="408" y="232">否</text>
+    <text x="260" y="298">是</text>
+    <text x="418" y="340">是</text>
+    <text x="260" y="410">否</text>
+    <text x="520" y="522">否</text>
+    <text x="705" y="586">是</text>
+  </g>
+</svg><figcaption><strong>流程圖｜範例專案 dispatch_pending() 對每筆 outbox 事件的判斷順序</strong>：對應深度改寫後的 範例程式碼/event_reliability/src/event_reliability/pipeline.py。橘框是同 stream 前面的事件還沒成功時的等待路徑（練習 7）；兩個紅框是發送失敗與 handler 任何例外（練習 8），都經過 _record_failure() 決定重試或移入 DLQ。DLQ 裡的事件會封鎖整條 stream，直到附原因 replay 成功。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：Outbox 模式與冪等消費</h3><p>change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。</p><p><a class="button" download href="extensions/python_event_driven_reliability_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Outbox 模式：業務資料與待送事件同一交易寫入，派送器至少送一次，消費端以事件 ID 去重（標準函式庫 sqlite3）。&quot;&quot;&quot;
 import json
 import sqlite3
 
@@ -594,7 +884,7 @@ if __name__ == &quot;__main__&quot;:
 重啟派送器：
   事件 1 重送，已處理過，略過
   消費事件 2：{&#x27;device&#x27;: &#x27;CH-02&#x27;, &#x27;value&#x27;: 7.0}
-outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設定點改了，稽核系統卻沒收到事件</h3><p>某系統先更新資料庫的設定點，再呼叫訊息佇列發送「設定點已變更」事件。兩步之間程序被重啟，資料庫已改但事件沒送出，稽核系統完全沒有這次變更的紀錄。反過來先送事件再寫資料庫，失敗時又會出現沒有實際發生的變更紀錄。</p><p>Outbox 模式把事件當成業務資料的一部分，在同一個交易寫入 outbox 表，由獨立的派送器負責送出。範例中派送器在送出事件 1 後、標記前崩潰，重啟後重送事件 1，消費端以事件 ID 辨識並略過，最終稽核筆數正確為 2。</p><ol><li>找出所有「寫資料庫＋發事件」的地方，改成同交易寫入 outbox。</li><li>派送器依 ID 順序送出，成功後才標記；失敗重試要有上限與死信處理。</li><li>消費端以事件 ID 建立唯一鍵，去重與業務處理在同一交易。</li><li>監控 outbox 中未送出的事件數量與最舊事件的年齡。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>SQLite 自 3.24 起支援 UPSERT（ON CONFLICT … DO UPDATE），Python 內建的 sqlite3 在目前支援的版本中皆已滿足。訊息系統若改用 Kafka、RabbitMQ 等，Outbox 與冪等消費的原則不變。 <a href="https://www.sqlite.org/lang_upsert.html">來源：SQLite：UPSERT</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若消費端先寫 audit、再寫 consumed，而且兩者不在同一交易，重送事件 1 會發生什麼？</p><details><summary>看解答</summary><p>若在寫完 audit、寫 consumed 前崩潰，重送時 consumed 沒有紀錄，audit 會被寫入第二次。去重標記與業務寫入必須在同一個交易裡。</p></details></li><li><p>為什麼派送器要依 id 排序送出？</p><details><summary>看解答</summary><p>同一台設備的多次變更若亂序送達，消費端可能把舊值當成最新值。依 id 排序能保持同一來源的順序；若有多個派送器並行，需要依設備分區以保持各分區內的順序。</p></details></li><li><p>outbox 表會一直變大。要怎麼處理？</p><details><summary>看解答</summary><p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可改成送出後直接刪除，但要確保刪除與標記是同一操作。</p></details></li><li><p>消費端 consumed 表的 event_id 為什麼可以當成去重依據？</p><details><summary>看解答</summary><p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p></details></li></ol></section><!-- extension:end -->
+outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設定點改了，稽核系統卻沒收到事件</h3><p>某系統先更新資料庫的設定點，再呼叫訊息佇列發送「設定點已變更」事件。兩步之間程序被重啟，資料庫已改但事件沒送出，稽核系統完全沒有這次變更的紀錄。反過來先送事件再寫資料庫，失敗時又會出現沒有實際發生的變更紀錄。</p><p>Outbox 模式把事件當成業務資料的一部分，在同一個交易寫入 outbox 表，由獨立的派送器負責送出。範例中派送器在送出事件 1 後、標記前崩潰，重啟後重送事件 1，消費端以事件 ID 辨識並略過，最終稽核筆數正確為 2。</p><ol><li>找出所有「寫資料庫＋發事件」的地方，改成同交易寫入 outbox。</li><li>派送器依 ID 順序送出，成功後才標記；失敗重試要有上限與死信處理。</li><li>消費端以事件 ID 建立唯一鍵，去重與業務處理在同一交易。</li><li>監控 outbox 中未送出的事件數量與最舊事件的年齡。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>SQLite 自 3.24 起支援 UPSERT（ON CONFLICT … DO UPDATE），Python 內建的 sqlite3 在目前支援的版本中皆已滿足。訊息系統若改用 Kafka、RabbitMQ 等，Outbox 與冪等消費的原則不變。 <a href="https://www.sqlite.org/lang_upsert.html">來源：SQLite：UPSERT</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>若消費端先寫 audit、再寫 consumed，而且兩者不在同一交易，重送事件 1 會發生什麼？</p><details><summary>看解答</summary><p>若在寫完 audit、寫 consumed 前崩潰，重送時 consumed 沒有紀錄，audit 會被寫入第二次。去重標記與業務寫入必須在同一個交易裡。</p></details></li><li><p>為什麼派送器要依 id 排序送出？</p><details><summary>看解答</summary><p>同一台設備的多次變更若亂序送達，消費端可能把舊值當成最新值。依 id 排序能保持同一來源的順序；若有多個派送器並行，需要依設備分區以保持各分區內的順序。</p></details></li><li><p>outbox 表會一直變大。要怎麼處理？</p><details><summary>看解答</summary><p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可改成送出後直接刪除，但要確保刪除與標記是同一操作。</p></details></li><li><p>消費端 consumed 表的 event_id 為什麼可以當成去重依據？</p><details><summary>看解答</summary><p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p></details></li><li><p>把 dispatch() 改成先 UPDATE sent=1、再 deliver()，並在兩步之間崩潰。重啟後 audit 有幾筆？這是哪一種送達保證？</p><details><summary>看解答</summary><p>audit 只有 1 筆（CH-02）。事件 1 已被標記 sent=1 但沒送出，重啟後查不到它，CH-01 的變更就此遺失。這是至多一次（at-most-once）：不會重複，但可能遺漏。稽核、計費、設定下發這類不能漏的資料，要用範例的順序（先送再標記）並在消費端去重。（以改寫的範例實際執行驗證。）</p></details></li><li><p>消費端把 INSERT INTO consumed 改成 INSERT OR IGNORE INTO consumed，其他不變。重跑範例，audit 會是幾筆？為什麼？</p><details><summary>看解答</summary><p>3 筆，事件 1 被寫入兩次。INSERT OR IGNORE 遇到主鍵衝突時不丟例外，只是不插入，程式就無法得知「這個事件處理過了」，接著照樣寫 audit。去重靠的是「重複時會失敗」這個訊號；若要用 OR IGNORE，就必須檢查受影響的列數（cursor.rowcount 為 0 代表重複）再決定是否處理。（以改寫的範例實際執行驗證。）</p></details></li><li><p>在頁面上方的範例專案（範例程式碼/event_reliability）中，用 FakeBroker([False, True, True]) 建立 EventPipeline，handler 把 payload["value"] 寫成設定點。依序 enqueue 同一 stream_key="ahu-3" 的 sp-1（24.0）與 sp-2（26.0），呼叫 dispatch_pending() 兩次。修正前與修正後，最後的設定點各是多少？</p><details><summary>看解答</summary><p>修正前是 24.0：第一輪 sp-1 發送失敗留在 pending，sp-2 照樣送出並套用；第二輪才送 sp-1，handled_order 為 ["sp-2", "sp-1"]，舊值蓋掉新值。修正後是 26.0：sp-1 失敗後本輪把 ahu-3 加入 blocked，sp-2 留在 pending（held_for_order 為 1），第二輪依序處理 ["sp-1", "sp-2"]。設定點、命令這類「最後一筆為準」的事件，同 stream 的失敗必須擋住後面的事件。（新舊實作皆實際執行驗證。）</p></details></li><li><p>同一個範例專案，max_delivery_attempts=2，事件 payload 是 {"val": 25.0}（欄位拼錯），handler 讀 payload["value"] 會拋 KeyError。連續呼叫 dispatch_pending() 三次，修正前後 broker 各發送幾次？DLQ 有幾筆？</p><details><summary>看解答</summary><p>修正前：三次呼叫都因 KeyError 中斷，broker 發送 3 次、DLQ 0 筆、pending 仍有 1 筆。舊版只攔 RuntimeError，其他例外直接穿出 dispatcher，壞訊息永遠到不了 DLQ，只會每輪重送並讓整個派送器停擺。修正後：前兩輪各失敗一次（consume_failures 為 2），第二輪移入 DLQ，last_error 為 "KeyError: 'value'"；第三輪沒有東西可送，broker 總共發送 2 次。（新舊實作皆實際執行驗證。）</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -607,9 +897,9 @@ outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設
       ],
       architecture: [
         ["architecture-domain", "Architecture", "Event schema 先穩定再談擴充", "event_id、stream_key、event_type、version、payload 與 occurred_at 是最低限度。", "DomainEvent(...)", "event identity is explicit."],
-        ["architecture-dispatch", "Architecture", "dispatcher 只負責派送，不做業務判斷", "讓 dispatcher 保持單一責任，consumer 再處理業務與 idempotency。", "dispatcher.dispatch_pending()", "delivery path stays testable."],
+        ["architecture-dispatch", "Architecture", "dispatcher 只負責派送，不做業務判斷", "讓 dispatcher 保持單一責任，consumer 再處理業務與 idempotency。範例中派送邏輯在 EventPipeline.dispatch_pending()。", "pipeline.dispatch_pending()", "delivery path stays testable."],
         ["architecture-consumer", "Architecture", "consumer 需要 processed table 概念", "同一事件重送時，consumer 必須能快速判斷已處理並安全略過。", "processed_event_ids.add(event_id)", "duplicate side effects are blocked."],
-        ["architecture-replay", "Architecture", "DLQ replay 是獨立操作流程", "重放前要先修正資料或程式，不能直接把壞訊息丟回去賭運氣。", "replay_dlq_entry(entry_id)", "operator action is explicit."]
+        ["architecture-replay", "Architecture", "DLQ replay 是獨立操作流程", "重放前要先修正資料或程式，不能直接把壞訊息丟回去賭運氣。範例以 DLQ 索引與必填原因呼叫，原因空白會拋 ValueError。", "pipeline.replay_dlq(0, replay_reason='payload fixed')", "operator action is explicit."]
       ],
       setup: [
         ["setup-stdlib", "Setup", "標準庫就能做最小可靠性驗收", "dataclass、json、unittest、collections.deque 足夠模擬 dispatcher、broker 與 consumer。", "python3 -m unittest discover -s tests -v", "baseline is reproducible."],
@@ -618,22 +908,22 @@ outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設
         ["setup-path", "Setup", "固定 src layout 與 import boundary", "教材範例使用 `PYTHONPATH=src`，讓 package 邊界與 CLI 執行方式清楚。", "PYTHONPATH=src", "imports are predictable."]
       ],
       configuration: [
-        ["config-dispatch", "Configuration", "dispatcher batch size 要有上限", "避免一次掃太多 pending 事件造成記憶體或延遲尖峰。", "dispatch_batch_size = 50", "drain speed is controlled."],
-        ["config-attempts", "Configuration", "DLQ threshold 要反映 runbook", "重試次數太少容易放大暫時性故障，太多則會拖累整體吞吐。", "max_delivery_attempts = 3", "failure isolation is explicit."],
-        ["config-order", "Configuration", "同 stream 的順序策略要講清楚", "訂單、帳務、設備命令等序列通常不能亂序處理。", "stream_key='order-1001'", "ordering boundary is visible."],
+        ["config-dispatch", "Configuration", "dispatcher batch size 要有上限", "避免一次掃太多 pending 事件造成記憶體或延遲尖峰。必須是正整數，設成 0 會讓 outbox 永遠不前進，範例直接拋 ValueError。", "dispatch_batch_size = 50", "drain speed is controlled."],
+        ["config-attempts", "Configuration", "DLQ threshold 要反映 runbook", "重試次數太少容易放大暫時性故障，太多則會拖累整體吞吐。0、負數與 True 都會被拒絕。", "max_delivery_attempts = 3", "failure isolation is explicit."],
+        ["config-order", "Configuration", "同 stream 的順序策略要講清楚", "訂單、帳務、設備命令等序列通常不能亂序處理。範例中同一 stream 前面的事件發送失敗或還在 DLQ 時，後面的事件留在 pending，計入 held_for_order。", "stream_key='order-1001'", "later events wait; held_for_order counts them."],
         ["config-replay", "Configuration", "replay 要記錄操作人與原因", "正式系統需保留 replay reason、operator、timestamp 與結果。", "replay_reason='fixed schema v2'", "recovery is auditable."]
       ],
       example: [
         ["example-store", "Example", "InMemoryEventStore 模擬 transactional outbox", "建立 domain record 時同步追加 outbox entry，表現同交易寫入的概念。", "store.record_change(event)", "pending event is persisted."],
         ["example-broker", "Example", "FakeBroker 模擬 publish 失敗", "第一次送出失敗、第二次成功，驗證 dispatcher 重試後仍能送達。", "broker = FakeBroker([False, True])", "transient publish failure is recoverable."],
-        ["example-dedup", "Example", "IdempotentConsumer 阻擋重複副作用", "相同 event_id 再送一次時，只增加 duplicate 計數，不再重複執行 handler。", "consumer.consume(event)", "duplicate event is skipped safely."],
-        ["example-dlq", "Example", "Poison message 進入 DLQ", "handler 持續失敗達門檻後，entry 被移入 DLQ 並保留錯誤摘要。", "dlq_entries.append(entry)", "failure is isolated for repair."],
-        ["example-replay", "Example", "修正 handler 後 replay 成功", "把 DLQ entry 重新送回 consumer，驗證恢復後的交付路徑。", "pipeline.replay_dlq(entry_id)", "recovery is proven."],
-        ["example-report", "Example", "ReliabilityReport 彙整發布證據", "報告包含 dispatched、duplicates、dlq_count、replayed 與 processed ids。", "write_reliability_report(path, report)", "evidence is persisted."]
+        ["example-dedup", "Example", "IdempotentConsumer 阻擋重複副作用", "相同 event_id 再送一次時，只增加 duplicate 計數，不再重複執行 handler。參數是 EventEnvelope，報告的 duplicate_skips 直接讀 consumer 的計數。", "consumer.consume(envelope)  # False = duplicate", "duplicate event is skipped safely."],
+        ["example-dlq", "Example", "Poison message 進入 DLQ", "handler 持續失敗達門檻後，entry 被移入 DLQ 並保留錯誤摘要。任何例外類型都算失敗（例如壞資料的 KeyError），否則 dispatcher 會每輪崩潰、訊息永遠進不了 DLQ。", "pipeline.store.dlq[0].last_error  # \"KeyError: 'setpoint'\"", "failure is isolated for repair."],
+        ["example-replay", "Example", "修正 handler 後 replay 成功", "把 DLQ entry 重新送回 consumer，驗證恢復後的交付路徑。replay 成功後該 stream 解除封鎖，下一輪依序送出被擋住的事件。", "pipeline.replay_dlq(0, 'fixed handler')", "recovery is proven."],
+        ["example-report", "Example", "ReliabilityReport 彙整發布證據", "報告包含 dispatched、consume_failures、duplicate_skips、dlq_count、held_for_order、blocked_streams、replayed 與 processed ids。", "write_reliability_report(path, pipeline)", "evidence is persisted."]
       ],
       verification: [
         ["verify-compile", "Verification", "先跑 py_compile", "先將原始碼編譯成位元組碼以找出語法錯誤。接著在目標環境匯入模組，檢查缺少的依賴與初始化錯誤。", "python3 -m py_compile src/event_reliability/*.py", "compile gate passes."],
-        ["verify-unit", "Verification", "unittest 覆蓋 delivery 與 repair", "測試要包含 publish retry、consumer dedup、DLQ、replay、ordering 與報告。", "python3 -m unittest discover -s tests -v", "reliability regressions are caught."],
+        ["verify-unit", "Verification", "unittest 覆蓋 delivery 與 repair", "測試要包含 publish retry、consumer dedup、DLQ、replay、失敗後的 ordering、設定與 replay 原因檢查以及報告，共 12 項。", "python3 -m unittest discover -s tests -v", "Ran 12 tests ... OK"],
         ["verify-smoke", "Verification", "smoke script 走完整閉環", "smoke 要固定輸出成功訊息，方便 CI 與更新紀錄引用。", "event reliability smoke passed", "release smoke is clear."],
         ["verify-html", "Verification", "HTML 教材也要 parse script", "互動教材更新後，用 Node 解析 script，避免搜尋與勾選功能壞掉。", "new Function(script)", "tutorial scripts parse."]
       ],
@@ -641,7 +931,7 @@ outbox 未送： 0 ；audit 筆數： 2</code></pre><h3>工程現場案例：設
         ["trouble-stuck", "Troubleshooting", "pending outbox 一直不減", "檢查 broker 可用性、dispatcher 排程、batch size 與 publish exception。", "pending_count > 0", "dispatch blockage is visible."],
         ["trouble-duplicate", "Troubleshooting", "重複資料通常是 dedup key 缺失", "如果 event_id 不穩定或 processed set 沒持久化，就會重複套用副作用。", "processed_event_ids persisted", "duplicate root cause is clear."],
         ["trouble-dlq", "Troubleshooting", "DLQ 堆積代表修復流程不足", "不要只清空 DLQ；要追查 schema drift、handler bug 或資料汙染來源。", "dlq_count alarm", "operator action is required."],
-        ["trouble-order", "Troubleshooting", "順序錯亂要先定義 stream", "不同 stream 可並行，但同一設備命令或同一訂單通常要保持序。", "stream_key partition", "ordering scope is explicit."]
+        ["trouble-order", "Troubleshooting", "順序錯亂要先定義 stream", "不同 stream 可並行，但同一設備命令或同一訂單通常要保持序。某條 stream 完全不動時，先看報告的 blocked_streams：DLQ 裡的那筆事件修正並 replay 後才會放行。", "blocked_streams: ['ahu-3']", "ordering scope is explicit."]
       ],
       bestPractices: [
         ["best-contract", "Best", "事件 schema 要版本化", "新增欄位、修改 payload 結構或 consumer 行為，都要有 version 與遷移說明。", "event_version = 2", "consumer impact is visible."],

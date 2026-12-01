@@ -897,7 +897,137 @@ if sys._is_gil_enabled():
       <p>Python 3.15 無鎖多執行緒平行通道互動式架構實驗室｜涵蓋 PEP 803 · PEP 814 · PEP 661 · PEP 734 · PEP 799</p>
       <p class="font-mono text-[11px] text-slate-600">Free-Threaded CPython Architecture Visualization & Engineering Reference</p>
     </footer>
-  <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>前面以互動模擬說明 free-threaded 的原理。本節提供一支可在你自己的直譯器上執行的程式：先確認是不是 free-threaded 建置、GIL 有沒有啟用，再比較兩種正確的多執行緒寫法。</p><h3>可實跑範例：確認建置類型與兩種執行緒安全寫法</h3><p>本頁輸出以一般建置（有 GIL）的 Python 3.15 產生；在 python3.15t 上執行時第二行會顯示 free-threaded 建置為 True。輸出只包含正確性檢查，不印執行時間，因為時間受核心數與負載影響，每次都不同。</p><p><a class="button" download href="extensions/python_3_15/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;確認目前直譯器是否為 free-threaded 建置，並示範「每執行緒部分和再合併」與「共享計數器加鎖」兩種寫法。
+  <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>前面以互動模擬說明 free-threaded 的原理。本節提供一支可在你自己的直譯器上執行的程式：先確認是不是 free-threaded 建置、GIL 有沒有啟用，再比較兩種正確的多執行緒寫法。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 640" role="img" aria-labelledby="dg-ftf-title dg-ftf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-ftf-title">確認建置與 GIL 狀態，再決定共享狀態寫法</title>
+  <desc id="dg-ftf-desc">啟動時先把建置資訊寫進日誌。第一個判斷是 sysconfig 的 Py_GIL_DISABLED：為假是一般建置，GIL 一直啟用。為真才是 free-threaded 建置，再看 sys._is_gil_enabled()：回傳 False 表示執行緒真正平行；回傳 True 表示 GIL 被重新啟用，常見原因是匯入了未宣告支援的 C 擴充，或設定了 PYTHON_GIL=1。三條路徑最後都要回答同一個問題：有沒有跨執行緒共享的可變狀態。沒有就用分割、處理、合併，也就是範例的 partial_sum()；有就加鎖（範例的 locked_counter()）或改用 queue。正確性不能依賴 GIL。</desc>
+  <defs>
+    <marker id="dg-ftf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="250" y="15" width="320" height="44" rx="22" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="410,88 590,130 410,172 230,130"/>
+    <rect class="dg-box" x="20" y="200" width="220" height="62" rx="6"/>
+    <polygon class="dg-box" points="410,210 570,254 410,298 250,254"/>
+    <rect class="dg-box dg-orange" x="614" y="218" width="196" height="76" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="290" y="328" width="240" height="50" rx="6" stroke="#2f9e5b"/>
+    <polygon class="dg-box" points="410,412 590,452 410,492 230,452"/>
+    <rect class="dg-green" x="30" y="530" width="340" height="66" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box dg-blue" x="450" y="530" width="340" height="66" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ftf-arrow)">
+    <line x1="410" y1="59" x2="410" y2="86"/>
+    <polyline points="230,130 130,130 130,198"/>
+    <line x1="410" y1="172" x2="410" y2="208"/>
+    <line x1="570" y1="254" x2="612" y2="254"/>
+    <line x1="410" y1="298" x2="410" y2="326"/>
+    <line x1="410" y1="378" x2="410" y2="410"/>
+    <polyline points="230,452 200,452 200,528"/>
+    <polyline points="590,452 620,452 620,528"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <polyline points="130,262 130,396 410,396"/>
+    <polyline points="712,294 712,396 410,396"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="410" y="42" font-weight="700">啟動：把建置資訊寫進日誌</text>
+    <text x="410" y="126" font-size="12">編譯時設定</text>
+    <text x="410" y="143" font-weight="700" font-family="ui-monospace, monospace" font-size="12">Py_GIL_DISABLED？</text>
+    <text x="130" y="225" font-weight="700">一般建置</text>
+    <text x="130" y="246" font-size="12">GIL 一直啟用，同時只跑一條</text>
+    <text x="410" y="250" font-size="12">執行時狀態</text>
+    <text x="410" y="267" font-weight="700" font-family="ui-monospace, monospace" font-size="12">sys._is_gil_enabled()？</text>
+    <text x="712" y="242" font-weight="700">GIL 被重新啟用</text>
+    <text x="712" y="262" font-size="12">未宣告支援的 C 擴充</text>
+    <text x="712" y="281" font-size="12" font-family="ui-monospace, monospace">或 PYTHON_GIL=1</text>
+    <text x="410" y="358" font-weight="700">free-threaded：執行緒真正平行</text>
+    <text x="410" y="448" font-weight="700">有跨執行緒共享的</text>
+    <text x="410" y="466" font-weight="700">可變狀態？</text>
+    <text x="200" y="556" font-weight="700">分割—處理—合併</text>
+    <text x="200" y="578" font-size="12" font-family="ui-monospace, monospace">partial_sum() → 主執行緒 sum()</text>
+    <text x="620" y="556" font-weight="700">加鎖或改用 queue</text>
+    <text x="620" y="578" font-size="12" font-family="ui-monospace, monospace">locked_counter()：with lock:</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="176" y="122">假</text>
+    <text x="420" y="194">真</text>
+    <text x="577" y="246">True</text>
+    <text x="420" y="316">False</text>
+    <text x="186" y="444">否</text>
+    <text x="616" y="444">是</text>
+    <text x="410" y="626" text-anchor="middle" fill="#d64545">三條路徑都要回答同一個問題：正確性不能依賴 GIL</text>
+  </g>
+</svg><figcaption><strong>流程圖｜確認建置與 GIL 狀態，再決定共享狀態寫法</strong>：對應範例開頭兩行輸出與案例步驟 1–3：Py_GIL_DISABLED 回答「是不是 free-threaded 建置」，sys._is_gil_enabled() 回答「此刻 GIL 有沒有啟用」。三條路徑最後都走到同一個判斷：有共享可變狀態就加鎖，沒有就分割—處理—合併。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 410" role="img" aria-labelledby="dg-ftp-title dg-ftp-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-ftp-title">兩種執行緒安全寫法的資料流</title>
+  <desc id="dg-ftp-desc">左半是寫法一：主執行緒用 ThreadPoolExecutor 的 map() 把 0 到 20 萬切成四段，每個 worker 只加總自己那 5 萬個數並回傳部分和，主執行緒再把四個部分和相加，得到 19,999,900,000，與單執行緒結果相同；過程中沒有共享的可變狀態，所以不需要鎖。右半是寫法二：四條 threading.Thread 各執行 5 萬次 total += 1，每次都要先取得同一把 threading.Lock，所以共享的 total 最後是 200,000。紅色虛線是練習 1：拿掉鎖後讀、改、寫三步會交錯，在 free-threaded 建置上常少算。</desc>
+  <defs>
+    <marker id="dg-ftp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="dg-ftp-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d64545"/>
+    </marker>
+  </defs>
+  <g fill="currentColor" font-weight="700" text-anchor="middle">
+    <text x="205" y="24">寫法一：分割—處理—合併</text>
+    <text x="615" y="24">寫法二：共享計數器加鎖</text>
+  </g>
+  <line x1="410" y1="10" x2="410" y2="400" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.5"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="95" y="44" width="220" height="48" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="14" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="112" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="210" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-box" x="308" y="150" width="88" height="58" rx="6"/>
+    <rect class="dg-green" x="85" y="270" width="240" height="60" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="465" y="44" width="300" height="58" rx="6"/>
+    <rect class="dg-box dg-orange" x="535" y="160" width="160" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-box dg-blue" x="515" y="270" width="200" height="60" rx="6" stroke="#3b82f6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ftp-arrow)">
+    <line x1="180" y1="92" x2="62" y2="148"/>
+    <line x1="195" y1="92" x2="156" y2="148"/>
+    <line x1="215" y1="92" x2="254" y2="148"/>
+    <line x1="230" y1="92" x2="350" y2="148"/>
+    <line x1="58" y1="208" x2="160" y2="268"/>
+    <line x1="156" y1="208" x2="190" y2="268"/>
+    <line x1="254" y1="208" x2="220" y2="268"/>
+    <line x1="352" y1="208" x2="250" y2="268"/>
+    <line x1="615" y1="102" x2="615" y2="158"/>
+    <line x1="615" y1="210" x2="615" y2="268"/>
+  </g>
+  <polyline class="dg-line-red" points="765,73 790,73 790,300 717,300" stroke="#d64545" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#dg-ftp-arrow-red)"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="205" y="66" font-weight="700">主執行緒</text>
+    <text x="205" y="83" font-size="12" font-family="ui-monospace, monospace">pool.map(partial_sum, …)</text>
+    <text x="58" y="174" font-weight="700">worker 1</text>
+    <text x="58" y="194" font-size="12">0–5 萬</text>
+    <text x="156" y="174" font-weight="700">worker 2</text>
+    <text x="156" y="194" font-size="12">5–10 萬</text>
+    <text x="254" y="174" font-weight="700">worker 3</text>
+    <text x="254" y="194" font-size="12">10–15 萬</text>
+    <text x="352" y="174" font-weight="700">worker 4</text>
+    <text x="352" y="194" font-size="12">15–20 萬</text>
+    <text x="205" y="294" font-weight="700">主執行緒 sum(parts)</text>
+    <text x="205" y="314" font-size="12" font-family="ui-monospace, monospace">19999900000（與單執行緒相同）</text>
+    <text x="615" y="68" font-weight="700">4 條 threading.Thread</text>
+    <text x="615" y="88" font-size="12">各做 50,000 次 total += 1</text>
+    <text x="615" y="182" font-weight="700" font-family="ui-monospace, monospace" font-size="12">threading.Lock</text>
+    <text x="615" y="199" font-size="12">一次只放一條進入</text>
+    <text x="615" y="294" font-weight="700">共享 total（nonlocal）</text>
+    <text x="615" y="314" font-size="12">結果 200,000</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="100" y="124" text-anchor="end">各取一段</text>
+    <text x="14" y="252">回傳部分和</text>
+    <text x="625" y="136">with lock:</text>
+    <text x="625" y="244">+= 1</text>
+    <text x="205" y="364" text-anchor="middle">沒有共享的可變狀態，不需要鎖</text>
+    <text x="615" y="364" text-anchor="middle">鎖保護「讀—改—寫」三步不被打斷</text>
+    <text x="615" y="392" text-anchor="middle" fill="#d64545">紅虛線＝練習 1：拿掉鎖，free-threaded 上常少算</text>
+  </g>
+</svg><figcaption><strong>架構圖｜兩種執行緒安全寫法的資料流</strong>：左：partial_sum() 讓每個 worker 只碰自己的 5 萬個數，主執行緒合併得 19999900000。右：locked_counter() 的四條執行緒共用一把鎖更新同一個 total，結果 200000。紅虛線是練習 1 拿掉鎖的情況。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：確認建置類型與兩種執行緒安全寫法</h3><p>本頁輸出以一般建置（有 GIL）的 Python 3.15 產生；在 python3.15t 上執行時第二行會顯示 free-threaded 建置為 True。輸出只包含正確性檢查，不印執行時間，因為時間受核心數與負載影響，每次都不同。</p><p><a class="button" download href="extensions/python_3_15/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;確認目前直譯器是否為 free-threaded 建置，並示範「每執行緒部分和再合併」與「共享計數器加鎖」兩種寫法。
 
 輸出只印正確性與建置資訊，不印執行時間（時間每次不同，且受核心數影響）。
 在 free-threaded 建置（python3.15t）上，未加鎖的共享計數器更容易出現遺失更新。
@@ -947,7 +1077,7 @@ if __name__ == &quot;__main__&quot;:
 free-threaded 建置：False；目前 GIL 啟用：True
 部分和合併：19999900000，與單執行緒結果相同：True
 加鎖共享計數器：200000（應為 200000）
-建議：CPU 密集工作優先讓每個執行緒處理獨立資料再合併，共享可變狀態要加鎖或改用 queue。</code></pre><h3>工程現場案例：閘道器改用 free-threaded 後，計數器偶爾少算</h3><p>某閘道器以多執行緒輪詢 40 台電表，每輪結束時累加「成功讀取次數」。在一般建置下這個未加鎖的 += 幾乎不出錯，因為 GIL 讓位元組碼切換的時機很有限；改用 free-threaded 建置後，執行緒真的同時執行，計數開始偶爾少算。這不是 free-threaded 的錯誤，而是程式原本就有的競態條件被放大了。</p><p>範例展示兩種正確寫法：讓每個執行緒只處理自己的資料、最後由主執行緒合併（不需要鎖、擴展性最好），或對共享狀態加鎖。遷移到 free-threaded 前，先用 ThreadSanitizer 或壓力測試找出這類共享可變狀態。</p><ol><li>用 sys._is_gil_enabled() 與 sysconfig 確認部署環境的實際建置，寫進啟動日誌。</li><li>列出所有跨執行緒共享的可變物件（計數器、快取、清單），改為每執行緒獨立再合併，或加鎖。</li><li>確認使用的 C 擴充套件已宣告支援 free-threading，否則匯入時 GIL 可能被重新啟用。</li><li>以相同負載比較一般建置與 free-threaded 建置的吞吐量與正確性，再決定是否切換。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>Python 3.15 已於 2026-10-09 發布，本頁核對時最新為 3.15.2。free-threaded 建置（python3.15t）仍是另外提供的建置；匯入未宣告支援的 C 擴充時，直譯器可能重新啟用 GIL，可用 sys._is_gil_enabled() 確認。 <a href="https://docs.python.org/3.15/whatsnew/3.15.html">來源：What's new in Python 3.15</a> <a href="https://docs.python.org/3/howto/free-threading-python.html">來源：Python 文件：Free-threading 支援</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 locked_counter() 中的 with lock: 拿掉，在一般建置與 free-threaded 建置各執行幾次，結果有什麼差異？</p><details><summary>看解答</summary><p>一般建置下多半仍得到 200,000，但這是 GIL 切換時機造成的巧合，不是保證；free-threaded 建置下常會少於 200,000。正確性不能依賴 GIL。</p></details></li><li><p>為什麼 partial_sum() 的寫法不需要鎖？</p><details><summary>看解答</summary><p>每個執行緒只讀取自己的範圍、回傳自己的結果，沒有共享的可變狀態；合併由主執行緒在 map() 回傳後進行。這種「分割—處理—合併」是多執行緒最容易做對、也最容易擴展的模式。</p></details></li><li><p>sysconfig.get_config_var('Py_GIL_DISABLED') 與 sys._is_gil_enabled() 回答的問題有什麼不同？</p><details><summary>看解答</summary><p>前者是編譯時設定：這個直譯器是不是 free-threaded 建置。後者是執行時狀態：此刻 GIL 是否啟用。free-threaded 建置在載入不相容擴充或設定 PYTHON_GIL=1 時，GIL 仍可能被啟用。</p></details></li><li><p>I/O 密集的 Modbus 輪詢，改用 free-threaded 建置會變快嗎？</p><details><summary>看解答</summary><p>通常幫助不大。I/O 等待時一般建置也會釋放 GIL，瓶頸在設備回應時間。free-threaded 的效益主要在 CPU 密集工作，例如大量資料解析或計算。</p></details></li></ol></section><!-- extension:end -->
+建議：CPU 密集工作優先讓每個執行緒處理獨立資料再合併，共享可變狀態要加鎖或改用 queue。</code></pre><h3>工程現場案例：閘道器改用 free-threaded 後，計數器偶爾少算</h3><p>某閘道器以多執行緒輪詢 40 台電表，每輪結束時累加「成功讀取次數」。在一般建置下這個未加鎖的 += 幾乎不出錯，因為 GIL 讓位元組碼切換的時機很有限；改用 free-threaded 建置後，執行緒真的同時執行，計數開始偶爾少算。這不是 free-threaded 的錯誤，而是程式原本就有的競態條件被放大了。</p><p>範例展示兩種正確寫法：讓每個執行緒只處理自己的資料、最後由主執行緒合併（不需要鎖、擴展性最好），或對共享狀態加鎖。遷移到 free-threaded 前，先用 ThreadSanitizer 或壓力測試找出這類共享可變狀態。</p><ol><li>用 sys._is_gil_enabled() 與 sysconfig 確認部署環境的實際建置，寫進啟動日誌。</li><li>列出所有跨執行緒共享的可變物件（計數器、快取、清單），改為每執行緒獨立再合併，或加鎖。</li><li>確認使用的 C 擴充套件已宣告支援 free-threading，否則匯入時 GIL 可能被重新啟用。</li><li>以相同負載比較一般建置與 free-threaded 建置的吞吐量與正確性，再決定是否切換。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>Python 3.15 已於 2026-10-09 發布，本頁核對時最新為 3.15.2。free-threaded 建置（python3.15t）仍是另外提供的建置；匯入未宣告支援的 C 擴充時，直譯器可能重新啟用 GIL，可用 sys._is_gil_enabled() 確認。 <a href="https://docs.python.org/3.15/whatsnew/3.15.html">來源：What's new in Python 3.15</a> <a href="https://docs.python.org/3/howto/free-threading-python.html">來源：Python 文件：Free-threading 支援</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>把 locked_counter() 中的 with lock: 拿掉，在一般建置與 free-threaded 建置各執行幾次，結果有什麼差異？</p><details><summary>看解答</summary><p>一般建置下多半仍得到 200,000，但這是 GIL 切換時機造成的巧合，不是保證；free-threaded 建置下常會少於 200,000。例如在 2 核心機器上用 CPython 3.15.2 一般建置連跑 5 次都是 200,000，換成 python3.15t 則 5 次都少於 200,000（約 13～17 萬，每次不同）。正確性不能依賴 GIL。</p></details></li><li><p>為什麼 partial_sum() 的寫法不需要鎖？</p><details><summary>看解答</summary><p>每個執行緒只讀取自己的範圍、回傳自己的結果，沒有共享的可變狀態；合併由主執行緒在 map() 回傳後進行。這種「分割—處理—合併」是多執行緒最容易做對、也最容易擴展的模式。</p></details></li><li><p>sysconfig.get_config_var('Py_GIL_DISABLED') 與 sys._is_gil_enabled() 回答的問題有什麼不同？</p><details><summary>看解答</summary><p>前者是編譯時設定：這個直譯器是不是 free-threaded 建置。後者是執行時狀態：此刻 GIL 是否啟用。free-threaded 建置在載入不相容擴充或設定 PYTHON_GIL=1 時，GIL 仍可能被啟用。</p></details></li><li><p>I/O 密集的 Modbus 輪詢，改用 free-threaded 建置會變快嗎？</p><details><summary>看解答</summary><p>通常幫助不大。I/O 等待時一般建置也會釋放 GIL，瓶頸在設備回應時間。free-threaded 的效益主要在 CPU 密集工作，例如大量資料解析或計算。</p></details></li><li><p>部署環境的啟動日誌印出「free-threaded 建置：True；目前 GIL 啟用：True」。這代表什麼？下一步該查什麼？</p><details><summary>看解答</summary><p>直譯器是 free-threaded 建置，但此刻 GIL 被重新啟用，執行緒不會真正平行（流程圖右側的橘色分支）。先查環境變數 <code>PYTHON_GIL</code> 與啟動參數 <code>-X gil</code>：用 CPython 3.15.2t 設定 <code>PYTHON_GIL=1</code> 執行本頁範例，第二行就會變成這個結果。若沒有設定，通常是匯入了未宣告支援 free-threading 的 C 擴充；直譯器重新啟用 GIL 時會印出 RuntimeWarning 並指出模組名稱，改用支援的版本或替代套件後再比較吞吐量。</p></details></li></ol></section><!-- extension:end -->
 </main>
 
   <!-- ======================== 自訂 Toast 通知 (取代 alert) ======================== -->

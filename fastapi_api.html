@@ -816,7 +816,123 @@ html[data-lab-layout] main :is(.grid,.flex)>* {max-inline-size:100%}
         <div id="checklistGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5"></div>
       </div>
     </section>
-  <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁的沙盒模擬了 CRUD。本節改成一個真正會執行的 FastAPI 程式，並加入兩個寫入控制常用的機制：Pydantic 範圍驗證，以及用 ETag／If-Match 防止兩個人同時修改同一個設定點。</p><h3>可實跑範例：設定點 API：驗證、相依替換與樂觀鎖</h3><p>get_store() 在正式環境可能連到資料庫或 BACnet 閘道器，測試時用 dependency_overrides 換成記憶體物件；TestClient 在同一個程序內送出請求，不需要啟動伺服器。PUT 沒帶 If-Match 回 428、版本不符回 412、超出範圍回 422。</p><p><a class="button" download href="extensions/fastapi_api/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;FastAPI：Pydantic 驗證、相依注入替換、ETag 條件更新，全部用 TestClient 在記憶體中測試（需 fastapi、httpx）。&quot;&quot;&quot;
+  <!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁的沙盒模擬了 CRUD。本節改成一個真正會執行的 FastAPI 程式，並加入兩個寫入控制常用的機制：Pydantic 範圍驗證，以及用 ETag／If-Match 防止兩個人同時修改同一個設定點。</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 640" role="img" aria-labelledby="dg-fpo-title dg-fpo-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-fpo-title">PUT /chillers/{cid}/setpoint 的檢查順序流程圖</title>
+  <desc id="dg-fpo-desc">對應延伸範例的 write()。FastAPI 先解析路徑、If-Match 標頭與 JSON 本文，並呼叫 Depends(get_store)（測試時被 dependency_overrides 換成記憶體 Store）。Setpoint 模型要求 5.0 ≤ value ≤ 15.0，不符就回 422，這個判斷在 write() 執行之前，所以超出範圍的本文即使沒帶 If-Match 或冰機代號不存在，也都回 422，不會回 428 或 404；但 get_store() 在回 422 之前已經被呼叫過一次。進入 write() 後依序檢查：冰機代號不存在回 404；沒有 If-Match 回 428；If-Match 與目前版本不符回 412；全部通過才更新 value、version 加 1，回 200 並附新的 ETag。範例中 25.0 回 422、舊 ETag 回 412、不存在的 CH-99 回 404，皆已實際執行驗證。</desc>
+  <defs>
+    <marker id="dg-fpo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="70" y="12" width="320" height="48" rx="24" stroke="#3b82f6"/>
+    <rect class="dg-box" x="70" y="84" width="320" height="48" rx="6" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,158 380,192 230,226 80,192" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,260 370,292 230,324 90,292" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,352 370,384 230,416 90,384" stroke="currentColor"/>
+    <polygon class="dg-box" points="230,444 380,476 230,508 80,476" stroke="currentColor"/>
+    <rect class="dg-green" x="70" y="538" width="320" height="56" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-red" x="440" y="166" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="266" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="440" y="358" width="300" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="440" y="450" width="300" height="52" rx="6" stroke="#e07b1f"/>
+  </g>
+  <line x1="20" y1="242" x2="740" y2="242" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity=".6"/>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-fpo-arrow)">
+    <line x1="230" y1="60" x2="230" y2="82"/>
+    <line x1="230" y1="132" x2="230" y2="156"/>
+    <line x1="230" y1="226" x2="230" y2="258"/>
+    <line x1="230" y1="324" x2="230" y2="350"/>
+    <line x1="230" y1="416" x2="230" y2="442"/>
+    <line x1="230" y1="508" x2="230" y2="536"/>
+    <line x1="380" y1="192" x2="438" y2="192"/>
+    <line x1="370" y1="292" x2="438" y2="292"/>
+    <line x1="370" y1="384" x2="438" y2="384"/>
+    <line x1="380" y1="476" x2="438" y2="476"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="230" y="34" font-weight="700">PUT /chillers/{cid}/setpoint</text>
+    <text x="230" y="51" font-size="12">路徑、If-Match 標頭、JSON 本文</text>
+    <text x="230" y="105" font-weight="700">解析參數：呼叫 Depends(get_store)</text>
+    <text x="230" y="123" font-size="12">同時驗證本文；測試時換成記憶體 Store</text>
+    <text x="230" y="188">Setpoint 驗證通過？</text>
+    <text x="230" y="206" font-size="12">5.0 ≤ value ≤ 15.0</text>
+    <text x="230" y="297">cid 在 store 中？</text>
+    <text x="230" y="389">有 If-Match？</text>
+    <text x="230" y="481">If-Match == 目前 ETag？</text>
+    <text x="230" y="562" font-weight="700">更新 value，version + 1</text>
+    <text x="230" y="582" font-size="12">200，回應附新 ETag（例："2"）</text>
+    <text x="590" y="188" font-weight="700">422 Unprocessable Content</text>
+    <text x="590" y="207" font-size="12">例：value 25.0；write() 不會執行</text>
+    <text x="590" y="288" font-weight="700">404 unknown chiller</text>
+    <text x="590" y="307" font-size="12">例：GET／PUT CH-99</text>
+    <text x="590" y="380" font-weight="700">428 Precondition Required</text>
+    <text x="590" y="399" font-size="12">拒絕無條件覆寫</text>
+    <text x="590" y="472" font-weight="700">412 Precondition Failed</text>
+    <text x="590" y="491" font-size="12">版本已變更，重新 GET 再決定</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="392" y="184">否</text>
+    <text x="238" y="238">是</text>
+    <text x="382" y="284">否</text>
+    <text x="238" y="342">是</text>
+    <text x="382" y="376">否</text>
+    <text x="238" y="434">是</text>
+    <text x="392" y="468">否</text>
+    <text x="238" y="526">是</text>
+    <text x="740" y="236" text-anchor="end">↑ FastAPI 參數解析　↓ write() 本體</text>
+  </g>
+  <text x="380" y="624" fill="currentColor" font-size="12" text-anchor="middle">422 在 write() 之前決定：超出範圍且沒帶 If-Match → 422 而非 428；但 get_store() 已被呼叫（實測）</text>
+</svg><figcaption><strong>流程圖｜PUT 設定點的檢查順序</strong>：對應範例的 write()：本文範圍驗證在 write() 之前完成，所以 25.0 不論有沒有 If-Match、冰機存不存在都回 422；通過後才依序檢查 404、428、412，全部通過才更新版本並回新 ETag。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="architecture"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 420" role="img" aria-labelledby="dg-fdo-title dg-fdo-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-fdo-title">以 Depends 與 dependency_overrides 隔離設備的架構圖</title>
+  <desc id="dg-fdo-desc">對應延伸範例的 get_store() 與 __main__ 區塊。read() 與 write() 都以 Depends(get_store) 取得儲存物件，不直接建立連線。正式環境由 get_store 連到資料庫或 BACnet 閘道器，最後寫到冰機控制器；範例中的 get_store 直接丟 RuntimeError，提醒測試必須替換。測試時設定 app.dependency_overrides[get_store] = lambda: store，改用記憶體 Store，初始資料為 CH-01 value 7.0、version 1。TestClient 在同一個程序內把請求交給 app，不開網路埠、不啟動伺服器，也不會碰到設備。測試結束要呼叫 app.dependency_overrides.clear()，避免替身留到其他測試。</desc>
+  <defs>
+    <marker id="dg-fdo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="40" width="200" height="72" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="280" y="40" width="200" height="72" rx="6" stroke="currentColor"/>
+    <rect class="dg-box" x="280" y="170" width="200" height="60" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange dg-dash" x="540" y="40" width="200" height="72" rx="6" stroke="#e07b1f" stroke-dasharray="6 4"/>
+    <rect class="dg-orange dg-dash" x="540" y="150" width="200" height="60" rx="6" stroke="#e07b1f" stroke-dasharray="6 4"/>
+    <rect class="dg-green" x="540" y="260" width="200" height="72" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="20" y="360" width="720" height="48" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-fdo-arrow)">
+    <line x1="220" y1="76" x2="278" y2="76"/>
+    <line x1="380" y1="112" x2="380" y2="168"/>
+    <line x1="640" y1="112" x2="640" y2="148"/>
+  </g>
+  <g stroke-width="1.5" fill="none" marker-end="url(#dg-fdo-arrow)">
+    <polyline points="480,186 510,186 510,76 538,76" stroke="currentColor" stroke-dasharray="6 4"/>
+    <polyline points="480,214 510,214 510,296 538,296" stroke="#2f9e5b" class="dg-line-green"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="120" y="68" font-weight="700">TestClient(app)</text>
+    <text x="120" y="88" font-size="12">同一程序內送請求</text>
+    <text x="120" y="104" font-size="12">不開埠、不啟動伺服器</text>
+    <text x="380" y="68" font-weight="700">FastAPI app</text>
+    <text x="380" y="88" font-size="12">read()：GET 附 ETag</text>
+    <text x="380" y="104" font-size="12">write()：PUT 條件更新</text>
+    <text x="380" y="196" font-weight="700">Depends(get_store)</text>
+    <text x="380" y="216" font-size="12">路由不直接建立連線</text>
+    <text x="640" y="68" font-weight="700">正式：get_store()</text>
+    <text x="640" y="88" font-size="12">連資料庫或 BACnet 閘道器</text>
+    <text x="640" y="104" font-size="12">範例中直接丟 RuntimeError</text>
+    <text x="640" y="176" font-weight="700">冰機控制器</text>
+    <text x="640" y="196" font-size="12">測試絕不能寫到這裡</text>
+    <text x="640" y="288" font-weight="700">測試：記憶體 Store</text>
+    <text x="640" y="308" font-size="12">CH-01：value 7.0、version 1</text>
+    <text x="640" y="324" font-size="12">dependency_overrides 注入</text>
+    <text x="380" y="389" font-size="12">app.dependency_overrides[get_store] = lambda: store；測試結束呼叫 app.dependency_overrides.clear()</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="516" y="138" text-anchor="start">正式</text>
+    <text x="516" y="252" text-anchor="start">測試</text>
+  </g>
+</svg><figcaption><strong>架構圖｜以相依注入隔離設備</strong>：對應範例的 get_store() 與 __main__：路由只透過 Depends 取得儲存物件。正式環境連資料庫或 BACnet 閘道器；測試以 dependency_overrides 換成記憶體 Store，TestClient 在同一程序內送請求，不會寫到冰機。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：設定點 API：驗證、相依替換與樂觀鎖</h3><p>get_store() 在正式環境可能連到資料庫或 BACnet 閘道器，測試時用 dependency_overrides 換成記憶體物件；TestClient 在同一個程序內送出請求，不需要啟動伺服器。PUT 沒帶 If-Match 回 428、版本不符回 412、超出範圍回 422。</p><p><a class="button" download href="extensions/fastapi_api/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;FastAPI：Pydantic 驗證、相依注入替換、ETag 條件更新，全部用 TestClient 在記憶體中測試（需 fastapi、httpx）。&quot;&quot;&quot;
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
@@ -883,7 +999,7 @@ PUT 無 If-Match 428
 PUT 正確版本 200 {&#x27;chiller&#x27;: &#x27;CH-01&#x27;, &#x27;value&#x27;: 8.0} 新 ETag &quot;2&quot;
 PUT 舊版本   412
 PUT 超出範圍 422 Input should be less than or equal to 15
-GET 不存在  404</code></pre><h3>工程現場案例：兩位值班人員同時調整冰水出水溫度</h3><p>夜間兩位值班人員從不同畫面讀到冰水出水設定點 7.0 °C。A 改成 8.0 °C 以節能，幾秒後 B 依舊畫面改成 6.5 °C 以應付機房高溫。沒有版本控制時，B 的寫入直接蓋掉 A 的決定，雙方都以為自己的設定生效。</p><p>加上 ETag 後，B 送出的 If-Match 是舊版本 "1"，伺服器回 412，B 必須重新讀取最新值（8.0 °C）再決定。範圍驗證則確保任何人都不能送出 25 °C 這類明顯錯誤的值，錯誤在 API 層就被擋下，不會到達冰機。</p><ol><li>寫入類 API 一律回傳 ETag，並要求寫入時帶 If-Match（缺少時回 428）。</li><li>設定點的合法範圍寫在 Pydantic 模型，與設備手冊一致，並在 OpenAPI 文件中可見。</li><li>外部系統（資料庫、閘道器）都以 Depends 注入，測試時替換，避免測試真的寫到設備。</li><li>記錄每次成功寫入的使用者、舊值、新值與版本。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>此延伸範例使用 FastAPI 0.141.1 與 Pydantic 2.14.4 驗證。FastAPI 仍為 0.x 版本，次版號更新可能有行為變更，requirements 應固定版本並在升級時跑完整測試。 <a href="https://pypi.org/project/fastapi/">來源：PyPI：fastapi</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼缺少 If-Match 回 428 而不是直接允許寫入？</p><details><summary>看解答</summary><p>428 Precondition Required（RFC 6585）表示伺服器要求條件式請求。若允許無條件寫入，舊版用戶端或手寫腳本就能繞過版本檢查，樂觀鎖形同虛設。</p></details></li><li><p>範例中 Setpoint 的 value 若傳入字串 "8.0"，會被接受嗎？</p><details><summary>看解答</summary><p>會。Pydantic 預設的寬鬆模式會把數字字串轉成 float。若要嚴格只接受數字，可在欄位上設定 strict=True 或使用 StrictFloat。</p></details></li><li><p>dependency_overrides 用完後應該怎麼處理？</p><details><summary>看解答</summary><p>測試結束後要清除（app.dependency_overrides.clear()），否則同一個 app 物件在其他測試中仍會使用替身。pytest 中通常寫成 fixture，在 yield 之後清除。</p></details></li><li><p>若兩個請求在同一毫秒內都帶正確的 If-Match 到達，範例能保證只有一個成功嗎？</p><details><summary>看解答</summary><p>不能。範例的「比對版本再更新」不是原子操作，在多工作者或多執行緒部署下仍有競態。正式環境要靠資料庫的條件更新（UPDATE … WHERE version = ?）或鎖來保證。</p></details></li></ol></section><!-- extension:end -->
+GET 不存在  404</code></pre><h3>工程現場案例：兩位值班人員同時調整冰水出水溫度</h3><p>夜間兩位值班人員從不同畫面讀到冰水出水設定點 7.0 °C。A 改成 8.0 °C 以節能，幾秒後 B 依舊畫面改成 6.5 °C 以應付機房高溫。沒有版本控制時，B 的寫入直接蓋掉 A 的決定，雙方都以為自己的設定生效。</p><p>加上 ETag 後，B 送出的 If-Match 是舊版本 "1"，伺服器回 412，B 必須重新讀取最新值（8.0 °C）再決定。範圍驗證則確保任何人都不能送出 25 °C 這類明顯錯誤的值，錯誤在 API 層就被擋下，不會到達冰機。</p><ol><li>寫入類 API 一律回傳 ETag，並要求寫入時帶 If-Match（缺少時回 428）。</li><li>設定點的合法範圍寫在 Pydantic 模型，與設備手冊一致，並在 OpenAPI 文件中可見。</li><li>外部系統（資料庫、閘道器）都以 Depends 注入，測試時替換，避免測試真的寫到設備。</li><li>記錄每次成功寫入的使用者、舊值、新值與版本。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>此延伸範例使用 FastAPI 0.141.1 與 Pydantic 2.14.4 驗證。FastAPI 仍為 0.x 版本，次版號更新可能有行為變更，requirements 應固定版本並在升級時跑完整測試。 <a href="https://pypi.org/project/fastapi/">來源：PyPI：fastapi</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼缺少 If-Match 回 428 而不是直接允許寫入？</p><details><summary>看解答</summary><p>428 Precondition Required（RFC 6585）表示伺服器要求條件式請求。若允許無條件寫入，舊版用戶端或手寫腳本就能繞過版本檢查，樂觀鎖形同虛設。</p></details></li><li><p>範例中 Setpoint 的 value 若傳入字串 "8.0"，會被接受嗎？</p><details><summary>看解答</summary><p>會。Pydantic 預設的寬鬆模式會把數字字串轉成 float。若要嚴格只接受數字，可在欄位上設定 strict=True 或使用 StrictFloat。</p></details></li><li><p>dependency_overrides 用完後應該怎麼處理？</p><details><summary>看解答</summary><p>測試結束後要清除（app.dependency_overrides.clear()），否則同一個 app 物件在其他測試中仍會使用替身。pytest 中通常寫成 fixture，在 yield 之後清除。</p></details></li><li><p>若兩個請求在同一毫秒內都帶正確的 If-Match 到達，範例能保證只有一個成功嗎？</p><details><summary>看解答</summary><p>不能。範例的「比對版本再更新」不是原子操作，在多工作者或多執行緒部署下仍有競態。正式環境要靠資料庫的條件更新（UPDATE … WHERE version = ?）或鎖來保證。</p></details></li><li><p>送出 PUT /chillers/CH-01/setpoint、本文 value 為 25.0、沒帶 If-Match，會回 428 還是 422？改送到不存在的 CH-99 呢？</p><details><summary>看解答</summary><p>兩者都回 422（已實際執行驗證）。Setpoint 的範圍驗證由 FastAPI 在呼叫 write() 之前完成，本文不合法時 write() 根本不會執行，裡面的 404 與 428 檢查也就輪不到。若 API 文件承諾「缺 If-Match 一律 428」，要知道這個順序只在本文合法時成立。</p></details></li><li><p>承上題，回 422 的那次請求有沒有呼叫 get_store()？這對正式環境有什麼影響？</p><details><summary>看解答</summary><p>有。把 get_store 換成會計數的替身後實測，422 的請求仍呼叫了 1 次：FastAPI 先解析所有參數與相依，再一起回報驗證錯誤。若正式的 get_store() 每次都開資料庫或閘道器連線，無效請求也會占用連線；應改用帶 yield 的相依在回應後釋放資源，或讓連線延到真正讀寫時才建立。</p></details></li></ol></section><!-- extension:end -->
 </main>
 
   <footer class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-2">

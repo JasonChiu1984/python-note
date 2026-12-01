@@ -347,6 +347,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v</code></pre><div class="
 <div class="course-example" id="example-database-unit-of-work">
 <h3>範例程式碼 · SQLite 交易與回滾</h3>
 <p>沿著 service、repository 和 uow 追蹤同一筆新增，查看失敗時哪一層撤銷交易。</p>
+<p><strong>2026-11-30 修正：</strong>舊版 <code>UnitOfWork.open()</code> 每次都執行 <code>initialize_database()</code>，其中的 <code>INSERT OR IGNORE</code> 要取得寫入鎖，所以另一個寫入交易還沒結束時，連唯讀的 <code>list_open_notes()</code> 也會等滿 5 秒再丟 <code>OperationalError: database is locked</code>，且該連線沒有被關閉。現在建表移到 <code>NoteService</code> 建立時執行一次；寫入用 <code>BEGIN IMMEDIATE</code>、唯讀用延遲 <code>BEGIN</code>，與下方單檔實驗的交易規則一致。<code>mark_done()</code> 改為回報 <code>rowcount</code>，<code>complete_note()</code> 遇到不存在或已完成的筆記丟 <code>LookupError</code>。測試由 3 項增為 10 項。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/database_unit_of_work
 PYTHONPATH=src python3 -m database_unit_of_work.demo</code></pre>
 <!-- example-source: database_unit_of_work -->
@@ -407,11 +408,13 @@ class NoteRepository:
         ).fetchall()
         return [self._map_row(row) for row in rows]
 
-    def mark_done(self, note_id: int) -&gt; None:
-        self._conn.execute(
-            "UPDATE notes SET status = 'done' WHERE id = ?",
+    def mark_done(self, note_id: int) -&gt; bool:
+        """Return True only when an open note actually changed to done."""
+        cursor = self._conn.execute(
+            "UPDATE notes SET status = 'done' WHERE id = ? AND status = 'open'",
             (note_id,),
         )
+        return cursor.rowcount == 1
 
     @staticmethod
     def _map_row(row: sqlite3.Row) -&gt; Note:
@@ -421,39 +424,42 @@ class NoteRepository:
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/database_unit_of_work/src/database_unit_of_work/schema.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+from contextlib import closing
+from pathlib import Path
 import sqlite3
 
 SCHEMA_VERSION = "20260513_001"
 
 
-def initialize_database(conn: sqlite3.Connection) -&gt; None:
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version TEXT PRIMARY KEY,
-            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS notes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL UNIQUE,
-            status TEXT NOT NULL DEFAULT 'open',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            CHECK (length(trim(title)) &gt; 0),
-            CHECK (status IN ('open', 'done', 'archived'))
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_status ON notes(status)")
-    conn.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)",
-        (SCHEMA_VERSION,),
-    )
-    conn.commit()
+def initialize_database(database_path: str | Path, *, timeout: float = 5.0) -&gt; None:
+    """Apply the schema once, in its own short transaction (not per request)."""
+    with closing(sqlite3.connect(str(database_path), timeout=timeout)) as conn:
+        with conn:  # commit on success, rollback on error; closing() closes
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CHECK (length(trim(title)) &gt; 0),
+                    CHECK (status IN ('open', 'done', 'archived'))
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_status ON notes(status)")
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)",
+                (SCHEMA_VERSION,),
+            )
 </code></pre></details>
 <details class="example-file"><summary><code>src/database_unit_of_work/service.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/database_unit_of_work/src/database_unit_of_work/service.py">在 GitHub 查看此檔案</a></p>
@@ -462,33 +468,44 @@ def initialize_database(conn: sqlite3.Connection) -&gt; None:
 from pathlib import Path
 
 from .repository import Note
+from .schema import initialize_database
 from .uow import UnitOfWork
 
 
 class NoteService:
-    def __init__(self, database_path: str | Path) -&gt; None:
+    def __init__(self, database_path: str | Path, *, timeout: float = 5.0) -&gt; None:
         self._database_path = database_path
+        self._timeout = timeout
+        initialize_database(database_path, timeout=timeout)  # once, not per request
+
+    def _uow(self, *, write: bool) -&gt; UnitOfWork:
+        return UnitOfWork.open(self._database_path, write=write, timeout=self._timeout)
 
     def create_note(self, title: str) -&gt; Note:
         normalized_title = title.strip()
         if not normalized_title:
             raise ValueError("title must not be blank")
 
-        with UnitOfWork.open(self._database_path) as uow:
+        with self._uow(write=True) as uow:
             note = uow.notes.add(normalized_title)
             uow.commit()
-            return note
+        return note  # reported only after COMMIT succeeded and the UoW closed
+
+    def complete_note(self, note_id: int) -&gt; None:
+        with self._uow(write=True) as uow:
+            if not uow.notes.mark_done(note_id):
+                raise LookupError(f"no open note with id {note_id}")
+            uow.commit()
 
     def create_then_fail(self, title: str) -&gt; None:
-        with UnitOfWork.open(self._database_path) as uow:
+        with self._uow(write=True) as uow:
             uow.notes.add(title.strip())
             raise RuntimeError("simulated failure before commit")
 
     def list_open_notes(self) -&gt; list[Note]:
-        with UnitOfWork.open(self._database_path) as uow:
-            notes = uow.notes.list_by_status("open")
-            uow.commit()
-            return notes
+        # Read-only: deferred BEGIN, no commit; __exit__ ends the read transaction.
+        with self._uow(write=False) as uow:
+            return uow.notes.list_by_status("open")
 </code></pre></details>
 <details class="example-file"><summary><code>src/database_unit_of_work/uow.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/database_unit_of_work/src/database_unit_of_work/uow.py">在 GitHub 查看此檔案</a></p>
@@ -499,27 +516,53 @@ import sqlite3
 from types import TracebackType
 
 from .repository import NoteRepository
-from .schema import initialize_database
 
 
 class UnitOfWork:
-    def __init__(self, conn: sqlite3.Connection) -&gt; None:
+    """One connection, one transaction; uncommitted work is always rolled back.
+
+    The UoW never runs migrations: schema setup happens once in
+    ``initialize_database`` so a read-only request never needs the write lock.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, *, write: bool = True) -&gt; None:
         self._conn = conn
+        self._write = write
         self.notes = NoteRepository(conn)
         self._committed = False
 
     @classmethod
-    def open(cls, database_path: str | Path) -&gt; "UnitOfWork":
-        conn = sqlite3.connect(str(database_path))
-        conn.row_factory = sqlite3.Row
-        initialize_database(conn)
-        return cls(conn)
+    def open(
+        cls,
+        database_path: str | Path,
+        *,
+        write: bool = True,
+        timeout: float = 5.0,
+    ) -&gt; "UnitOfWork":
+        # isolation_level=None: the UoW issues BEGIN/COMMIT itself instead of
+        # relying on sqlite3's implicit BEGIN before DML.
+        conn = sqlite3.connect(str(database_path), timeout=timeout, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")  # per connection, before BEGIN
+        except BaseException:
+            conn.close()
+            raise
+        return cls(conn, write=write)
 
     def __enter__(self) -&gt; "UnitOfWork":
-        self._conn.execute("BEGIN")
+        try:
+            # Writers take the write lock up front (waits up to timeout);
+            # readers use a deferred BEGIN and never queue behind a writer.
+            self._conn.execute("BEGIN IMMEDIATE" if self._write else "BEGIN")
+        except BaseException:
+            self._conn.close()
+            raise
         return self
 
     def commit(self) -&gt; None:
+        if not self._write:
+            raise RuntimeError("read-only unit of work cannot commit")
         self._conn.commit()
         self._committed = True
 
@@ -532,9 +575,11 @@ class UnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -&gt; None:
-        if exc_type is not None or not self._committed:
-            self.rollback()
-        self._conn.close()
+        try:
+            if exc_type is not None or not self._committed:
+                self.rollback()
+        finally:
+            self._conn.close()  # released even if rollback itself fails
 </code></pre></details>
 <details class="example-file"><summary><code>src/database_unit_of_work/__init__.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/database_unit_of_work/src/database_unit_of_work/__init__.py">在 GitHub 查看此檔案</a></p>
@@ -555,6 +600,7 @@ import tempfile
 import unittest
 
 from database_unit_of_work.service import NoteService
+from database_unit_of_work.uow import UnitOfWork
 
 
 class DatabaseUnitOfWorkTest(unittest.TestCase):
@@ -565,6 +611,13 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
 
     def tearDown(self) -&gt; None:
         self._tmpdir.cleanup()
+
+    def _hold_write_lock(self) -&gt; sqlite3.Connection:
+        writer = sqlite3.connect(self.database_path, isolation_level=None)
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO notes(title) VALUES ('uncommitted by other writer')")
+        self.addCleanup(writer.close)
+        return writer
 
     def test_create_and_list_open_notes(self) -&gt; None:
         self.service.create_note("first")
@@ -586,6 +639,56 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
             self.service.create_then_fail("should rollback")
 
         self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_blank_title_rejected_before_transaction(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            self.service.create_note("   ")
+        self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_read_does_not_wait_for_another_writer(self) -&gt; None:
+        self.service.create_note("pump inspection")
+        fast = NoteService(self.database_path, timeout=0.1)
+        self._hold_write_lock()
+
+        # Read-only UoW must not queue for the write lock; it also must not
+        # see the other connection's uncommitted row.
+        titles = [note.title for note in fast.list_open_notes()]
+        self.assertEqual(titles, ["pump inspection"])
+
+    def test_write_times_out_while_another_writer_holds_lock(self) -&gt; None:
+        fast = NoteService(self.database_path, timeout=0.1)
+        writer = self._hold_write_lock()
+
+        with self.assertRaises(sqlite3.OperationalError):
+            fast.create_note("blocked")
+        writer.rollback()
+        self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_complete_note_marks_done_once(self) -&gt; None:
+        note = self.service.create_note("replace AHU filter")
+
+        self.service.complete_note(note.id)
+
+        self.assertEqual(self.service.list_open_notes(), [])
+        with self.assertRaises(LookupError):
+            self.service.complete_note(note.id)  # already done
+
+    def test_complete_unknown_note_raises(self) -&gt; None:
+        with self.assertRaises(LookupError):
+            self.service.complete_note(999)
+
+    def test_schema_version_recorded_once(self) -&gt; None:
+        NoteService(self.database_path)
+        self.service.create_note("a")
+        self.service.list_open_notes()
+        with UnitOfWork.open(self.database_path, write=False) as uow:
+            count = uow._conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_read_only_uow_cannot_commit(self) -&gt; None:
+        with self.assertRaises(RuntimeError):
+            with UnitOfWork.open(self.database_path, write=False) as uow:
+                uow.commit()
 
 
 if __name__ == "__main__":
@@ -1075,7 +1178,67 @@ END CATCH;</code></pre>
     <text x="380" y="480">'1795800060' 這類文字會因 INTEGER 型別親和性轉成整數，仍能撞到主鍵；</text>
     <text x="380" y="500">真正漏網的是數值合法、單位錯誤的資料。</text>
   </g>
-</svg><figcaption><strong>流程圖｜一筆讀值寫入 reading 表時的檢查順序</strong>：對應範例的三種寫入：品質值不合法先被 CHECK 擋下（即使用 UPSERT），主鍵衝突時看語句有沒有 ON CONFLICT 決定拒絕或更新。主鍵只防同一個鍵，單位錯誤的時間戳要靠範圍檢查。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：時序表設計與查詢計畫</h3><p>主鍵（point_id, ts）讓同一點位同一時間只能有一筆；WITHOUT ROWID 讓資料依主鍵排序存放。查詢計畫顯示：依點位加時間範圍的查詢走主鍵，只依時間的查詢則全表掃描，直到建立時間索引。</p><p><a class="button" download href="extensions/python_database_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;時序資料表設計：複合主鍵防重複、索引讓查詢走索引、用 EXPLAIN QUERY PLAN 驗證（標準函式庫 sqlite3）。&quot;&quot;&quot;
+</svg><figcaption><strong>流程圖｜一筆讀值寫入 reading 表時的檢查順序</strong>：對應範例的三種寫入：品質值不合法先被 CHECK 擋下（即使用 UPSERT），主鍵衝突時看語句有沒有 ON CONFLICT 決定拒絕或更新。主鍵只防同一個鍵，單位錯誤的時間戳要靠範圍檢查。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-3" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 580" role="img" aria-labelledby="dg-dbl-title dg-dbl-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-dbl-title">另一個寫入交易未結束時，唯讀查詢的兩種結果</title>
+  <desc id="dg-dbl-desc">對應範例專案 database_unit_of_work 的深度改寫與測試 test_read_does_not_wait_for_another_writer。閘道器的寫入連線先執行 BEGIN IMMEDIATE 取得寫入鎖，再 INSERT 一筆尚未提交的資料。舊版 list_open_notes 透過 UnitOfWork.open 每次執行 initialize_database，其中 INSERT OR IGNORE schema_migrations 也要寫入鎖，於是等滿 timeout 5 秒後丟 OperationalError: database is locked，而且這條連線沒有關閉。新版把建表移到 NoteService 建立時執行一次，唯讀的 UnitOfWork 只用延遲的 BEGIN 加 SELECT，不必搶寫入鎖，立刻讀到已提交的一筆 pump inspection，看不到另一連線未提交的列，結束時 ROLLBACK 讀交易並關閉連線。寫入的 create_note 則用 BEGIN IMMEDIATE，在 timeout 內等不到鎖時同樣丟 OperationalError。</desc>
+  <defs>
+    <marker id="dg-dbl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="20" y="14" width="180" height="46" rx="6" stroke="#3b82f6"/>
+    <rect class="dg-box" x="240" y="14" width="180" height="46" rx="6"/>
+    <rect class="dg-box" x="460" y="14" width="180" height="46" rx="6"/>
+    <rect class="dg-box" x="680" y="14" width="180" height="46" rx="6"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" opacity="0.6">
+    <line x1="110" y1="60" x2="110" y2="500"/>
+    <line x1="330" y1="60" x2="330" y2="500"/>
+    <line x1="550" y1="60" x2="550" y2="268"/>
+    <line x1="770" y1="60" x2="770" y2="418"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="460" y="270" width="180" height="70" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="680" y="420" width="180" height="70" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="20" y="514" width="840" height="52" rx="6" stroke="currentColor"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-dbl-arrow)">
+    <line x1="110" y1="104" x2="328" y2="104"/>
+    <line x1="110" y1="144" x2="328" y2="144"/>
+    <line x1="550" y1="206" x2="332" y2="206"/>
+    <line class="dg-line-red" x1="330" y1="248" x2="548" y2="248" stroke="#d64545" stroke-dasharray="6 4"/>
+    <line x1="770" y1="376" x2="332" y2="376"/>
+    <line class="dg-line-green" x1="330" y1="404" x2="768" y2="404" stroke="#2f9e5b"/>
+    <line x1="110" y1="476" x2="328" y2="476" stroke-dasharray="6 4"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="110" y="35" font-weight="700">閘道器寫入連線</text>
+    <text x="110" y="52" font-size="12">另一個程序</text>
+    <text x="330" y="35" font-weight="700">notes.db 鎖</text>
+    <text x="330" y="52" font-size="12">同時只有一個寫入者</text>
+    <text x="550" y="35" font-weight="700">list_open_notes()</text>
+    <text x="550" y="52" font-size="12">舊版</text>
+    <text x="770" y="35" font-weight="700">list_open_notes()</text>
+    <text x="770" y="52" font-size="12">新版（write=False）</text>
+    <text x="220" y="97" font-size="12">BEGIN IMMEDIATE：取得寫入鎖</text>
+    <text x="220" y="137" font-size="12">INSERT（尚未 COMMIT）</text>
+    <text x="440" y="182" font-size="12">open() 跑 initialize_database</text>
+    <text x="440" y="199" font-size="12">INSERT OR IGNORE 要寫入鎖</text>
+    <text x="440" y="241" font-size="12">busy：等滿 timeout 5 s</text>
+    <text x="550" y="292" font-weight="700">OperationalError</text>
+    <text x="550" y="310" font-size="12">database is locked</text>
+    <text x="550" y="328" font-size="12">連線沒有關閉</text>
+    <text x="550" y="369" font-size="12">BEGIN（延遲）＋ SELECT，不要寫入鎖</text>
+    <text x="550" y="397" font-size="12">只讀到已提交的列</text>
+    <text x="770" y="442" font-weight="700">['pump inspection']</text>
+    <text x="770" y="460" font-size="12">0.0 s，看不到未提交列</text>
+    <text x="770" y="478" font-size="12">ROLLBACK 讀交易＋close</text>
+    <text x="220" y="469" font-size="12">COMMIT／ROLLBACK 才釋放鎖</text>
+    <text x="440" y="536" font-size="12">寫入的 create_note() 用 BEGIN IMMEDIATE：在 timeout 內等鎖，等不到同樣丟 OperationalError，</text>
+    <text x="440" y="555" font-size="12">連線在 finally 關閉（test_write_times_out_while_another_writer_holds_lock）。</text>
+  </g>
+</svg><figcaption><strong>序列圖｜另一個寫入交易未結束時，唯讀查詢的兩種結果</strong>：對應本頁「SQLite 範例專案」的深度改寫與練習 8：舊版每次開 UoW 都跑 initialize_database，INSERT OR IGNORE 讓唯讀查詢也排隊等寫入鎖；新版把建表移到 NoteService 建立時，唯讀 UoW 只用延遲 BEGIN，立刻讀到已提交的資料。寫入仍用 BEGIN IMMEDIATE 等鎖。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：時序表設計與查詢計畫</h3><p>主鍵（point_id, ts）讓同一點位同一時間只能有一筆；WITHOUT ROWID 讓資料依主鍵排序存放。查詢計畫顯示：依點位加時間範圍的查詢走主鍵，只依時間的查詢則全表掃描，直到建立時間索引。</p><p><a class="button" download href="extensions/python_database_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;時序資料表設計：複合主鍵防重複、索引讓查詢走索引、用 EXPLAIN QUERY PLAN 驗證（標準函式庫 sqlite3）。&quot;&quot;&quot;
 import sqlite3
 
 db = sqlite3.connect(&quot;:memory:&quot;)
@@ -1119,7 +1282,7 @@ except sqlite3.IntegrityError as e:
 依點位＋時間：SEARCH reading USING PRIMARY KEY (point_id=? AND ts&gt;? AND ts&lt;?)
 只依時間：SCAN reading
 加上時間索引後： SEARCH reading USING INDEX idx_reading_ts (ts&gt;? AND ts&lt;?)
-品質值不合法： CHECK constraint failed: quality IN (&#x27;good&#x27;,&#x27;uncertain&#x27;,&#x27;bad&#x27;)</code></pre><h3>工程現場案例：一年後，「昨天所有點位的平均值」要跑 3 分鐘</h3><p>某系統的讀值表只有自動遞增的 id 主鍵。資料量小時一切正常，一年後累積上億筆，按時間範圍查詢要掃描整張表。另一個問題是閘道器重送時同樣的資料被寫入兩次，平均值與加總都偏了。</p><p>以（點位, 時間）為主鍵同時解決重複與「單一點位查詢」的效能；若常需要跨點位依時間查詢，再加上時間索引。每次新增查詢都用 EXPLAIN QUERY PLAN（其他資料庫用 EXPLAIN）確認，而不是等資料變多才發現。</p><ol><li>時序表以業務鍵（點位、時間）作為主鍵或唯一索引。</li><li>寫入使用 UPSERT，讓重送具有冪等性。</li><li>用 CHECK 或外鍵限制欄位的合法值。</li><li>為常用查詢檢查查詢計畫，並用接近真實規模的資料測試。</li><li>逐小時彙總使用 ts &gt;= start AND ts &lt; stop；實際程式以參數綁定起迄 UTC epoch 秒。</li></ol><h3>版本與法規更新（核對日期 2026-11-29）</h3><ul><li>SQLite 的 WITHOUT ROWID 自 3.8.2 起提供，UPSERT 自 3.24 起提供，Python 內建 sqlite3 在目前支援的版本中皆已滿足。大量時序資料可考慮 TimescaleDB 或 InfluxDB，本頁核對時 SQLAlchemy 最新版為 2.1.9。 <a href="https://www.sqlite.org/withoutrowid.html">來源：SQLite：WITHOUT ROWID</a> <a href="https://www.sqlite.org/eqp.html">來源：SQLite：EXPLAIN QUERY PLAN</a></li><li>SQLite 的 BETWEEN 是雙端含入。時序報表多用可相鄰拼接的半開區間，無需用減 1 秒或微秒的方式修補端點。 <a href="https://www.sqlite.org/lang_expr.html#the_between_operator">來源：SQLite：BETWEEN operator</a> <a href="https://www.sqlite.org/optoverview.html">來源：SQLite：Query optimizer overview</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼主鍵是 (point_id, ts) 而不是 (ts, point_id)？</p><details><summary>看解答</summary><p>最常見的查詢是「某個點位在某段時間的資料」，主鍵第一欄為 point_id 時可以先定位點位，再在該點位內依時間範圍搜尋。若第一欄是 ts，單一點位的查詢就要掃過該時間範圍內所有點位的資料。</p></details></li><li><p>ON CONFLICT … DO UPDATE 與 INSERT OR IGNORE 該怎麼選？</p><details><summary>看解答</summary><p>重送的資料與原資料相同時兩者結果一樣。若重送可能帶有更正後的值（例如補值），用 DO UPDATE；若第一次寫入的值才是權威，用 IGNORE。這是業務規則，要明確決定。</p></details></li><li><p>ts 用整數 epoch 秒而不是文字日期，有什麼好處？</p><details><summary>看解答</summary><p>比較與範圍查詢快、不受時區格式影響、占用空間小。顯示時再轉成當地時間。重要的是全系統統一使用 UTC。</p></details></li><li><p>加上時間索引後，寫入會變慢嗎？</p><details><summary>看解答</summary><p>會，每次寫入都要多更新一個索引。是否值得要看查詢頻率與寫入量；大量寫入的系統通常只建立必要的索引，或改用依時間分區的資料表。</p></details></li><li><p>為什麼逐小時彙總不用 BETWEEN？第一小時取到幾個 P010 讀值？</p><details><summary>看解答</summary><p>SQLite 的 BETWEEN 包含兩端。範例每分鐘一筆，含終點時會同時取得第 0 到第 60 分鐘的 61 筆，下一小時又會把第 60 分鐘算一次。改用 ts &gt;= 1795800000 AND ts &lt; 1795803600，只取 60 筆；下一小時才從 1795803600 開始。兩小時合計 120 筆，交界只出現一次。</p><p>本例中，半開區間與 BETWEEN 的查詢計畫使用相同索引；這不代表所有資料集或版本的執行時間一定相同。</p></details></li><li><p>建立 idx_reading_ts 後，<code>SELECT count(*) … WHERE ts BETWEEN …</code> 與 <code>SELECT avg(value) … WHERE ts BETWEEN …</code> 的查詢計畫有什麼不同？為什麼？</p><details><summary>看解答</summary><p>前者是 <code>SEARCH reading USING COVERING INDEX idx_reading_ts</code>，後者是 <code>SEARCH reading USING INDEX idx_reading_ts</code>（已實際執行驗證）。WITHOUT ROWID 表的次要索引除了 ts 之外，會帶著主鍵欄 point_id 用來找回資料，但沒有 value。只數筆數或只取 point_id、ts 時，索引本身就夠用，叫做覆蓋索引；要算 avg(value) 就得拿主鍵回到主鍵 B-tree 取 value，每筆多一次查找。</p><p>若跨點位依時間算平均是高頻查詢，可考慮建立 <code>(ts, value)</code> 的索引讓它也被覆蓋，但寫入成本與檔案大小會再增加，要用接近真實的資料量量測後再決定。</p></details></li><li><p>某閘道器韌體更新後改送毫秒時間戳，同一筆讀值以 <code>('P001', 1795800000000, …)</code> 寫入。主鍵能擋下嗎？怎麼在資料庫層防止？</p><details><summary>看解答</summary><p>擋不下。主鍵只防「同一個鍵」重複，1795800000000 與 1795800000 是不同的鍵，資料會悄悄多出一列（範例中 P001 從 200 筆變成 201 筆，已實際執行驗證），平均值與加總被一筆遙遠未來的資料污染。相對地，以文字 <code>'1795800060'</code> 寫入時，INTEGER 欄位的型別親和性會把它轉成整數，仍會撞到主鍵而被拒。</p><p>可在建表時加上合理範圍的 CHECK，例如 <code>CHECK (ts BETWEEN 946684800 AND 4102444800)</code>（2000-01-01 到 2100-01-01 的 UTC epoch 秒），並在匯入程式中檢查單位。既有表要先查出並處理違規資料：本機 Python 3.13 內建的 SQLite 3.53.1 實測可以用 <code>ALTER TABLE reading ADD CONSTRAINT ts_range CHECK (…)</code> 加上限制，表中已有違規資料時這個指令會直接失敗；較舊的 SQLite 不支援這個語法，要建新表後搬移資料。</p></details></li></ol></section><!-- extension:end -->
+品質值不合法： CHECK constraint failed: quality IN (&#x27;good&#x27;,&#x27;uncertain&#x27;,&#x27;bad&#x27;)</code></pre><h3>工程現場案例：一年後，「昨天所有點位的平均值」要跑 3 分鐘</h3><p>某系統的讀值表只有自動遞增的 id 主鍵。資料量小時一切正常，一年後累積上億筆，按時間範圍查詢要掃描整張表。另一個問題是閘道器重送時同樣的資料被寫入兩次，平均值與加總都偏了。</p><p>以（點位, 時間）為主鍵同時解決重複與「單一點位查詢」的效能；若常需要跨點位依時間查詢，再加上時間索引。每次新增查詢都用 EXPLAIN QUERY PLAN（其他資料庫用 EXPLAIN）確認，而不是等資料變多才發現。</p><ol><li>時序表以業務鍵（點位、時間）作為主鍵或唯一索引。</li><li>寫入使用 UPSERT，讓重送具有冪等性。</li><li>用 CHECK 或外鍵限制欄位的合法值。</li><li>為常用查詢檢查查詢計畫，並用接近真實規模的資料測試。</li><li>逐小時彙總使用 ts &gt;= start AND ts &lt; stop；實際程式以參數綁定起迄 UTC epoch 秒。</li></ol><h3>版本與法規更新（核對日期 2026-11-30）</h3><ul><li>SQLite 的 WITHOUT ROWID 自 3.8.2 起提供，UPSERT 自 3.24 起提供，Python 內建 sqlite3 在目前支援的版本中皆已滿足。大量時序資料可考慮 TimescaleDB 或 InfluxDB，本頁核對時 SQLAlchemy 最新版為 2.1.9。 <a href="https://www.sqlite.org/withoutrowid.html">來源：SQLite：WITHOUT ROWID</a> <a href="https://www.sqlite.org/eqp.html">來源：SQLite：EXPLAIN QUERY PLAN</a></li><li>SQLite 的 BETWEEN 是雙端含入。時序報表多用可相鄰拼接的半開區間，無需用減 1 秒或微秒的方式修補端點。 <a href="https://www.sqlite.org/lang_expr.html#the_between_operator">來源：SQLite：BETWEEN operator</a> <a href="https://www.sqlite.org/optoverview.html">來源：SQLite：Query optimizer overview</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>為什麼主鍵是 (point_id, ts) 而不是 (ts, point_id)？</p><details><summary>看解答</summary><p>最常見的查詢是「某個點位在某段時間的資料」，主鍵第一欄為 point_id 時可以先定位點位，再在該點位內依時間範圍搜尋。若第一欄是 ts，單一點位的查詢就要掃過該時間範圍內所有點位的資料。</p></details></li><li><p>ON CONFLICT … DO UPDATE 與 INSERT OR IGNORE 該怎麼選？</p><details><summary>看解答</summary><p>重送的資料與原資料相同時兩者結果一樣。若重送可能帶有更正後的值（例如補值），用 DO UPDATE；若第一次寫入的值才是權威，用 IGNORE。這是業務規則，要明確決定。</p></details></li><li><p>ts 用整數 epoch 秒而不是文字日期，有什麼好處？</p><details><summary>看解答</summary><p>比較與範圍查詢快、不受時區格式影響、占用空間小。顯示時再轉成當地時間。重要的是全系統統一使用 UTC。</p></details></li><li><p>加上時間索引後，寫入會變慢嗎？</p><details><summary>看解答</summary><p>會，每次寫入都要多更新一個索引。是否值得要看查詢頻率與寫入量；大量寫入的系統通常只建立必要的索引，或改用依時間分區的資料表。</p></details></li><li><p>為什麼逐小時彙總不用 BETWEEN？第一小時取到幾個 P010 讀值？</p><details><summary>看解答</summary><p>SQLite 的 BETWEEN 包含兩端。範例每分鐘一筆，含終點時會同時取得第 0 到第 60 分鐘的 61 筆，下一小時又會把第 60 分鐘算一次。改用 ts &gt;= 1795800000 AND ts &lt; 1795803600，只取 60 筆；下一小時才從 1795803600 開始。兩小時合計 120 筆，交界只出現一次。</p><p>本例中，半開區間與 BETWEEN 的查詢計畫使用相同索引；這不代表所有資料集或版本的執行時間一定相同。</p></details></li><li><p>建立 idx_reading_ts 後，<code>SELECT count(*) … WHERE ts BETWEEN …</code> 與 <code>SELECT avg(value) … WHERE ts BETWEEN …</code> 的查詢計畫有什麼不同？為什麼？</p><details><summary>看解答</summary><p>前者是 <code>SEARCH reading USING COVERING INDEX idx_reading_ts</code>，後者是 <code>SEARCH reading USING INDEX idx_reading_ts</code>（已實際執行驗證）。WITHOUT ROWID 表的次要索引除了 ts 之外，會帶著主鍵欄 point_id 用來找回資料，但沒有 value。只數筆數或只取 point_id、ts 時，索引本身就夠用，叫做覆蓋索引；要算 avg(value) 就得拿主鍵回到主鍵 B-tree 取 value，每筆多一次查找。</p><p>若跨點位依時間算平均是高頻查詢，可考慮建立 <code>(ts, value)</code> 的索引讓它也被覆蓋，但寫入成本與檔案大小會再增加，要用接近真實的資料量量測後再決定。</p></details></li><li><p>某閘道器韌體更新後改送毫秒時間戳，同一筆讀值以 <code>('P001', 1795800000000, …)</code> 寫入。主鍵能擋下嗎？怎麼在資料庫層防止？</p><details><summary>看解答</summary><p>擋不下。主鍵只防「同一個鍵」重複，1795800000000 與 1795800000 是不同的鍵，資料會悄悄多出一列（範例中 P001 從 200 筆變成 201 筆，已實際執行驗證），平均值與加總被一筆遙遠未來的資料污染。相對地，以文字 <code>'1795800060'</code> 寫入時，INTEGER 欄位的型別親和性會把它轉成整數，仍會撞到主鍵而被拒。</p><p>可在建表時加上合理範圍的 CHECK，例如 <code>CHECK (ts BETWEEN 946684800 AND 4102444800)</code>（2000-01-01 到 2100-01-01 的 UTC epoch 秒），並在匯入程式中檢查單位。既有表要先查出並處理違規資料：本機 Python 3.13 內建的 SQLite 3.53.1 實測可以用 <code>ALTER TABLE reading ADD CONSTRAINT ts_range CHECK (…)</code> 加上限制，表中已有違規資料時這個指令會直接失敗；較舊的 SQLite 不支援這個語法，要建新表後搬移資料。</p></details></li><li><p>本頁範例專案 <code>database_unit_of_work</code> 的舊版：先建立一筆 <code>pump inspection</code>，另一條連線執行 <code>BEGIN IMMEDIATE</code> 並 INSERT 一筆尚未提交的資料，這時呼叫唯讀的 <code>list_open_notes()</code> 會怎樣？新版呢？</p><details><summary>看解答</summary><p>已用舊版與新版實際執行驗證：</p><ul><li>舊版等了 5.0 秒後丟 <code>OperationalError: database is locked</code>，而且 <code>-W always</code> 會看到 <code>ResourceWarning: unclosed database</code>。原因是 <code>UnitOfWork.open()</code> 每次都呼叫 <code>initialize_database()</code>，其中的 <code>INSERT OR IGNORE INTO schema_migrations</code> 即使什麼都沒插入也要寫入鎖；例外發生在 <code>open()</code> 裡，還沒進到 <code>with</code>，所以 <code>__exit__</code> 不會關閉連線。</li><li>新版 0.0 秒就回傳 <code>['pump inspection']</code>：建表只在 <code>NoteService</code> 建立時做一次，唯讀 UoW 用延遲的 <code>BEGIN</code> 加 SELECT，不必搶寫入鎖，也看不到另一條連線未提交的那一筆。</li></ul><p>BAS 現場的對應情況是：閘道器批次寫入讀值時，報表頁不該因為「順便檢查 schema」而卡住 5 秒。migration 要和業務交易分開。</p></details></li><li><p>舊版 <code>NoteRepository.mark_done(999)</code> 在沒有 id 999 的資料庫上回傳什麼？新版怎麼讓呼叫端知道「沒有東西被更新」？</p><details><summary>看解答</summary><p>舊版回傳 <code>None</code>，也不丟錯（已實際執行驗證）。UPDATE 沒有對到任何列在 SQL 裡不是錯誤，所以工單系統會以為「已完成」，其實什麼都沒改。</p><p>新版 SQL 改為 <code>UPDATE … WHERE id = ? AND status = 'open'</code>，回傳 <code>cursor.rowcount == 1</code>；<code>NoteService.complete_note()</code> 收到 False 就丟 <code>LookupError</code>，同一筆完成兩次也會丟（測試 <code>test_complete_note_marks_done_once</code>、<code>test_complete_unknown_note_raises</code>）。UPDATE 或 DELETE 的結果要看影響列數，不能只看有沒有例外。</p></details></li></ol></section><!-- extension:end -->
 </main>
   </div>
   <script>
@@ -1143,15 +1306,15 @@ except sqlite3.IntegrityError as e:
         ["txn-locking", "Lock", "鎖與 timeout 是行為契約", "SQLite、PostgreSQL、MySQL 的 lock 行為不同，要在測試中顯示 timeout 與 retry 策略。", "sqlite3.connect(path, timeout=5.0)", "lock behavior is not accidental."]
       ],
       repository: [
-        ["repo-interface", "Interface", "Repository 對外提供語意方法", "service 呼叫 add_note、list_open，不直接拼 SQL。", "repo.add(Note(title='demo'))", "service stays database-agnostic."],
-        ["repo-query-object", "Query", "複雜查詢要命名", "把查詢條件包成 query object 或方法，避免 controller 到處傳 SQL 片段。", "repo.list_by_status(status='open', limit=50)", "query intent is readable."],
+        ["repo-interface", "Interface", "Repository 對外提供語意方法", "service 呼叫 add、list_by_status、mark_done，不直接拼 SQL。", "uow.notes.add('demo')", "service stays database-agnostic."],
+        ["repo-query-object", "Query", "複雜查詢要命名", "把查詢條件包成 query object 或方法，避免 controller 到處傳 SQL 片段；需要分頁時再明確加上 limit 參數與穩定排序。", "uow.notes.list_by_status(status='open')", "query intent is readable."],
         ["repo-row-mapper", "Mapper", "Row mapping 集中處理", "資料庫 row 轉 domain object 的邏輯要集中，避免欄位改名造成多處破壞。", "return Note(id=row['id'], title=row['title'])", "mapping changes in one place."],
-        ["repo-uow", "UoW", "Unit of Work 管理 connection lifecycle", "同一 use case 共享 connection、repository 與 transaction。", "with UnitOfWork.open(db_path) as uow:\n    uow.notes.add(note)", "transaction boundary is visible."]
+        ["repo-uow", "UoW", "Unit of Work 管理 connection lifecycle", "同一 use case 共享 connection、repository 與 transaction。", "with UnitOfWork.open(db_path, write=True) as uow:\n    uow.notes.add(title)\n    uow.commit()", "transaction boundary is visible."]
       ],
       testing: [
         ["test-memory-db", "Isolated DB", "每個測試使用隔離 DB", "使用 tempfile 或 in-memory DB，測試之間不共享狀態。", "with tempfile.TemporaryDirectory() as d:\n    db = Path(d) / 'test.db'", "tests are repeatable."],
         ["test-constraint", "Constraint", "測 constraint failure", "unique、not null、foreign key 不只靠 ORM，要直接測資料庫拒絕壞資料。", "with self.assertRaises(sqlite3.IntegrityError):\n    repo.add(duplicate)", "database rules are proven."],
-        ["test-rollback", "Rollback", "測 rollback path", "故意在第二步丟錯，確認第一步沒有被 commit。", "with self.assertRaises(RuntimeError):\n    service.create_then_fail()", "no half-written data remains."],
+        ["test-rollback", "Rollback", "測 rollback path", "故意在第二步丟錯，確認第一步沒有被 commit。", "with self.assertRaises(RuntimeError):\n    service.create_then_fail('should rollback')", "no half-written data remains."],
         ["test-query-plan", "Plan", "重要查詢要看 plan", "對高頻查詢保存 EXPLAIN 證據，避免 schema 演進造成全表掃描。", "EXPLAIN QUERY PLAN SELECT * FROM notes WHERE status = ?", "query regression is detectable."]
       ],
       delivery: [
@@ -1161,10 +1324,10 @@ except sqlite3.IntegrityError as e:
         ["delivery-observability", "Observability", "資料庫錯誤要可觀測", "記錄 query family、錯誤類型、duration、retry count，不記錄敏感值。", "logger.info('db.query', extra={'name': 'notes.list', 'ms': 12})", "incidents have evidence."]
       ],
       sample: [
-        ["sample-schema", "Sample", "範例用 schema.py 建表與 migration 記錄", "標準庫 sqlite3 已足夠示範 schema version 與可重建資料庫。", "initialize_database(conn)", "schema is created from code."],
+        ["sample-schema", "Sample", "範例用 schema.py 建表與 migration 記錄", "標準庫 sqlite3 已足夠示範 schema version 與可重建資料庫。NoteService 建立時執行一次，不在每次請求的交易裡跑 DDL。", "initialize_database(database_path)", "schema is created from code."],
         ["sample-repository", "Sample", "NoteRepository 封裝 SQL", "service 不直接知道 notes table 欄位細節。", "uow.notes.add('first note')", "repository owns SQL."],
-        ["sample-uow", "Sample", "UnitOfWork 控制 commit / rollback", "context manager 讓成功與失敗路徑都清楚。", "with UnitOfWork.open(path) as uow:\n    ...", "transaction lifecycle is explicit."],
-        ["sample-tests", "Sample", "unittest 驗證交易與 constraint", "不用第三方套件即可跑完整資料庫教學驗收。", "python3 -m unittest discover -s tests -v", "3 database tests pass."]
+        ["sample-uow", "Sample", "UnitOfWork 控制 commit / rollback", "寫入用 BEGIN IMMEDIATE、唯讀用延遲 BEGIN；沒有 commit() 一律回滾，連線在 finally 關閉。", "with UnitOfWork.open(path, write=False) as uow:\n    notes = uow.notes.list_by_status('open')", "transaction lifecycle is explicit."],
+        ["sample-tests", "Sample", "unittest 驗證交易與 constraint", "不用第三方套件即可跑完整資料庫教學驗收。", "python3 -m unittest discover -s tests -v", "10 database tests pass."]
       ]
     };
     const completedKey = "python-database-completed";

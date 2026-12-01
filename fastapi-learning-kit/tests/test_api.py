@@ -47,3 +47,13 @@ def test_status_and_openapi(client):
     assert client.get(f"/v1/readings/{uuid4()}").status_code == 404
     schema = client.get("/openapi.json").json()
     assert "201" in schema["paths"]["/v1/readings"]["post"]["responses"]
+
+
+def test_readiness_is_503_outside_lifespan():
+    # Without the with-block, startup never ran: the probe must say "not ready",
+    # not crash with a 500.
+    bare = TestClient(app)
+    assert bare.get("/health/live").status_code == 200
+    response = bare.get("/health/ready")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "service not ready"}

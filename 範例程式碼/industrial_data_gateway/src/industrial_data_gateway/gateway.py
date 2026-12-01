@@ -35,7 +35,7 @@ class GatewayPoint:
 @dataclass(frozen=True)
 class PointReading:
     point_id: str
-    value: float | int | bool
+    value: float | int | bool | None  # None when quality is BAD: never a fake 0
     unit: str
     quality: str
     age_seconds: float | None
@@ -46,7 +46,7 @@ class AlarmEvent:
     point_id: str
     severity: str
     message: str
-    value: float | int | bool
+    value: float | int | bool | None
 
 
 def decode_float32_words(high_word: int, low_word: int, word_order: str = "big") -> float:
@@ -100,14 +100,16 @@ class IndustrialGateway:
             try:
                 reading = self._read_point(point)
             except (GatewayError, TimeoutError) as exc:
+                # A failed read has no value. Publishing fail_safe_value (e.g. 0.0)
+                # here would look like a real measurement to every consumer.
                 reading = PointReading(
                     point_id=point.point_id,
-                    value=point.fail_safe_value,
+                    value=None,
                     unit=point.unit,
-                    quality="FAIL_SAFE",
+                    quality="BAD",
                     age_seconds=None,
                 )
-                alarms.append(AlarmEvent(point.point_id, "critical", str(exc), point.fail_safe_value))
+                alarms.append(AlarmEvent(point.point_id, "critical", str(exc), None))
             else:
                 alarms.extend(self._evaluate_alarm(point, reading))
             readings.append(reading)
@@ -153,7 +155,8 @@ class IndustrialGateway:
             },
             "opcua": {
                 "endpoint_url": "opc.tcp://192.168.10.20:4840",
-                "security_mode": "None",
+                # Preview of the intended setting; this sample opens no UA session.
+                "security_mode": "SignAndEncrypt",
                 "subscription_publish_seconds": 1.0,
                 "keepalive_seconds": 10.0,
                 "reconnect_backoff_seconds": [1, 5, 15],
@@ -164,9 +167,10 @@ class IndustrialGateway:
             },
             "bacnet": {
                 "network": "BACnet/IP",
-                "bbmd": "192.168.10.2",
-                "foreign_device_ttl_seconds": 60,
-                "routing": "site VLAN 20 to SCADA VLAN 30 through industrial firewall",
+                # Unicast reads to known device addresses need no BBMD; plan one
+                # only when cross-subnet broadcast (Who-Is, etc.) is required.
+                "bbmd": None,
+                "routing": "gateway reads site devices only; IT/SCADA reads the DMZ, never BACnet",
                 "objects": [
                     {
                         "object_type": point_by_id[item.point_id].bacnet_object_type,
@@ -186,7 +190,13 @@ class IndustrialGateway:
                 for item in readings
             ],
             "alarms": [alarm.__dict__ for alarm in alarms],
-            "fail_safe_active": any(item.quality == "FAIL_SAFE" for item in readings),
+            # Simulated local decision, kept apart from measurements: what a
+            # consumer *would* fall back to. Nothing is written to a PLC.
+            "fail_safe_decisions": [
+                {"point_id": item.point_id, "fallback_value": point_by_id[item.point_id].fail_safe_value}
+                for item in readings if item.quality == "BAD"
+            ],
+            "fail_safe_active": any(item.quality == "BAD" for item in readings),
         }
 
 

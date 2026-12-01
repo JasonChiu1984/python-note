@@ -21,11 +21,17 @@ class QualityGateTests(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertTrue(result.blocking)
 
-    def test_runtime_matrix_marks_beta_non_blocking(self) -> None:
-        stable, beta = check_runtime_matrix("3.14", "3.15-dev")
-        self.assertTrue(stable.passed)
-        self.assertTrue(beta.passed)
-        self.assertFalse(beta.blocking)
+    def test_runtime_matrix_marks_only_preview_non_blocking(self) -> None:
+        stable, latest, preview = check_runtime_matrix("3.14", "3.15", "3.16-dev")
+        self.assertTrue(stable.passed and latest.passed and preview.passed)
+        self.assertTrue(stable.blocking)
+        self.assertTrue(latest.blocking)
+        self.assertFalse(preview.blocking)
+
+    def test_released_version_left_in_preview_lane_is_flagged(self) -> None:
+        # 3.15 已正式發布；若 preview lane 還寫 3.15-dev，代表矩陣沒有跟著發布週期更新。
+        _, _, preview = check_runtime_matrix("3.14", "3.15", "3.15-dev")
+        self.assertFalse(preview.passed)
 
     def test_gate_report_allows_non_blocking_failure(self) -> None:
         report = GateReport(
@@ -33,7 +39,7 @@ class QualityGateTests(unittest.TestCase):
             commit="abc123",
             results=(
                 CheckResult("unit", True, "ok"),
-                CheckResult("beta", False, "preview failed", blocking=False),
+                CheckResult("preview", False, "preview failed", blocking=False),
             ),
         )
         self.assertTrue(report.passed)
@@ -47,7 +53,7 @@ class QualityGateTests(unittest.TestCase):
     def test_workflow_contract_detects_required_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "python-ci.yml"
-            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15-dev\ncompile\ntest\n", encoding="utf-8")
+            path.write_text("pull_request\npush\nworkflow_dispatch\n3.14\n3.15\n3.16-dev\ncompile\ntest\n", encoding="utf-8")
             self.assertTrue(check_workflow_contract(path).passed)
 
     def test_pipeline_stops_on_blocking_failure(self) -> None:

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-labelledby="dg-atf-title dg-atf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-atf-title">單台電表請求的逾時與結果分類流程</title>
+  <desc id="dg-atf-desc">一個請求建立時，外層 wait_for 的計時就開始了。請求先排隊等 Semaphore 名額；若逾時前沒有拿到名額，直接得到 TimeoutError，設備從未被連線。拿到名額後讀取設備，設備在剩餘時間內回應就是成功；否則取消讀取、釋放名額，同樣得到 TimeoutError。gather 使用 return_exceptions=True 收集所有結果，分成成功、逾時與其他錯誤：逾時留到下一輪輪詢再試，連續多次逾時就降頻或標記離線。左側提醒：外層計時包含排隊時間，12 台各需 0.1 秒、上限 3、逾時 0.25 秒時有 6 台在排隊中逾時；把 asyncio.timeout 放到 async with sem 之內只計設備時間，12 台全部成功。</desc>
+  <defs>
+    <marker id="dg-atf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="320" y="16" width="260" height="48" rx="24" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="450,90 620,125 450,160 280,125"/>
+    <rect class="dg-box" x="320" y="186" width="260" height="44" rx="6"/>
+    <polygon class="dg-box" points="450,256 620,291 450,326 280,291"/>
+    <rect class="dg-box" x="320" y="360" width="260" height="50" rx="6"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="660" y="100" width="220" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="660" y="266" width="220" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-green" x="320" y="440" width="260" height="60" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-orange" x="20" y="186" width="240" height="140" rx="6" stroke="#e07b1f"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-atf-arrow)">
+    <line x1="450" y1="64" x2="450" y2="88"/>
+    <line x1="450" y1="160" x2="450" y2="184"/>
+    <line x1="450" y1="230" x2="450" y2="254"/>
+    <line x1="450" y1="326" x2="450" y2="358"/>
+    <line x1="450" y1="410" x2="450" y2="438"/>
+    <polyline points="770,150 770,170 890,170 890,385 584,385" stroke-dasharray="6 4"/>
+  </g>
+  <line x1="770" y1="316" x2="770" y2="385" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <g class="dg-line-red" stroke="#d64545" stroke-width="1.5" fill="none" marker-end="url(#dg-atf-arrow)">
+    <line x1="620" y1="125" x2="658" y2="125"/>
+    <line x1="620" y1="291" x2="658" y2="291"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="450" y="37" font-weight="700">建立請求</text>
+    <text x="450" y="54" font-size="12">外層 wait_for 從這裡開始計時</text>
+    <text x="450" y="129" font-weight="700">逾時前拿到 sem 名額？</text>
+    <text x="450" y="205" font-weight="700">讀取設備</text>
+    <text x="450" y="221" font-size="12">active+1，記錄 peak</text>
+    <text x="450" y="295" font-weight="700">剩餘時間內回應？</text>
+    <text x="450" y="381" font-weight="700">gather(return_exceptions=True)</text>
+    <text x="450" y="399" font-size="12">一台失敗不中斷，例外也當結果</text>
+    <text x="450" y="463" font-weight="700">分類：成功／逾時／其他錯誤</text>
+    <text x="450" y="482" font-size="12">逾時下一輪再試；連續逾時就降頻或標記離線</text>
+    <text x="770" y="121" font-weight="700">TimeoutError</text>
+    <text x="770" y="139" font-size="12">還在排隊，設備從未被連線</text>
+    <text x="770" y="287" font-weight="700">TimeoutError</text>
+    <text x="770" y="305" font-size="12">取消讀取，finally 釋放名額</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="628" y="117">否</text>
+    <text x="458" y="178">是</text>
+    <text x="628" y="283">否</text>
+    <text x="458" y="346">是</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="34" y="208" font-weight="700" font-size="13">外層計時也算排隊時間</text>
+    <text x="34" y="232">12 台各 0.1 s、上限 3、逾時 0.25 s：</text>
+    <text x="34" y="252">wait_for 包在外層 → 6 台逾時</text>
+    <text x="34" y="272">（M07–M12 都在排隊）</text>
+    <text x="34" y="296">async with sem 之內再用</text>
+    <text x="34" y="314">asyncio.timeout() → 12 台全成功</text>
+  </g>
+</svg>

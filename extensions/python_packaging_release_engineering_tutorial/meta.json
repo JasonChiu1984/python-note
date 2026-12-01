@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-29",
+ "checked": "2026-11-30",
  "intro": "本頁說明打包與發布工程。本節把發布前最常出錯的檢查寫成程式：版本號是否為 PEP 440 的標準寫法、是否大於已發行的版本、wheel 檔名代表什麼，以及產生校驗用的 SHA256SUMS。",
  "example_title": "版本號、wheel 檔名與 SHA256SUMS",
  "example_desc": "CANONICAL 採用版本規格附錄的標準寫法正規表示式（另加 local 版本）。v2.5.0、2.5.0-beta 這類寫法其實能被安裝工具接受，只是會被正規化成 2.5.0、2.5.0b0；normalize() 只示範前導 v、大小寫、分隔符號與 alpha／beta 拼法幾條常見規則，完整解析與比較請使用 packaging.version。wheel_info() 拆解檔名中的套件、版本與相容性標籤。範例的成品內容為示意。 標準寫法檢查與排序範圍不同：例如 2.5.0.post1 是標準寫法，但不能交給教材的 parse()；它只比較 x.y.z 與 a/b/rc，對其他格式明確拒絕。",
@@ -31,6 +31,19 @@
      "url": "https://peps.python.org/pep-0600/"
     }
    ]
+  },
+  {
+   "text": "2026-11-30 補充 requires-python 的作用範圍：它寫進 wheel 的 Requires-Python 中繼資料，由安裝器比對；Python 3.10 已於 2026-10 結束支援，正文 01 節說明新專案下限宜對齊 CI 實際測過的最低版本，以及本頁實驗為何維持 ≥3.10。",
+   "sources": [
+    {
+     "title": "Python Packaging User Guide：Core metadata — Requires-Python",
+     "url": "https://packaging.python.org/en/latest/specifications/core-metadata/#requires-python"
+    },
+    {
+     "title": "Python 開發者指南：Status of Python versions",
+     "url": "https://devguide.python.org/versions/"
+    }
+   ]
   }
  ],
  "exercises": [
@@ -53,6 +66,10 @@
   {
    "q": "把 \"2.5.0-1\" 加進範例的檢查清單，會印出什麼？packaging.version 又怎麼判讀？",
    "a": "<p>範例印出「2.5.0-1 無法辨識（完整規則請用 packaging.version）」；packaging 26.4 的 <code>Version(\"2.5.0-1\")</code> 則是 2.5.0.post1（兩者都已實際執行驗證）。規格把「版本號後接連字號加數字」視為隱含的 post 版本，所以它其實合法，而且大於 2.5.0。</p><p>這正是發行檢查應該要求標準寫法的理由：有人把 Debian 套件習慣的 -1 修訂號寫進來，安裝工具不會報錯，卻多出一個 post 版本。檢查程式遇到自己判讀不了的字串應該拒絕並要求改寫，而不是放行。</p>"
+  },
+  {
+   "q": "把實驗專案的 requires-python 改成 \">=3.14\" 重新建置，再用 Python 3.13 的 pip 安裝這個 wheel，會發生什麼？加上 --ignore-requires-python 呢？",
+   "a": "<p>wheel 檔名仍是 <code>release_note_lab-0.1.0-py3-none-any.whl</code>，因為 <code>py3-none-any</code> 標籤不帶最低版本；限制在 METADATA 的 <code>Requires-Python: &gt;=3.14</code>。pip 會拒絕安裝：<code>ERROR: Package 'release-note-lab' requires a different Python: 3.13.18 not in '&gt;=3.14'</code>，結束碼 1。加上 <code>--ignore-requires-python</code> 就能安裝，CLI 也照樣印出 <code>0.1.0: Release artifact verified</code>。由此可知 requires-python 只在安裝時把關，執行時沒有任何檢查；要真的用到新版本語法或 API，得靠 CI 在下限版本實測。以上在本機用 build 1.2.2.post1、setuptools 80.9.0 建置，pip 26.2.2／CPython 3.13.18 安裝實測；因為 METADATA 變了，wheel 的 SHA-256 也會跟著變。</p>"
   }
  ],
  "diagrams": [

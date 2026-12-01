@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁說明 CLI 的契約。本節示範一個批次設定工具的完整介面：子命令、預設為模擬（dry-run）、明確區分的結束碼，以及給其他程式讀取的 JSON 摘要。",
  "example_title": "dry-run 預設、結束碼與 JSON 摘要",
  "example_desc": "結束碼語意：0 全部成功、1 部分成功、2 用法錯誤、3 全部失敗。--apply 才會實際寫入；缺少必要參數時 argparse 會印出用法並以 2 結束。範例把多個指令的執行結果集中印出。",
@@ -53,6 +53,10 @@
   {
    "q": "執行 <code>bmsctl set CH-01 CH-01 --value 7.5 --apply</code> 會得到什麼結果？對真實設備有什麼影響，應該怎麼處理？",
    "a": "<p>範例回傳結束碼 0，摘要為 <code>\"ok\": [\"CH-01\", \"CH-01\"]</code>（已實際執行驗證），也就是同一台冰機被寫入兩次。寫入固定值是冪等的，結果通常相同，但會多一次通訊，摘要的成功台數也會比實際設備數多，排程據此統計會失真；若指令是「加 0.5 °C」這類相對調整，就會真的加兩次。</p><p>可在驗證階段用 <code>dict.fromkeys(args.devices)</code> 保留順序去除重複並在輸出中提示，或直接以結束碼 2 拒絕重複的設備名稱。同樣屬於「執行前完整驗證」的一部分。</p>"
+  },
+  {
+   "q": "本頁範例專案的清單若寫成 <code>{\"id\": \"job-2\", …, \"enabled\": \"false\"}</code>（false 加了引號），2026-11-30 修正前的 <code>apply</code> 會怎麼做？修正後呢？",
+   "a": "<p>修正前用 <code>bool(raw.get(\"enabled\", True))</code> 轉型，非空字串 <code>\"false\"</code> 轉成 True，job-2 被當成啟用項目照常執行：兩筆清單得到 <code>mode=apply dry_run=false validated=2 blocked=0 executed=2 status=success</code>，結束碼 0（已實際執行驗證）。排程看到成功，原本要停用的閘道器卻被同步了。</p><p>修正後 <code>load_manifest()</code> 只接受 JSON 的 <code>true</code>／<code>false</code>，印出 <code>validation_error: manifest item job-2: enabled must be true or false</code>，以結束碼 3 結束且不寫報告。同理，重複的 <code>id</code> 也在驗證階段拒絕。從 CSV、Excel 點位表或環境變數轉來的開關最常出現這種字串，轉換時要明確對照 <code>\"true\"</code>／<code>\"false\"</code>，不要直接用 <code>bool()</code>。</p>"
   }
  ],
  "diagrams": [

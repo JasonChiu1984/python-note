@@ -1,6 +1,6 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-11-30",
  "intro": "本頁提醒「同一天不一定是 24 小時」。本節用 zoneinfo 實際算出夏令時間切換日的日批次視窗長度，並示範以當地日期為批次鍵，讓重跑具備冪等性。",
  "example_title": "夏令時間與冪等的日批次",
  "example_desc": "day_window() 以當地午夜到隔天午夜為一天，透過 UTC 計算實際長度。紐約在 2026 年 3 月 8 日只有 23 小時、11 月 1 日有 25 小時；台北沒有夏令時間，固定 24 小時。Store 以批次鍵去重。",
@@ -49,6 +49,32 @@
   {
    "q": "Store.run_batch 只檢查鍵是否存在。若第一次執行寫到一半就失敗，重跑時會怎樣？怎麼改？",
    "a": "<p>若「標記完成」在寫入資料之前，重跑會被誤判為已完成而跳過；若在之後但兩者不在同一交易，可能重複。應把資料寫入與完成標記放在同一個資料庫交易（參考日誌與狀態持久化頁的範例）。</p>"
+  },
+  {
+   "q": "南半球的雪梨（Australia/Sydney）在 2026 年哪兩天不是 24 小時？與紐約有什麼不同？",
+   "a": "<p>用 day_window() 實際計算：2026-04-05 夏令時間結束，視窗 00:00 AEDT → 04-06 00:00 AEST，長度 25 小時；2026-10-04 夏令時間開始，00:00 AEST → 10-05 00:00 AEDT，長度 23 小時。南半球的夏令時間跨年，所以「短的一天」在 10 月、「長的一天」在 4 月，與紐約（3 月 23 小時、11 月 25 小時）相反。不要把切換月份寫死在程式裡，一律交給 zoneinfo 計算。</p>"
+  },
+  {
+   "q": "同一份程式要產生倫敦廠區（Europe/London）2026 年的日報，哪兩天需要特別標示？",
+   "a": "<p>實際執行 day_window()：2026-03-29 為 00:00 GMT → 03-30 00:00 BST，23 小時；2026-10-25 為 00:00 BST → 10-26 00:00 GMT，25 小時。歐洲與美國的切換日不同（紐約是 3 月 8 日與 11 月 1 日），跨國報表在這幾週會出現「同一週各地天數長度不同」的情況，日均要以各自的實際小時數計算。</p>"
+  },
+  {
+   "q": "範例專案的 smoke 腳本中，item 5 會連續失敗 3 次。若把第二次例行執行的 items 改成 0–6（item 6 正常），這次報告的 processed、dead_letter_count、last_checkpoint 各是多少？下一次例行執行 items 0–7 會處理哪些項目？item 5 要怎麼補？",
+   "a": "<p>第二次執行從 checkpoint 3 之後開始：item 4 成功、item 5 重試 2 次後進 dead-letter、item 6 成功，所以 processed 為 2、retries 為 2、dead_letter_count 為 1、last_checkpoint 為 6。checkpoint 已越過 item 5，下一次例行執行 0–7 只會處理 item 7（last_checkpoint 變 7），item 5 不會自動重跑。</p><p>修好資料後用 <code>run_job(job, [5], \"worker-b\", handler, backfill_from=5)</code> 回補：報告的 last_replayed_item 為 5、last_checkpoint 仍為 7、dead_letter_count 為 0；runner.dead_letters() 仍保留原本那一筆，作為「曾經失敗、已回補」的稽核證據，結案前要另外標記處理結果。以上數字已用 CPython 3.13 實際執行驗證。舊版範例把 runner 的累積清單放進每次報告，回補報告會出現 dead_letter_count 0 卻列出 item 5，現已改為只列本次新增項目。</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "kind": "flow",
+   "title": "一次日批次的執行流程",
+   "file": "diagram-daily-batch-flow.svg",
+   "caption": "③ 的時間與 25 小時、右下的四個長度都是 day_window() 的實際輸出；④ 對應 Store.run_batch() 的鍵檢查。右側兩個反例分別對應練習 2 與練習 1。"
+  },
+  {
+   "kind": "state",
+   "title": "批次鍵的狀態：資料與完成標記要同一交易提交",
+   "file": "diagram-batch-key-state.svg",
+   "caption": "範例的 Store 在記憶體中，看不到中間狀態；改成資料庫後，只要資料與完成標記分開提交，就可能停在下排兩個狀態（練習 4）。正文的離線實驗以 BEGIN IMMEDIATE、commit()／rollback() 示範同一交易的做法。"
   }
  ]
 }

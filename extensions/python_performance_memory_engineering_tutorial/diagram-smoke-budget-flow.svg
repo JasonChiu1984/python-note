@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 730" role="img" aria-labelledby="dg-psb-title dg-psb-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-psb-title">run_performance_smoke.py 的驗收流程與失敗出口</title>
+  <desc id="dg-psb-desc">對應深度改寫後的範例專案 performance_memory_engineering。smoke 先用 load_settings 讀 pyproject.toml 的 tool.performance_memory_engineering 表，鍵多或少就以 SystemExit 停止。接著 build_dataset(1200) 建立固定資料，比對 slow_group_totals 與 optimized_group_totals 的輸出，不一致就停止。然後兩個版本各跑 7 次取中位數，並做 cProfile 與 tracemalloc。evaluate_budget 只接受關鍵字參數：舊版以位置參數把 candidate 與 baseline 傳反，算成慢版除以快版約 1.9 而永遠失敗，現在傳位置參數會丟 TypeError。中位數或門檻是 NaN、無限大、0 或負數，或峰值不是有限的非負數時，丟 ValueError，因為 NaN 大於 1.15 為 False，舊版會判為通過。最後 ratio 等於 candidate 除以 baseline，必須不超過 1.15，峰值不超過 512 KiB；超標時仍寫出 evidence 再以 SystemExit 列出原因，通過時寫出 performance_evidence.json 並印出 smoke passed，本機實測 ratio 約 0.5。</desc>
+  <defs>
+    <marker id="dg-psb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <rect class="dg-box dg-blue" x="40" y="12" width="360" height="46" rx="23" stroke="#3b82f6"/>
+    <polygon class="dg-box" points="220,82 400,114 220,146 40,114"/>
+    <rect class="dg-box" x="40" y="170" width="360" height="46" rx="6"/>
+    <polygon class="dg-box" points="220,240 400,272 220,304 40,272"/>
+    <rect class="dg-box" x="40" y="328" width="360" height="56" rx="6"/>
+    <rect class="dg-box" x="40" y="408" width="360" height="46" rx="6"/>
+    <polygon class="dg-box" points="220,478 400,510 220,542 40,510"/>
+    <polygon class="dg-box" points="220,566 400,598 220,630 40,598"/>
+  </g>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-red" x="450" y="88" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="450" y="246" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="450" y="402" width="310" height="58" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="450" y="484" width="310" height="52" rx="6" stroke="#d64545"/>
+    <rect class="dg-orange" x="450" y="572" width="310" height="52" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-green" x="40" y="656" width="360" height="56" rx="6" stroke="#2f9e5b"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-psb-arrow)">
+    <line x1="220" y1="58" x2="220" y2="80"/>
+    <line x1="400" y1="114" x2="448" y2="114"/>
+    <line x1="220" y1="146" x2="220" y2="168"/>
+    <line x1="220" y1="216" x2="220" y2="238"/>
+    <line x1="400" y1="272" x2="448" y2="272"/>
+    <line x1="220" y1="304" x2="220" y2="326"/>
+    <line x1="220" y1="384" x2="220" y2="406"/>
+    <line x1="220" y1="454" x2="220" y2="476"/>
+    <line x1="400" y1="510" x2="448" y2="510"/>
+    <line x1="220" y1="542" x2="220" y2="564"/>
+    <line x1="400" y1="598" x2="448" y2="598"/>
+    <line x1="220" y1="630" x2="220" y2="654"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.2" fill="none" stroke-dasharray="4 4">
+    <line x1="400" y1="431" x2="450" y2="431"/>
+  </g>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="220" y="40" font-weight="700">load_settings()：讀 pyproject.toml</text>
+    <text x="220" y="119">設定鍵恰好是那四個？</text>
+    <text x="220" y="198">build_dataset(1200)：固定資料</text>
+    <text x="220" y="277">slow 與 optimized 輸出相同？</text>
+    <text x="220" y="352">兩版各跑 7 次取 median</text>
+    <text x="220" y="372" font-size="12">＋ cProfile top 5 ＋ tracemalloc 峰值</text>
+    <text x="220" y="436" font-weight="700">evaluate_budget(baseline=…, candidate=…)</text>
+    <text x="220" y="515">中位數與門檻有限且 &gt; 0、峰值有限？</text>
+    <text x="220" y="603">ratio ≤ 1.15 且 peak ≤ 512 KiB？</text>
+    <text x="220" y="680" font-weight="700">寫 performance_evidence.json</text>
+    <text x="220" y="699" font-size="12">smoke passed（本機實測 ratio 約 0.5）</text>
+    <text x="605" y="110" font-weight="700">SystemExit：bad settings</text>
+    <text x="605" y="129" font-size="12">多了或少了鍵都不猜預設值</text>
+    <text x="605" y="268" font-weight="700">SystemExit</text>
+    <text x="605" y="287" font-size="12">optimized result does not match baseline</text>
+    <text x="605" y="424" font-size="12">舊版位置參數傳反：慢 ÷ 快 ≈ 1.9，永遠失敗</text>
+    <text x="605" y="446" font-size="12">現在只收關鍵字，傳位置參數就 TypeError</text>
+    <text x="605" y="506" font-weight="700">ValueError</text>
+    <text x="605" y="525" font-size="12">NaN &gt; 1.15 為 False，舊版會判通過</text>
+    <text x="605" y="594" font-weight="700">寫出 evidence 後 SystemExit</text>
+    <text x="605" y="613" font-size="12">notes 列出超標的項目</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="410" y="106">否</text>
+    <text x="228" y="162">是</text>
+    <text x="410" y="264">否</text>
+    <text x="228" y="320">是</text>
+    <text x="410" y="502">否</text>
+    <text x="228" y="558">是</text>
+    <text x="410" y="590">否</text>
+    <text x="228" y="646">是</text>
+  </g>
+</svg>

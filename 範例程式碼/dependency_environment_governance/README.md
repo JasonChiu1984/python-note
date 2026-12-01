@@ -2,7 +2,7 @@
 
 此範例示範 Python 專案如何把依賴與執行環境做成可驗證的工程邊界，涵蓋：
 
-- `venv` 與 Python runtime baseline
+- `venv` 與 Python runtime baseline（最低 3.13、推薦 3.14、升級目標 3.15、預覽 3.16-dev；已發布版本不可留在預覽欄位）
 - `requirements.txt`、`requirements-dev.txt`、`constraints.txt` 的治理規則
 - production 依賴 pin 版本檢查
 - dev 依賴引用 production requirements 的契約

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 670" role="img" aria-labelledby="dg-edf-title dg-edf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+  <title id="dg-edf-title">範例專案 EventPipeline.dispatch_pending() 對每筆 outbox 事件的判斷順序</title>
+  <desc id="dg-edf-desc">dispatch_pending 取前 dispatch_batch_size 筆，並先把 DLQ 裡還有事件的 stream 列為 blocked。每筆事件先看 stream 是否在 blocked：是就留在 pending、held_for_order 加一，不發送，避免同一 stream 後面的事件超車。接著呼叫 broker.publish，失敗時 publish_failures 加一；成功後呼叫 consumer.consume，handler 拋出任何例外（不只 RuntimeError，例如 KeyError）時 consume_failures 加一。兩種失敗都進入 _record_failure：delivery_attempts 加一，last_error 記錄「例外類型: 訊息」；若次數達到 max_delivery_attempts 就移入 DLQ，該 stream 封鎖到 replay 成功為止，否則留在 pending 下一輪先重試。不論哪一種，本輪都把該 stream 加入 blocked。consume 沒有拋例外時，回傳 True 代表 processed 加一，回傳 False 代表重複事件、duplicate_skips 增加。</desc>
+  <defs>
+    <marker id="dg-edf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g stroke-width="1.5" fill="none">
+    <rect class="dg-box" x="70" y="16" width="360" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="250,96 400,132 250,168 100,132" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,198 400,240 250,282 100,240" stroke="#3b82f6"/>
+    <polygon class="dg-blue" points="250,306 410,348 250,390 90,348" stroke="#3b82f6"/>
+    <rect class="dg-green" x="70" y="420" width="360" height="50" rx="6" stroke="#2f9e5b"/>
+    <rect class="dg-box" x="70" y="505" width="360" height="50" rx="6" stroke="currentColor"/>
+    <rect class="dg-orange" x="510" y="107" width="370" height="50" rx="6" stroke="#e07b1f"/>
+    <rect class="dg-red" x="510" y="215" width="240" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-red" x="510" y="323" width="240" height="50" rx="6" stroke="#d64545"/>
+    <rect class="dg-box" x="510" y="420" width="370" height="50" rx="6" stroke="currentColor"/>
+    <polygon class="dg-blue" points="695,494 825,530 695,566 565,530" stroke="#3b82f6"/>
+    <rect class="dg-red" x="510" y="600" width="370" height="50" rx="6" stroke="#d64545"/>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-edf-arrow)">
+    <line x1="250" y1="66" x2="250" y2="94"/>
+    <line x1="250" y1="168" x2="250" y2="196"/>
+    <line x1="250" y1="282" x2="250" y2="304"/>
+    <line x1="250" y1="390" x2="250" y2="418"/>
+    <line x1="400" y1="132" x2="508" y2="132"/>
+    <line x1="400" y1="240" x2="508" y2="240"/>
+    <line x1="410" y1="348" x2="508" y2="348"/>
+    <polyline points="750,240 820,240 820,418"/>
+    <line x1="695" y1="470" x2="695" y2="492"/>
+    <line x1="565" y1="530" x2="432" y2="530"/>
+    <line x1="695" y1="566" x2="695" y2="598"/>
+  </g>
+  <line x1="750" y1="348" x2="820" y2="348" stroke="currentColor" stroke-width="1.5"/>
+  <g fill="currentColor" text-anchor="middle">
+    <text x="250" y="37" font-weight="700">dispatch_pending()</text>
+    <text x="250" y="56" font-size="12">前 dispatch_batch_size 筆；blocked = DLQ 裡的 stream</text>
+    <text x="250" y="137" font-weight="700">stream 在 blocked？</text>
+    <text x="250" y="245" font-weight="700">broker.publish() 成功？</text>
+    <text x="250" y="344" font-weight="700">consumer.consume() 拋例外？</text>
+    <text x="250" y="362" font-size="12">任何 Exception，不只 RuntimeError</text>
+    <text x="250" y="441" font-weight="700" fill="#2f9e5b">True：processed += 1</text>
+    <text x="250" y="460" font-size="12">False：重複事件，duplicate_skips 增加</text>
+    <text x="250" y="526" font-weight="700">留在 pending，下一輪先重試</text>
+    <text x="250" y="545" font-size="12">本輪把該 stream 加入 blocked</text>
+    <text x="695" y="128" font-weight="700" fill="#e07b1f">留在 pending，held_for_order += 1</text>
+    <text x="695" y="147" font-size="12">不發送：同 stream 前面的事件還沒成功</text>
+    <text x="630" y="245" font-weight="700" fill="#d64545">publish_failures += 1</text>
+    <text x="630" y="353" font-weight="700" fill="#d64545">consume_failures += 1</text>
+    <text x="695" y="441" font-weight="700">_record_failure()</text>
+    <text x="695" y="460" font-size="12">attempts += 1；last_error = "KeyError: 'setpoint'"</text>
+    <text x="695" y="535" font-weight="700">attempts ≥ max？</text>
+    <text x="695" y="621" font-weight="700" fill="#d64545">移入 DLQ</text>
+    <text x="695" y="640" font-size="12">stream 封鎖到 replay 成功；需附 replay_reason</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="408" y="124">是</text>
+    <text x="260" y="188">否</text>
+    <text x="408" y="232">否</text>
+    <text x="260" y="298">是</text>
+    <text x="418" y="340">是</text>
+    <text x="260" y="410">否</text>
+    <text x="520" y="522">否</text>
+    <text x="705" y="586">是</text>
+  </g>
+</svg>
