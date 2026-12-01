@@ -1,5 +1,6 @@
 """離線電力品質算例：只用 Python 標準庫與合成資料。"""
 from cmath import rect
+from fractions import Fraction
 from math import cos, hypot, isfinite, radians
 from statistics import fmean
 import unittest
@@ -40,26 +41,38 @@ def sag_summary(rms, *, reference, step_seconds, start_pu, end_pu):
     """單相教學事件：固定步距、無缺值，且能確認事件的前後邊界。"""
     if not isfinite(step_seconds) or step_seconds <= 0 or not (0 < start_pu < end_pu <= 1):
         raise ValueError("不合法的事件設定")
+    if not isfinite(reference) or reference <= 0:
+        raise ValueError("參考電壓必須是正的有限數")
+    # Compare the supplied decimal values exactly in volts, not percent then pu.
+    ref = Fraction(str(reference))
+    start_v = ref * Fraction(str(start_pu))
+    end_v = ref * Fraction(str(end_pu))
+
+    def as_volts(value):
+        if not isfinite(value) or value < 0:
+            raise ValueError("RMS 電壓必須是非負有限數")
+        return Fraction(str(value))
+
     samples = iter(rms)
     try:
         baseline = next(samples)
     except StopIteration:
         raise ValueError("沒有 RMS 樣本，無法判定是否有事件") from None
-    if ratio_percent(baseline, reference) / 100 < end_pu:
+    if as_volts(baseline) < end_v:
         raise ValueError("起始狀態不明：第一筆 RMS 必須達退出門檻")
 
     events = []
     first = None
     for step, value in enumerate(samples, start=1):
-        pu = ratio_percent(value, reference) / 100
-        if first is None and pu < start_pu:
-            first, low = step, pu
+        volts = as_volts(value)
+        if first is None and volts < start_v:
+            first, low = step, volts
         elif first is not None:
-            if pu >= end_pu:
-                events.append((low, (step - first) * step_seconds))
+            if volts >= end_v:
+                events.append((float(low / ref), (step - first) * step_seconds))
                 first = None
             else:
-                low = min(low, pu)
+                low = min(low, volts)
     if first is not None:
         raise ValueError("事件尚未結束／資料截斷")
     return events
@@ -109,6 +122,20 @@ class PowerQualityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "沒有 RMS 樣本"):
             sag_summary(iter(()), **settings)
         self.assertEqual(sag_summary(iter([230, 210, 230]), **settings), [])
+
+    def test_equality_at_entry_does_not_open_an_event(self):
+        settings = dict(reference=128.3, step_seconds=1, start_pu=.90, end_pu=.92)
+        self.assertEqual(sag_summary([128.3, 115.47, 128.3], **settings), [])
+        residual, duration = sag_summary([128.3, 115.469, 128.3], **settings)[0]
+        self.assertLess(residual, .90)
+        self.assertEqual(duration, 1)
+
+    def test_equality_at_exit_closes_event_and_allows_capture_start(self):
+        settings = dict(reference=277, step_seconds=1, start_pu=.90, end_pu=.95)
+        self.assertEqual(sag_summary([263.15, 240, 263.149, 263.15], **settings), [(240/277, 2)])
+        self.assertEqual(sag_summary([277, 240, 263.15], **settings), [(240/277, 1)])
+        with self.assertRaisesRegex(ValueError, "資料截斷"):
+            sag_summary([277, 240, 263.149], **settings)
 
     def test_multiple_complete_events(self):
         events = sag_summary(iter([92, 89, 92, 88, 91, 92]), reference=100,
