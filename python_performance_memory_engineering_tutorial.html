@@ -247,7 +247,7 @@ if __name__ == &quot;__main__&quot;:
 
 <section class="section-block" id="overview" data-group="overview"><div class="section-head"><div><span class="eyebrow">Overview</span><h2>效能問題先變成可回答的工程問題</h2><p>不要先猜優化點；先定義 workload、baseline 與成功標準。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="architecture" data-group="architecture"><div class="section-head"><div><span class="eyebrow">Architecture</span><h2>把測量、剖析、預算與證據分層</h2><p>效能工程不是單次測速，而是可重複的交付流程。</p></div></div><div class="cards"></div></section>
-      <section class="section-block" id="setup" data-group="setup"><div class="section-head"><div><span class="eyebrow">Setup</span><h2>用標準庫建立最小可驗收範例</h2><p><code>time</code>、<code>cProfile</code>、<code>pstats</code>、<code>tracemalloc</code>、<code>unittest</code> 足以建立基礎 gate。</p></div></div><div class="cards"></div></section>
+      <section class="section-block" id="setup" data-group="setup"><div class="section-head"><div><span class="eyebrow">Setup</span><h2>用標準庫建立最小可驗收範例</h2><p><code>time</code>、<code>cProfile</code>、<code>pstats</code>、<code>tracemalloc</code>、<code>unittest</code> 足以建立基礎 gate。記憶體範例請由專用程序執行；若外層已啟用追蹤，範例拒絕量測，保留既有峰值。數值不是程序 RSS，也不歸因於單一執行緒。參考 <a href="https://docs.python.org/3/library/tracemalloc.html#tracemalloc.stop">Python 官方追蹤行為</a>。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="configuration" data-group="configuration"><div class="section-head"><div><span class="eyebrow">Configuration</span><h2>效能參數要能進 release note</h2><p>資料量、iterations、threshold、profile top N 與 memory budget 都要可追蹤。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="example" data-group="example"><div class="section-head"><div><span class="eyebrow">Example</span><h2>Performance Memory 範例專案</h2><p>範例用可重現 sensor readings 示範 slow path、optimized path、profile、memory 與 budget report。 <a href="範例程式碼/performance_memory_engineering/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/performance_memory_engineering
 python3 -m py_compile src/performance_memory_engineering/*.py scripts/run_performance_smoke.py
@@ -289,7 +289,12 @@ def main() -&gt; int:
     candidate = run_benchmark("optimized_group_totals", lambda: optimized_group_totals(readings))
     profile = run_profile("optimized_group_totals", lambda: optimized_group_totals(readings))
     memory = run_memory_snapshot("optimized_group_totals", lambda: optimized_group_totals(readings))
-    decision = evaluate_budget(candidate, baseline, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+    decision = evaluate_budget(
+        baseline=baseline,
+        candidate=candidate,
+        memory=memory,
+        budget=PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512),
+    )
 
     report = {
         "baseline": baseline.__dict__,
@@ -433,6 +438,9 @@ def run_profile(function_name: str, fn: Callable[[], T], top_n: int = 5) -&gt; P
 
 
 def run_memory_snapshot(function_name: str, fn: Callable[[], dict[str, float]]) -&gt; MemoryReport:
+    """Measure traced Python allocations in a dedicated, single-workload process."""
+    if tracemalloc.is_tracing():
+        raise RuntimeError("memory snapshot requires a process without active tracemalloc")
     tracemalloc.start()
     try:
         result = fn()
@@ -520,6 +528,7 @@ __all__ = [
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/performance_memory_engineering/tests/test_performance_memory_engineering.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import tracemalloc
 import unittest
 
 from performance_memory_engineering.budget import PerformanceBudget, evaluate_budget
@@ -549,6 +558,30 @@ class PerformanceMemoryEngineeringTests(unittest.TestCase):
         report = run_memory_snapshot("optimized", lambda: optimized_group_totals(readings))
         self.assertEqual(report.result_size, 4)
         self.assertGreater(report.peak_kib, 0)
+
+    def test_memory_snapshot_does_not_change_an_outer_trace(self) -&gt; None:
+        tracemalloc.start()
+        try:
+            allocation = bytearray(4 * 1024 * 1024)
+            del allocation
+            _, before = tracemalloc.get_traced_memory()
+            called = []
+            with self.assertRaisesRegex(RuntimeError, "without active tracemalloc"):
+                run_memory_snapshot("small", lambda: called.append("called") or {})
+            self.assertEqual(called, [])
+            self.assertTrue(tracemalloc.is_tracing())
+            self.assertEqual(tracemalloc.get_traced_memory()[1], before)
+        finally:
+            tracemalloc.stop()
+
+    def test_memory_snapshot_stops_its_own_trace_after_workload_failure(self) -&gt; None:
+        def fail() -&gt; dict[str, float]:
+            raise ValueError("workload failed")
+
+        self.assertFalse(tracemalloc.is_tracing())
+        with self.assertRaisesRegex(ValueError, "workload failed"):
+            run_memory_snapshot("failed", fail)
+        self.assertFalse(tracemalloc.is_tracing())
 
     def test_budget_passes_for_fast_candidate(self) -&gt; None:
         baseline = BenchmarkResult("slow", 3, 0.010, 0.009, 0.011, 4)

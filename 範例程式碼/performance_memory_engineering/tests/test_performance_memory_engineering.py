@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tracemalloc
 import unittest
 
 from performance_memory_engineering.budget import PerformanceBudget, evaluate_budget
@@ -29,6 +30,30 @@ class PerformanceMemoryEngineeringTests(unittest.TestCase):
         report = run_memory_snapshot("optimized", lambda: optimized_group_totals(readings))
         self.assertEqual(report.result_size, 4)
         self.assertGreater(report.peak_kib, 0)
+
+    def test_memory_snapshot_does_not_change_an_outer_trace(self) -> None:
+        tracemalloc.start()
+        try:
+            allocation = bytearray(4 * 1024 * 1024)
+            del allocation
+            _, before = tracemalloc.get_traced_memory()
+            called = []
+            with self.assertRaisesRegex(RuntimeError, "without active tracemalloc"):
+                run_memory_snapshot("small", lambda: called.append("called") or {})
+            self.assertEqual(called, [])
+            self.assertTrue(tracemalloc.is_tracing())
+            self.assertEqual(tracemalloc.get_traced_memory()[1], before)
+        finally:
+            tracemalloc.stop()
+
+    def test_memory_snapshot_stops_its_own_trace_after_workload_failure(self) -> None:
+        def fail() -> dict[str, float]:
+            raise ValueError("workload failed")
+
+        self.assertFalse(tracemalloc.is_tracing())
+        with self.assertRaisesRegex(ValueError, "workload failed"):
+            run_memory_snapshot("failed", fail)
+        self.assertFalse(tracemalloc.is_tracing())
 
     def test_budget_passes_for_fast_candidate(self) -> None:
         baseline = BenchmarkResult("slow", 3, 0.010, 0.009, 0.011, 4)

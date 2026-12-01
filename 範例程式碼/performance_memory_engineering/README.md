@@ -61,4 +61,5 @@ performance_evidence.json
 - 沒有 baseline 不做效能結論。
 - 沒有正確性 regression test 不做效能優化。
 - `cProfile` 適合 CPU hotspot，`tracemalloc` 適合 Python allocation hotspot。
+- 讓記憶體範例在專用程序內獨占追蹤。外層已啟用 `tracemalloc` 時，範例拒絕量測，不停止追蹤、不重設既有峰值。結果是追蹤期間的 Python 配置，不是 RSS，也不能排除同程序中其他執行緒的配置。
 - CI 中只擋明顯回退；正式容量結論需固定機器、資料量與多次測量。

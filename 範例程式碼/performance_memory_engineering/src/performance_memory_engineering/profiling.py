@@ -71,6 +71,9 @@ def run_profile(function_name: str, fn: Callable[[], T], top_n: int = 5) -> Prof
 
 
 def run_memory_snapshot(function_name: str, fn: Callable[[], dict[str, float]]) -> MemoryReport:
+    """Measure traced Python allocations in a dedicated, single-workload process."""
+    if tracemalloc.is_tracing():
+        raise RuntimeError("memory snapshot requires a process without active tracemalloc")
     tracemalloc.start()
     try:
         result = fn()

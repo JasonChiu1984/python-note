@@ -25,7 +25,12 @@ def main() -> int:
     candidate = run_benchmark("optimized_group_totals", lambda: optimized_group_totals(readings))
     profile = run_profile("optimized_group_totals", lambda: optimized_group_totals(readings))
     memory = run_memory_snapshot("optimized_group_totals", lambda: optimized_group_totals(readings))
-    decision = evaluate_budget(candidate, baseline, memory, PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512))
+    decision = evaluate_budget(
+        baseline=baseline,
+        candidate=candidate,
+        memory=memory,
+        budget=PerformanceBudget(max_latency_ratio=1.15, max_peak_kib=512),
+    )
 
     report = {
         "baseline": baseline.__dict__,
