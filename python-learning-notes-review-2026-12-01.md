@@ -37,6 +37,13 @@ GitHub Pages 部署提交為 `40fe61e8348eaf9357130afcd29dcb6dd3cfb1d6`，於 20
 
 GitHub Pages 於 2026 年 12 月 1 日 12:56:14（台北時間）成功部署 `c691e468adcb37de5330c03ca436dcfd91557e39`。已用 Chrome 從線上首頁點選「閱讀 12 月 1 日校閱與重驗報告」，確認開啟 HTML 報告，部署與線上重驗段落可見，合計列的「可展開與收合」及「與 GitHub 原始碼一致」兩欄皆顯示 **33/33**。實際點開該段落的四個教材連結和 `40fe61e` 的部署紀錄，五個目的頁均回傳 HTTP 200。［[首頁入口修正的部署紀錄](https://github.com/JasonChiu1984/python-note/actions/runs/46579233321) · [線上 HTML 報告](https://jasonchiu1984.github.io/python-note/python-learning-notes-review-2026-12-01.html)］
 
+### 校閱報告更新後重驗
+
+GitHub Pages 於 2026 年 12 月 1 日 12:59:11（台北時間）成功部署 `b57273a1fdd3ee872d67dde6a60b5702926cac6c`。［[GitHub Actions 部署紀錄](https://github.com/JasonChiu1984/python-note/actions/runs/46579573041)］
+
+- 用 Chrome 從線上首頁點入 HTML 報告，確認上方 `c691e46` 的部署及首頁重驗紀錄可見，合計列兩欄皆為 **33/33**。實際點開四個教材連結及 `40fe61e` 的部署紀錄，五個目的頁均回傳 HTTP 200。另確認 `c691e46` 的部署紀錄連結可開啟。
+- 「P2｜四門專題的下載檔案缺失」已顯示為「已修復」。五個檔案與 GitHub 原檔核對一致的紀錄、完整檔名及 **24 項自測通過**的結果均可見。
+
 ## GitHub 副本整合與重驗
 
 整合基準為 GitHub `main` 的 `5a6dd60`。此版已包含心跳監測與服務健康檢查更新，以及七門課的正確總數、能源導覽、下載檔、平行通道本機樣式與新版 Release Note。佇列採用監督式關閉，非預期例外會回報呼叫端並終止批次。以下結果對應 Git 副本。
