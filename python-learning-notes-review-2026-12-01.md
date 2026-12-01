@@ -4,6 +4,19 @@
 
 本輪校閱以本機教材為準，檢查首頁學習路線、課程進度、Python 3.11–3.15 下載包、工程範例，以及物件導向講義。下方保留原始重現紀錄，修訂結果見本節。
 
+## 四頁內嵌範例同步
+
+以 GitHub `main` 的 `82536c6` 為基準。三個範例專案已有 `b4e5f25` 的較新實作，這次將課程內的程式碼清單同步到該實作。工業閘道的程式碼已與專案一致，手寫說明移到同一小節的自動產生區塊外。四頁以外的教材內容和範例原始碼均與整合基準一致。
+
+| 頁面 | 核對與修訂 |
+| --- | --- |
+| [資料庫工程](python_database_engineering_tutorial.html) | 同步 service、Unit of Work 及測試，保留 WAL、明確的寫入交易、唯讀查詢與連線清理。Chrome 核對 7 份內嵌程式碼。 |
+| [工業資料閘道](python_industrial_data_gateway_tutorial.html) | 完整保留整輪耗時、FC03 資料年齡和 BACnet 品質欄位的說明，並保留新版心跳恢復條件。Chrome 核對 5 份內嵌程式碼。 |
+| [發布工程](python_packaging_release_engineering_tutorial.html) | 同步較新的 Cython 核心，包含 `nogil`、輸入與溢位檢查、唯讀緩衝區。Chrome 核對 13 份內嵌程式碼。 |
+| [測試工程](python_testing_engineering_tutorial.html) | 同步訂單請求指紋、冪等鍵衝突例外與測試，涵蓋相同請求重送和不同請求衝突。Chrome 核對 8 份內嵌程式碼。 |
+
+全站內嵌原始碼同步、教材目錄與六套 ZIP 檢查通過。273 項測試、22 項子測試與 13 項心跳自測通過。另在 macOS arm64、CPython 3.14.7、Cython 3.3.2 編譯並執行擴充範例，驗證一般輸入、負數、溢位防護與唯讀緩衝區。
+
 ## GitHub 副本整合與重驗
 
 整合基準為 GitHub `main` 的 `5a6dd60`。此版已包含心跳監測與服務健康檢查更新，以及七門課的正確總數、能源導覽、下載檔、平行通道本機樣式與新版 Release Note。佇列採用監督式關閉，非預期例外會回報呼叫端並終止批次。以下結果對應 Git 副本。
