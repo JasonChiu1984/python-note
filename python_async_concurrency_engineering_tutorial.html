@@ -103,6 +103,7 @@
         <a href="#testing">Testing</a>
         <a href="#delivery">Delivery</a>
         <a href="#sample">範例專案</a>
+        <a href="#interactive-lab">互動背壓模擬器</a>
       </nav>
       <div class="progress-box" id="progressSummary">完成 0 / 28</div>
     </aside>
@@ -137,7 +138,7 @@
       </section>
       <div class="tool-panel">
         <input class="search" id="lessonSearch" type="search" placeholder="搜尋：event loop、TaskGroup、timeout、cancellation、queue、backpressure、worker、retry、testing">
-        <div class="quick-links"><a href="#model">Model</a><a href="#tasks">Tasks</a><a href="#flow">Flow</a><a href="#failure">Failure</a><a href="#testing">Testing</a></div>
+        <div class="quick-links"><a href="#model">Model</a><a href="#tasks">Tasks</a><a href="#flow">Flow</a><a href="#failure">Failure</a><a href="#testing">Testing</a><a href="#interactive-lab">互動模擬</a></div>
       </div>
 <section class="section-block" id="worker-lifecycle" aria-labelledby="worker-lifecycle-title">
 <div class="section-head"><div><span class="eyebrow">ENGINEERING GUIDE · 2026-11-26</span><h2 id="worker-lifecycle-title">把任務從接受、執行做到可確認的結束</h2><p>用 Python 3.11–3.15 標準函式庫做一條離線管線。目標不是永不失敗，而是有界、分得出失敗類型，並且不會在子任務早退後卡著等佇列。</p></div></div>
@@ -715,6 +716,37 @@ if __name__ == "__main__":
 <!-- /example-source -->
 </div>
 </section>
+      <section class="section-block" id="interactive-lab" aria-labelledby="async-lab-title">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">Interactive Lab</span>
+            <h2 id="async-lab-title">互動背壓、Semaphore 與 Timeout 模擬器</h2>
+            <p>調整到達速率、Worker 併發數、Bounded Queue 上限與單次 Timeout，逐步觀察佇列堆積、背壓阻擋與逾時分類的動態變化。</p>
+          </div>
+        </div>
+        <div class="worker-guide">
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;margin-bottom:1rem" aria-label="模擬情境預設">
+            <button class="button" type="button" data-async-preset="healthy">健康負載</button>
+            <button class="button" type="button" data-async-preset="spike">流量尖峰（觸發 Backpressure）</button>
+            <button class="button" type="button" data-async-preset="slow">慢設備風暴（Timeout 連鎖）</button>
+            <button class="button primary" type="button" id="asyncStepBtn">單步推進 (+1s)</button>
+            <button class="button green" type="button" id="asyncRunBtn">模擬 10 秒</button>
+            <button class="button" type="button" id="asyncResetBtn">重置</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:0.85rem;margin-bottom:1rem">
+            <label style="display:grid;gap:0.25rem"><span><strong>Producer 速率：</strong><code id="labRateVal">20 req/s</code></span><input id="labRate" type="range" min="5" max="60" value="20"></label>
+            <label style="display:grid;gap:0.25rem"><span><strong>Worker 併發數：</strong><code id="labWorkersVal">4</code></span><input id="labWorkers" type="range" min="1" max="12" value="4"></label>
+            <label style="display:grid;gap:0.25rem"><span><strong>Queue 上限 (maxsize)：</strong><code id="labQueueVal">16</code></span><input id="labQueue" type="range" min="2" max="40" value="16"></label>
+            <label style="display:grid;gap:0.25rem"><span><strong>下游平均延遲：</strong><code id="labIoVal">200 ms</code></span><input id="labIo" type="range" min="50" max="500" step="10" value="200"></label>
+            <label style="display:grid;gap:0.25rem"><span><strong>單次 Timeout 上限：</strong><code id="labTimeoutVal">300 ms</code></span><input id="labTimeout" type="range" min="100" max="600" step="10" value="300"></label>
+            <label style="display:grid;gap:0.25rem"><span><strong>慢設備異常比例：</strong><code id="labSlowVal">5%</code></span><input id="labSlow" type="range" min="0" max="40" step="1" value="5"></label>
+          </div>
+          <div class="surface" style="margin-bottom:1rem">
+            <svg id="asyncLabSvg" viewBox="0 0 880 230" role="img" aria-label="非同步佇列背壓與 Worker 狀態視覺化"></svg>
+          </div>
+          <div id="asyncLabDiagnosis" class="worker-note" aria-live="polite"></div>
+        </div>
+      </section>
       <nav class="pager"><a class="button" href="index.html">回入口</a><a class="button primary" href="#top">回到最上層</a></nav>
     <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明非同步並發工程。本節示範輪詢大量設備時的三個必要控制：用 Semaphore 限制同時連線數、用 wait_for 為每台設備設定逾時，以及用 gather(return_exceptions=True) 讓一台失敗不影響其他台的結果。</p><h3>可實跑範例：併發上限、逾時與部分失敗</h3><p>8 台電表中 M05 需要 1 秒才回應，逾時設定 0.2 秒。程式記錄同時進行的連線數，確認不超過上限 3；結果分成成功與逾時兩組。</p><p><a class="button" download href="extensions/python_async_concurrency_engineering_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;asyncio 併發上限與逾時：Semaphore 限制同時連線數、wait_for 處理單台逾時、gather 收集結果不中斷（標準函式庫）。&quot;&quot;&quot;
 import asyncio
@@ -795,7 +827,7 @@ if __name__ == &quot;__main__&quot;:
       sample: [
         ["sample-pipeline", "Sample", "範例 pipeline 使用 bounded queue", "AsyncWorkerPipeline 用 queue maxsize 示範 producer backpressure。", "AsyncWorkerPipeline(handler, max_queue_size=8)", "flow control is built in."],
         ["sample-timeout", "Sample", "範例對每筆 job 設 timeout", "每次嘗試使用單次與總預算中較小者；handler 仍須配合取消。", "async with asyncio.timeout(min(remaining, per_item_timeout))", "stuck item is classified."],
-        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "範例測試包含 success、retry、timeout、backpressure 與 close drain。", "python3 -m unittest discover -s tests -v", "5 async tests pass."],
+        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "範例測試包含 success、retry、timeout、backpressure、worker 失敗監督與 close drain。", "python3 -m unittest discover -s tests -v", "10 async tests pass."],
         ["sample-smoke", "Sample", "smoke script 串起交付驗收", "run_async_smoke.py 驗證 bounded workers、retry 與 metrics。", "python3 scripts/run_async_smoke.py", "async smoke passed."]
       ]
     };
@@ -843,6 +875,122 @@ if __name__ == &quot;__main__&quot;:
       });
     });
     renderAll();
+
+    (() => {
+      const rateEl = document.getElementById("labRate");
+      const workersEl = document.getElementById("labWorkers");
+      const queueEl = document.getElementById("labQueue");
+      const ioEl = document.getElementById("labIo");
+      const timeoutEl = document.getElementById("labTimeout");
+      const slowEl = document.getElementById("labSlow");
+      const svg = document.getElementById("asyncLabSvg");
+      const diag = document.getElementById("asyncLabDiagnosis");
+      if (!rateEl || !svg || !diag) return;
+
+      const state = { tick: 0, queued: 0, succeeded: 0, timedOut: 0, blocked: 0 };
+      const presets = {
+        healthy: { rate: 16, workers: 4, queue: 16, io: 180, timeout: 300, slow: 5 },
+        spike: { rate: 36, workers: 4, queue: 12, io: 200, timeout: 300, slow: 5 },
+        slow: { rate: 20, workers: 4, queue: 16, io: 260, timeout: 220, slow: 30 }
+      };
+
+      const params = () => ({
+        rate: Number(rateEl.value),
+        workers: Number(workersEl.value),
+        queueMax: Number(queueEl.value),
+        ioMs: Number(ioEl.value),
+        timeoutMs: Number(timeoutEl.value),
+        slowPct: Number(slowEl.value) / 100
+      });
+
+      const stepOnce = () => {
+        const p = params();
+        state.tick += 1;
+        const effectiveMs = Math.min(p.ioMs, p.timeoutMs);
+        const rawCapacity = Math.max(1, Math.floor((p.workers * 1000) / effectiveMs));
+        const freeSlots = Math.max(0, p.queueMax - state.queued);
+        const accepted = Math.min(p.rate, freeSlots);
+        const rejected = Math.max(0, p.rate - accepted);
+        state.queued += accepted;
+        state.blocked += rejected;
+
+        const processed = Math.min(state.queued, rawCapacity);
+        state.queued -= processed;
+        const timeoutRatio = p.ioMs > p.timeoutMs ? 1 : p.slowPct;
+        const timeouts = Math.round(processed * timeoutRatio);
+        state.timedOut += timeouts;
+        state.succeeded += (processed - timeouts);
+      };
+
+      const renderLab = () => {
+        const p = params();
+        document.getElementById("labRateVal").textContent = `${p.rate} req/s`;
+        document.getElementById("labWorkersVal").textContent = String(p.workers);
+        document.getElementById("labQueueVal").textContent = String(p.queueMax);
+        document.getElementById("labIoVal").textContent = `${p.ioMs} ms`;
+        document.getElementById("labTimeoutVal").textContent = `${p.timeoutMs} ms`;
+        document.getElementById("labSlowVal").textContent = `${Math.round(p.slowPct * 100)}%`;
+
+        const capacity = (p.workers * 1000) / Math.min(p.ioMs, p.timeoutMs);
+        const fillRatio = p.queueMax > 0 ? state.queued / p.queueMax : 0;
+        const fillColor = fillRatio >= 0.85 ? "#c34848" : fillRatio >= 0.5 ? "#b7791f" : "#2d8a69";
+        const fillW = Math.round(fillRatio * 240);
+
+        svg.innerHTML = `<rect width="880" height="230" fill="#f8fbfe"></rect>
+          <text x="24" y="30" font-size="15" font-weight="900" fill="#172033">模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s</text>
+          <rect x="24" y="58" width="160" height="78" rx="10" fill="#e1f6f8" stroke="#0f8794" stroke-width="2"></rect>
+          <text x="104" y="88" text-anchor="middle" font-size="14" font-weight="900" fill="#0f8794">Producer</text>
+          <text x="104" y="114" text-anchor="middle" font-size="13" fill="#172033">${p.rate} req/s</text>
+          <rect x="224" y="58" width="264" height="78" rx="10" fill="#ffffff" stroke="#2f6fbb" stroke-width="2"></rect>
+          <text x="238" y="82" font-size="13" font-weight="900" fill="#2f6fbb">Bounded Queue (${state.queued} / ${p.queueMax})</text>
+          <rect x="236" y="96" width="240" height="24" rx="6" fill="#e2e8f0"></rect>
+          <rect x="236" y="96" width="${fillW}" height="24" rx="6" fill="${fillColor}"></rect>
+          <rect x="528" y="58" width="148" height="78" rx="10" fill="#e6f5ef" stroke="#2d8a69" stroke-width="2"></rect>
+          <text x="602" y="88" text-anchor="middle" font-size="14" font-weight="900" fill="#2d8a69">Workers</text>
+          <text x="602" y="114" text-anchor="middle" font-size="13" fill="#172033">併發 ${p.workers} 個</text>
+          <rect x="704" y="58" width="152" height="78" rx="10" fill="#fff4cf" stroke="#b7791f" stroke-width="2"></rect>
+          <text x="780" y="84" text-anchor="middle" font-size="13" font-weight="900" fill="#92400e">累計結果</text>
+          <text x="780" y="105" text-anchor="middle" font-size="12" fill="#166534">成功：${state.succeeded}</text>
+          <text x="780" y="124" text-anchor="middle" font-size="12" fill="#c34848">逾時：${state.timedOut} ｜ 背壓擋下：${state.blocked}</text>
+          <text x="24" y="174" font-size="13" fill="#5d6b7d">說明：當 Producer 速率超過理論吞吐，Bounded Queue 會先吸收突波；滿載後由 admission_timeout 觸發背壓，避免記憶體無上限膨脹。</text>
+          <text x="24" y="198" font-size="13" fill="#5d6b7d">對應參數：worker_count=${p.workers}, max_queue_size=${p.queueMax}, per_item_timeout=${(p.timeoutMs / 1000).toFixed(2)}s</text>`;
+
+        const overload = p.rate - capacity;
+        if (p.ioMs > p.timeoutMs) {
+          diag.innerHTML = `<strong>逾時警訊：</strong>下游平均延遲（${p.ioMs} ms）高於 <code>per_item_timeout</code>（${p.timeoutMs} ms），幾乎所有任務都會逾時失敗。請放寬單次逾時或排查下游瓶頸。`;
+        } else if (overload > 0.5) {
+          const tFill = (p.queueMax / overload).toFixed(1);
+          diag.innerHTML = `<strong>背壓啟動：</strong>進流（${p.rate} 筆/s）大於處理能力（約 ${capacity.toFixed(1)} 筆/s），佇列預估約 <strong>${tFill} 秒</strong> 填滿並開始觸發 <code>admission_timeout</code> 背壓；上游需配合限流或調高 <code>worker_count</code>。`;
+        } else {
+          diag.innerHTML = `<strong>系統平衡：</strong>目前處理能力（約 ${capacity.toFixed(1)} 筆/s）足以消化進流（${p.rate} 筆/s），佇列可維持低水位；仍須透過 <code>per_item_timeout</code> 隔離約 ${Math.round(p.slowPct * 100)}% 慢設備避免拖垮整批。`;
+        }
+      };
+
+      document.querySelectorAll("[data-async-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = presets[btn.dataset.asyncPreset];
+          if (!p) return;
+          rateEl.value = String(p.rate);
+          workersEl.value = String(p.workers);
+          queueEl.value = String(p.queue);
+          ioEl.value = String(p.io);
+          timeoutEl.value = String(p.timeout);
+          slowEl.value = String(p.slow);
+          state.tick = 0; state.queued = 0; state.succeeded = 0; state.timedOut = 0; state.blocked = 0;
+          for (let i = 0; i < 5; i += 1) stepOnce();
+          renderLab();
+        });
+      });
+      document.getElementById("asyncStepBtn").addEventListener("click", () => { stepOnce(); renderLab(); });
+      document.getElementById("asyncRunBtn").addEventListener("click", () => { for (let i = 0; i < 10; i += 1) stepOnce(); renderLab(); });
+      document.getElementById("asyncResetBtn").addEventListener("click", () => {
+        state.tick = 0; state.queued = 0; state.succeeded = 0; state.timedOut = 0; state.blocked = 0;
+        renderLab();
+      });
+      [rateEl, workersEl, queueEl, ioEl, timeoutEl, slowEl].forEach((el) => el.addEventListener("input", renderLab));
+      for (let i = 0; i < 3; i += 1) stepOnce();
+      renderLab();
+    })();
   </script>
 </body>
 </html>
