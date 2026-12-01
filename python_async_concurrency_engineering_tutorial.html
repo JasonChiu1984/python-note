@@ -992,7 +992,7 @@ if __name__ == &quot;__main__&quot;:
         const capacity = (p.workers * 1000) / Math.min(p.ioMs, p.timeoutMs);
         const fillRatio = p.queueMax > 0 ? state.queued / p.queueMax : 0;
         const fillColor = fillRatio >= 0.85 ? "#c34848" : fillRatio >= 0.5 ? "#b7791f" : "#2d8a69";
-        const fillW = Math.round(fillRatio * 240);
+        const fillW = Math.round(Math.min(1, fillRatio) * 240);
 
         svg.innerHTML = `<rect width="880" height="230" fill="#f8fbfe"></rect>
           <text x="24" y="30" font-size="15" font-weight="900" fill="#172033">模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s</text>
@@ -1014,7 +1014,9 @@ if __name__ == &quot;__main__&quot;:
           <text x="24" y="198" font-size="13" fill="#5d6b7d">對應參數：worker_count=${p.workers}, max_queue_size=${p.queueMax}, per_item_timeout=${(p.timeoutMs / 1000).toFixed(2)}s</text>`;
 
         const overload = p.rate - capacity;
-        if (p.ioMs > p.timeoutMs) {
+        if (state.queued > p.queueMax) {
+          diag.textContent = `佇列仍有 ${state.queued} 筆，超過新上限 ${p.queueMax}。不丟棄既有資料；等到佇列低於上限後，下一個模擬步驟才重新接收新資料。`;
+        } else if (p.ioMs > p.timeoutMs) {
           diag.innerHTML = `<strong>逾時警訊：</strong>下游平均延遲（${p.ioMs} ms）高於 <code>per_item_timeout</code>（${p.timeoutMs} ms），幾乎所有任務都會逾時失敗。請放寬單次逾時或排查下游瓶頸。`;
         } else if (overload > 0.5) {
           const tFill = (p.queueMax / overload).toFixed(1);
