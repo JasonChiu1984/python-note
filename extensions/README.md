@@ -24,6 +24,6 @@ python scripts/build_extensions.py          # 重新產生各頁的「延伸學�
 python scripts/build_extensions.py --check  # CI 用：檢查頁面是否與來源同步
 ```
 
-重現條件：3.13、3.14 與 CPython 3.15.2 各準備獨立直譯器。設定 `EXT_PYTHON_313`、`EXT_PYTHON_314`、`EXT_PYTHON_315` 指向對應的 Python 執行檔，並在 3.13 環境安裝 `extensions/requirements-render.txt`。只執行指定頁可在命令後加資料夾名稱。完整驗收須回報 92 個公開範例、184 次執行，以及目前的圖數；缺程式、套件或直譯器即失敗。核對模式不寫入 HTML 或離線複本，不能用更新模式代替驗收。
+重現條件：3.13、3.14 與 CPython 3.15.2 各準備獨立直譯器。設定 `EXT_PYTHON_313`、`EXT_PYTHON_314`、`EXT_PYTHON_315` 指向對應的 Python 執行檔，並在 3.13 環境安裝 `extensions/requirements-render.txt`。只執行指定頁可在命令後加資料夾名稱。完整驗收須回報 84 個公開範例、168 次執行、92 張圖；缺程式、套件或直譯器即失敗。核對模式不寫入 HTML 或離線複本，不能用更新模式代替驗收。
 
 延伸章節中的工程案例用於教學，不是有現場量測證據的案例報告。範例輸出只代表對應的合成資料或本機測試；不表示設備、正式 API 或 Docker Engine 已驗收。依法規或標準做設計、驗收時應另核對適用版本及條件。

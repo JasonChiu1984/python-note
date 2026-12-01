@@ -17,7 +17,7 @@ def run(root, *args, env=None):
 def test_extension_sections_are_current():
     proc = run(ROOT, "--check")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "checked 92 examples; 184 runs" in proc.stdout
+    assert "checked 84 examples; 168 runs; 92 diagram(s)" in proc.stdout
 
 
 def fixture(tmp_path):
@@ -126,3 +126,24 @@ def test_unsafe_or_inaccessible_svg_fails_without_writes(tmp_path):
         out = run(root)
         assert out.returncode != 0, (n, out.stdout)
         assert page.read_bytes() == before
+
+
+def test_interactive_lab_extensions_remain_retired():
+    # Scope the retirement to the eight lab-card destinations on the homepage.
+    names = (
+        "python_3_15_syntax_parallel_lab",
+        "python_3_15_beautifulsoup_re",
+        "python_3_15_oop_interactive_lab",
+        "python_3_15_pandas_getting_started",
+        "cpython",
+        "python_3_15_worker",
+        "fastapi_api",
+        "python_3_15_Memory",
+    )
+    for name in names:
+        meta = json.loads((ROOT / "extensions" / name / "meta.json").read_text())
+        page = (ROOT / f"{name}.html").read_text()
+        assert meta["publish"] is False, name
+        assert 'id="extension"' not in page, name
+        assert "<!-- extension:start -->" not in page, name
+        assert "<!-- extension:end -->" not in page, name
