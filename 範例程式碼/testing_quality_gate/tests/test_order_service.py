@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import unittest
 
-from testing_quality_gate.domain import OrderLine, OrderValidationError
+from testing_quality_gate.domain import (
+    IdempotencyConflictError,
+    OrderLine,
+    OrderValidationError,
+)
 from testing_quality_gate.repository import InMemoryOrderRepository
 from testing_quality_gate.service import OrderService
 
@@ -25,7 +29,7 @@ class OrderServiceTest(unittest.TestCase):
         self.assertEqual(order.total_cents, 1100)
         self.assertEqual(order.customer_id, "plant-a")
 
-    def test_duplicate_idempotency_key_returns_existing_order(self) -> None:
+    def test_duplicate_idempotency_key_with_same_payload_returns_existing_order(self) -> None:
         first = self.service.place_order(
             customer_id="plant-a",
             idempotency_key="req-001",
@@ -34,10 +38,26 @@ class OrderServiceTest(unittest.TestCase):
         second = self.service.place_order(
             customer_id="plant-a",
             idempotency_key="req-001",
-            lines=[OrderLine(sku="sensor", quantity=99, unit_price_cents=100)],
+            lines=[OrderLine(sku="sensor", quantity=1, unit_price_cents=100)],
         )
 
         self.assertEqual(first, second)
+        self.assertEqual(len(self.repository.all_orders()), 1)
+
+    def test_duplicate_idempotency_key_with_different_payload_raises_conflict(self) -> None:
+        self.service.place_order(
+            customer_id="plant-a",
+            idempotency_key="req-001",
+            lines=[OrderLine(sku="sensor", quantity=1, unit_price_cents=100)],
+        )
+
+        with self.assertRaises(IdempotencyConflictError):
+            self.service.place_order(
+                customer_id="plant-a",
+                idempotency_key="req-001",
+                lines=[OrderLine(sku="sensor", quantity=99, unit_price_cents=100)],
+            )
+
         self.assertEqual(len(self.repository.all_orders()), 1)
 
     def test_rejects_empty_order_lines(self) -> None:

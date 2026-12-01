@@ -9,6 +9,7 @@ from .uow import UnitOfWork
 class NoteService:
     def __init__(self, database_path: str | Path) -> None:
         self._database_path = database_path
+        UnitOfWork.initialize(self._database_path)
 
     def create_note(self, title: str) -> Note:
         normalized_title = title.strip()
@@ -26,7 +27,5 @@ class NoteService:
             raise RuntimeError("simulated failure before commit")
 
     def list_open_notes(self) -> list[Note]:
-        with UnitOfWork.open(self._database_path) as uow:
-            notes = uow.notes.list_by_status("open")
-            uow.commit()
-            return notes
+        with UnitOfWork.open(self._database_path, read_only=True) as uow:
+            return uow.notes.list_by_status("open")

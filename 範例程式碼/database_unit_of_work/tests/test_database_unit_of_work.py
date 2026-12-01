@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from database_unit_of_work.service import NoteService
+from database_unit_of_work.uow import UnitOfWork
 
 
 class DatabaseUnitOfWorkTest(unittest.TestCase):
@@ -37,6 +38,19 @@ class DatabaseUnitOfWorkTest(unittest.TestCase):
             self.service.create_then_fail("should rollback")
 
         self.assertEqual(self.service.list_open_notes(), [])
+
+    def test_wal_journal_mode_is_enabled(self) -> None:
+        conn = sqlite3.connect(str(self.database_path))
+        try:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(mode.lower(), "wal")
+
+    def test_read_only_unit_of_work_rejects_commit(self) -> None:
+        with UnitOfWork.open(self.database_path, read_only=True) as uow:
+            with self.assertRaises(RuntimeError):
+                uow.commit()
 
 
 if __name__ == "__main__":
