@@ -9,28 +9,79 @@ from .schema import initialize_database
 
 
 class UnitOfWork:
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self._conn = conn
-        self.notes = NoteRepository(conn)
+    def __init__(
+        self,
+        database_path: str | Path,
+        *,
+        read_only: bool = False,
+        timeout: float = 5.0,
+    ) -> None:
+        self._database_path = Path(database_path)
+        self._read_only = read_only
+        self._timeout = timeout
+        self._conn: sqlite3.Connection | None = None
+        self._notes: NoteRepository | None = None
         self._committed = False
 
+    @property
+    def notes(self) -> NoteRepository:
+        if self._notes is None:
+            raise RuntimeError("UnitOfWork must be entered via 'with' before accessing repositories")
+        return self._notes
+
     @classmethod
-    def open(cls, database_path: str | Path) -> "UnitOfWork":
-        conn = sqlite3.connect(str(database_path))
-        conn.row_factory = sqlite3.Row
-        initialize_database(conn)
-        return cls(conn)
+    def initialize(cls, database_path: str | Path, *, timeout: float = 5.0) -> None:
+        conn = sqlite3.connect(str(database_path), timeout=timeout)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA journal_mode = WAL")
+            initialize_database(conn)
+        finally:
+            conn.close()
+
+    @classmethod
+    def open(
+        cls,
+        database_path: str | Path,
+        *,
+        read_only: bool = False,
+        timeout: float = 5.0,
+    ) -> "UnitOfWork":
+        return cls(database_path, read_only=read_only, timeout=timeout)
 
     def __enter__(self) -> "UnitOfWork":
-        self._conn.execute("BEGIN")
+        conn = sqlite3.connect(
+            str(self._database_path),
+            isolation_level=None,
+            timeout=self._timeout,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
+        except BaseException:
+            conn.close()
+            raise
+
+        self._conn = conn
+        self._notes = NoteRepository(conn)
+        self._committed = False
         return self
 
     def commit(self) -> None:
+        if self._conn is None:
+            raise RuntimeError("UnitOfWork is not active")
+        if self._read_only:
+            raise RuntimeError("cannot commit a read-only UnitOfWork")
         self._conn.commit()
         self._committed = True
 
     def rollback(self) -> None:
-        self._conn.rollback()
+        if self._conn is not None and self._conn.in_transaction:
+            self._conn.rollback()
 
     def __exit__(
         self,
@@ -38,6 +89,12 @@ class UnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if exc_type is not None or not self._committed:
-            self.rollback()
-        self._conn.close()
+        if self._conn is None:
+            return
+        try:
+            if exc_type is not None or self._read_only or not self._committed:
+                self.rollback()
+        finally:
+            self._conn.close()
+            self._conn = None
+            self._notes = None

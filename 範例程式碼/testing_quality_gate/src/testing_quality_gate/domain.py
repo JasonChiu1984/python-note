@@ -7,6 +7,10 @@ class OrderValidationError(ValueError):
     """Raised when an order violates a business rule."""
 
 
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency key is reused with a different request payload."""
+
+
 @dataclass(frozen=True)
 class OrderLine:
     sku: str
