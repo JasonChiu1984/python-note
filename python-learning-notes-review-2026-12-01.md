@@ -68,47 +68,50 @@ GitHub Pages 於 2026 年 12 月 1 日 12:59:11（台北時間）成功部署 `b
 | 版本教材 | Python 3.11–3.15 五套教材共 23 支 Python 範例重跑通過，3.15.2 自由執行緒版的並行範例另行通過。 |
 | 全體回歸 | 工程範例 137 項測試與 3 項子測試通過，21 支獨立實驗共 104 項測試通過。Chrome 載入 63 個 HTML，檢查 1,987 筆本機連結與資源引用，未發現失效連結、重複 ID 或頁面 JavaScript 例外。 |
 
-## 修訂前的重現紀錄
+## 問題修復與修訂前紀錄
 
-### P2｜非同步工作佇列在 worker 異常退出時卡住
+以下六項均已修復。保留初次校閱時的現象與數值，供回歸比對。
 
-設一個 worker、容量為 2 的佇列，提交兩筆工作。第一筆 handler 拋出 `ValueError`，worker 隨即退出。第二筆留在佇列，`close()` 卡在 `Queue.join()`，因此後面的 `gather()` 無法取回原始例外。本機用外層 0.3 秒的 `asyncio.wait_for()` 重現，呼叫端只收到 `TimeoutError`，事件迴圈另外記錄 `Task exception was never retrieved`。
+### P2｜非同步工作佇列在 worker 異常退出時卡住（已修復）
 
-應定義未預期的 handler 例外是單筆失敗或整批失敗。以同一組兩筆工作驗收，確認第二筆有結果或有明確的取消狀態、原始例外有紀錄，且關閉流程可在期限內結束。［[範例程式碼](範例程式碼/async_concurrency_engineering/src/async_concurrency_engineering/pipeline.py#L93) · [Python Queue.join()](https://docs.python.org/3.15/library/asyncio-queue.html#asyncio.Queue.join)］
+修訂前，一個 worker、容量為 2 的佇列收到兩筆工作。第一筆 handler 拋出 `ValueError` 後，第二筆留在佇列，`close()` 卡在 `Queue.join()`。外層 `asyncio.wait_for()` 等待 0.3 秒後回報 `TimeoutError`，事件迴圈另記錄 `Task exception was never retrieved`。
+
+修復後，關閉流程會監看 worker 的結果，並設有排空期限。以同一組兩筆工作重驗，呼叫端收到原始 `ValueError`，批次中止，第二筆尚未執行即從佇列移除，所有 worker 都已結束。Python 3.14.7 的 12 項回歸測試及 smoke test 通過。［[關閉與清理實作](https://github.com/JasonChiu1984/python-note/blob/d5843637034817d31e07d70de92d43ad2b70b7c7/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/async_concurrency_engineering/src/async_concurrency_engineering/pipeline.py#L139) · [兩筆工作回歸測試](https://github.com/JasonChiu1984/python-note/blob/d5843637034817d31e07d70de92d43ad2b70b7c7/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/async_concurrency_engineering/tests/test_async_concurrency_engineering.py#L125)］
 
 ### P2｜四門專題的下載檔案缺失（已修復）
 
-初次校閱時，本機缺少下列五個檔案。已從 GitHub 補回，並在重驗時與 `c691e46` 的 GitHub 原檔逐位元組核對，五個線上下載連結均回傳 HTTP 200。四支 Python 範例共 **24 項自測通過**，其中交流電力 3 項、流量計 9 項、工業乙太網路速度 4 項、台灣電費 8 項。另確認 draw.io 圖檔含「計算流程」與「資料架構」兩頁。
+初次校閱時，本機缺少下列五個檔案。已從 GitHub 補回，本次重驗確認本機五個檔案與 GitHub `d584363` 的原檔逐位元組一致。`c691e46` 部署後已驗證五個線上下載連結均回傳 HTTP 200，draw.io 圖檔包含「計算流程」與「資料架構」兩頁。四支 Python 範例重跑共 **24 項自測通過**。
 
-| 教材 | 已補回並核對的檔案 |
-| --- | --- |
-| [交流電力與相角](python_ac_power_calculation_tutorial.html#lab) | `python_ac_power_calculation_lab.py` |
-| [流量計計算](python_flowmeter_calculation_tutorial.html) | `python_flowmeter_calculation_lab.py` |
-| [工業乙太網路速度](python_industrial_ethernet_speed_tutorial.html#lab) | `python_industrial_ethernet_speed_lab.py` |
-| [台灣電費計算](python_taiwan_electricity_billing_tutorial.html#download) | `python_taiwan_electricity_billing_lab.py`、`python_taiwan_electricity_billing.drawio` |
+| 教材 | 已補回並核對的檔案 | 自測通過 |
+| --- | --- | ---: |
+| [交流電力與相角](python_ac_power_calculation_tutorial.html#lab) | `python_ac_power_calculation_lab.py` | 3 |
+| [流量計計算](python_flowmeter_calculation_tutorial.html) | `python_flowmeter_calculation_lab.py` | 9 |
+| [工業乙太網路速度](python_industrial_ethernet_speed_tutorial.html#lab) | `python_industrial_ethernet_speed_lab.py` | 4 |
+| [台灣電費計算](python_taiwan_electricity_billing_tutorial.html#download) | `python_taiwan_electricity_billing_lab.py`、`python_taiwan_electricity_billing.drawio` | 8 |
+| 合計 | 5 個檔案 | 24 |
 
-### P2｜首頁有七門課的進度總數與課內不符
+### P2｜首頁有七門課的進度總數與課內不符（已修復）
 
-用 Chrome 逐張標記完成後返回首頁。中級課程完成時仍少一項，另六門課顯示超額。首頁把總數寫在 `showProgress()` 呼叫內，現有目錄檢查只確認進度欄位有對應的註冊。應讓首頁與各課程使用同一份總數，並將勾完全部課程的檢查納入驗收。［[首頁進度設定](index.html#intermediateProgress) · [目錄檢查程式](scripts/validate_tutorial_catalog.py)］
+修訂前，課內全部標記完成後，首頁仍有七門課的總數與實際項目數不符。修復後，目錄檢查會從各課程核對項目總數，並比對首頁的顯示文字與程式設定。用 Chrome 逐張標記完成，再返回首頁核對結果。［[首頁進度](index.html#intermediateProgress) · [目錄檢查程式](scripts/validate_tutorial_catalog.py)］
 
-| 課程 | 全部標記完成時，首頁顯示 |
-| --- | --- |
-| 中級工程 | 39 / 40 |
-| 工業資料閘道、工業協定比較 | 各 36 / 32 |
-| 事件驅動、設定治理、資料演進、依賴與環境治理 | 各 34 / 32 |
+| 課程 | 修訂前首頁顯示 | 修復後首頁顯示 |
+| --- | ---: | ---: |
+| 中級工程 | 39/40 | 39/39 |
+| 工業資料閘道、工業協定比較 | 各 36/32 | 各 36/36 |
+| 事件驅動、設定治理、資料演進、依賴與環境治理 | 各 34/32 | 各 34/34 |
 
-### P3｜跨版本教材與能源專題的導覽失效
+### P3｜跨版本教材與能源專題的導覽失效（已修復）
 
-- Python 3.12 英文教程的 3.15 英文延伸閱讀指向不存在的 `python-315-complete-guide.en.html`。3.15 的英文入口使用同一份 HTML，網址加 `?lang=en`。［[3.12 英文教程](python-312-learning-kit/python-312-complete-guide.en.html) · [3.15 英文入口](python-315-learning-kit/python-315-complete-guide.html?lang=en)］
-- 工廠能效、ISO 50001、碳排與水泵課程連回 `index.html#facility-metrics`，但首頁的「機房、空調與能源」區沒有這個 ID。驗收時也要確認返回首頁後，折疊區塊會展開。［[首頁](index.html#recent-topics-title) · [工廠能效](python_factory_energy_metrics_tutorial.html) · [ISO 50001](python_iso50001_energy_reporting_tutorial.html) · [碳排](python_carbon_emissions_calculation_tutorial.html) · [水泵](python_water_pump_calculation_tutorial.html)］
+- Python 3.12 英文教程原先指向不存在的 3.15 英文頁。現有中英文入口會分別加上 `?lang=zh-Hant` 與 `?lang=en`，並已核對對應的頁面語言。［[3.12 英文教程](python-312-learning-kit/python-312-complete-guide.en.html) · [3.15 英文入口](python-315-learning-kit/python-315-complete-guide.html?lang=en)］
+- 工廠能效、ISO 50001、碳排與水泵課程原先引用缺少的首頁錨點。首頁現有 `facility-metrics` 區塊，Chrome 已逐一點選四門課的返回連結，確認可定位到能源專題。［[首頁能源專題](index.html#facility-metrics)］
 
-### P3｜外部樣式載入失敗時，平行通道頁產生 JavaScript 例外
+### P3｜外部樣式載入失敗時，平行通道頁產生 JavaScript 例外（已修復）
 
-Chrome 阻擋外部 HTTP 請求時，平行通道頁執行 `tailwind.config` 會出現 `ReferenceError: tailwind is not defined`。其他腳本仍能載入。首頁已揭露該專題的外部樣式依賴，可比照物件導向互動頁檢查 `window.tailwind` 是否存在，並驗證樣式載入失敗時仍能閱讀。［[平行通道頁](python_3_15.html) · [物件導向實驗室](python_3_15_oop_classes.html)］
+修訂前，Chrome 阻擋外部請求後，頁面執行 `tailwind.config` 時出現 `ReferenceError: tailwind is not defined`。修復後，平行通道頁使用站內 CSS。阻擋外部請求時，以本機 HTTP 和 `file://` 在 1440 px 與 390 px 驗證樣式、模式切換及步驟按鈕，皆通過。［[平行通道頁](python_3_15.html)］
 
-### P3｜部分圖解重複使用 SVG marker ID
+### P3｜部分圖解重複使用 SVG marker ID（已修復）
 
-Chrome 渲染後，入門頁有 1 組、中級有 5 組、高階有 21 組重複 ID。相同類型的圖解共用 `arrow-${type}`，造成同頁的 `url(#…)` 指向重複名稱。本輪未觀察到箭頭錯色或消失。圖解 ID 可加上各卡片的穩定識別值，並檢查渲染後的 DOM。［[入門](python_beginner_interactive_tutorial.html) · [中級](python_intermediate_engineering_tutorial.html) · [高階](python_advanced_engineering_cases.html)］
+修訂前，入門頁有 1 組、中級有 5 組、高階有 21 組重複 ID。修復後，marker ID 依卡片區分。Chrome 渲染後分別核對入門 30 個、中級 18 個、高階 100 個 marker，ID 均唯一，箭頭引用也都指向所屬 SVG 的 marker。［[入門](python_beginner_interactive_tutorial.html) · [中級](python_intermediate_engineering_tutorial.html) · [高階](python_advanced_engineering_cases.html)］
 
 ## 教材現況
 
