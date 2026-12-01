@@ -17,7 +17,7 @@ def run(root, *args, env=None):
 def test_extension_sections_are_current():
     proc = run(ROOT, "--check")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "checked 93 examples; 186 runs" in proc.stdout
+    assert "checked 92 examples; 184 runs" in proc.stdout
 
 
 def fixture(tmp_path):
@@ -57,6 +57,29 @@ def test_required_interpreter_and_package_cannot_be_skipped(tmp_path):
     meta.write_text(json.dumps({"example_title": "Synthetic", "requires": ["_nonexistent_extension_fixture_"]}))
     out = run(tmp_path, "--check")
     assert out.returncode != 0 and "_nonexistent_extension_fixture_" in out.stderr
+    assert page.read_bytes() == before and not local.exists()
+
+
+def test_retired_extension_is_not_run_or_regenerated(tmp_path):
+    page, local, meta = fixture(tmp_path)
+    meta.write_text(json.dumps({"publish": False, "min_python": [3, 99]}))
+    before = page.read_bytes()
+    for args in ((), ("--check", "python-313-learning-kit__p")):
+        out = run(tmp_path, *args)
+        assert out.returncode == 0, out.stderr
+        assert "0 examples" in out.stdout
+        assert page.read_bytes() == before and not local.exists()
+    page.write_text("<!-- extension:start -->obsolete<!-- extension:end -->")
+    blocked = run(tmp_path, "--check")
+    assert blocked.returncode != 0 and "retired extension block" in blocked.stderr
+
+
+def test_publish_flag_must_be_explicit_boolean(tmp_path):
+    page, local, meta = fixture(tmp_path)
+    meta.write_text(json.dumps({"publish": "false"}))
+    before = page.read_bytes()
+    out = run(tmp_path, "--check")
+    assert out.returncode != 0 and "publish must be a boolean" in out.stderr
     assert page.read_bytes() == before and not local.exists()
 
 

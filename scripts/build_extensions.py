@@ -264,6 +264,14 @@ def main() -> int:
         if name not in known or not (folder / "example.py").is_file():
             ap.error(f"missing page or example for extensions/{name}")
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        publish = meta.get("publish", True)
+        if not isinstance(publish, bool):
+            ap.error(f"{name}: publish must be a boolean")
+        if not publish:
+            text = known[name].read_text(encoding="utf-8")
+            if START in text or END in text:
+                ap.error(f"{name}: remove the retired extension block and its markers from the page")
+            continue
         try:
             exe, version = runtime(meta)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
