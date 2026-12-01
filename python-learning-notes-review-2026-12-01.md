@@ -33,6 +33,10 @@ GitHub Pages 部署提交為 `40fe61e8348eaf9357130afcd29dcb6dd3cfb1d6`，於 20
 
 四頁在上述操作期間均無 JavaScript 頁面例外。
 
+### 首頁報告入口重驗
+
+GitHub Pages 於 2026 年 12 月 1 日 12:56:14（台北時間）成功部署 `c691e468adcb37de5330c03ca436dcfd91557e39`。已用 Chrome 從線上首頁點選「閱讀 12 月 1 日校閱與重驗報告」，確認開啟 HTML 報告，部署與線上重驗段落可見，合計列的「可展開與收合」及「與 GitHub 原始碼一致」兩欄皆顯示 **33/33**。實際點開該段落的四個教材連結和 `40fe61e` 的部署紀錄，五個目的頁均回傳 HTTP 200。［[首頁入口修正的部署紀錄](https://github.com/JasonChiu1984/python-note/actions/runs/46579233321) · [線上 HTML 報告](https://jasonchiu1984.github.io/python-note/python-learning-notes-review-2026-12-01.html)］
+
 ## GitHub 副本整合與重驗
 
 整合基準為 GitHub `main` 的 `5a6dd60`。此版已包含心跳監測與服務健康檢查更新，以及七門課的正確總數、能源導覽、下載檔、平行通道本機樣式與新版 Release Note。佇列採用監督式關閉，非預期例外會回報呼叫端並終止批次。以下結果對應 Git 副本。
@@ -65,11 +69,11 @@ GitHub Pages 部署提交為 `40fe61e8348eaf9357130afcd29dcb6dd3cfb1d6`，於 20
 
 應定義未預期的 handler 例外是單筆失敗或整批失敗。以同一組兩筆工作驗收，確認第二筆有結果或有明確的取消狀態、原始例外有紀錄，且關閉流程可在期限內結束。［[範例程式碼](範例程式碼/async_concurrency_engineering/src/async_concurrency_engineering/pipeline.py#L93) · [Python Queue.join()](https://docs.python.org/3.15/library/asyncio-queue.html#asyncio.Queue.join)］
 
-### P2｜四門專題的下載檔案缺失
+### P2｜四門專題的下載檔案缺失（已修復）
 
-以下五個本機檔案不存在。交流電力與工業乙太網路速度各有一段可供復原的內嵌完整程式。流量計、台灣電費只找到公式或程式片段，須找回原檔後再跑教材列出的自測命令。
+初次校閱時，本機缺少下列五個檔案。已從 GitHub 補回，並在重驗時與 `c691e46` 的 GitHub 原檔逐位元組核對，五個線上下載連結均回傳 HTTP 200。四支 Python 範例共 **24 項自測通過**，其中交流電力 3 項、流量計 9 項、工業乙太網路速度 4 項、台灣電費 8 項。另確認 draw.io 圖檔含「計算流程」與「資料架構」兩頁。
 
-| 教材 | 找不到的檔案 |
+| 教材 | 已補回並核對的檔案 |
 | --- | --- |
 | [交流電力與相角](python_ac_power_calculation_tutorial.html#lab) | `python_ac_power_calculation_lab.py` |
 | [流量計計算](python_flowmeter_calculation_tutorial.html) | `python_flowmeter_calculation_lab.py` |
