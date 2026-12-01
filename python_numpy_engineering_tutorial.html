@@ -625,6 +625,7 @@
             <span class="eyebrow">範例專案 · NumPy Feature Pipeline</span>
             <h2>從 ndarray 教材走到可驗收程式碼</h2>
             <p>對照 <code>範例程式碼/numpy_feature_pipeline/</code>：固定 CSV schema，轉成 <code>float32</code> 特徵矩陣，輸出 <code>.npy</code> cache 與 JSON 統計，並以測試保護 shape、dtype、NaN policy 與 CLI 邊界。</p>
+            <p>先驗證 CSV，再產生矩陣：標頭不可重複，資料欄位數必須與標頭相同。可以有已命名的額外欄位；即使 CSV 調換欄序，輸出仍依 <code>FEATURE_COLUMNS</code> 排列。錯誤顯示第幾筆資料，不把空白列或引號中的換行算成獨立資料。</p>
             <p>儲存與統計精度分開：<code>features.npy</code> 仍用 <code>float32</code>，平均與母體標準差（<code>ddof=0</code>）用 <code>float64</code> 累加，避免有限值的加總或平方溢位。加寬累加不會恢復轉成 <code>float32</code> 時已捨去的精度。<code>stats.json</code> 先以 <code>allow_nan=False</code> 序列化，拒絕非標準 JSON 數字，再寫輸出檔。參考 <a href="https://numpy.org/doc/stable/reference/generated/numpy.mean.html">NumPy mean</a> 與 <a href="https://numpy.org/doc/stable/reference/generated/numpy.std.html">NumPy std</a>。</p>
           </div>
         </div>
@@ -679,6 +680,7 @@ if __name__ == "__main__":
 
 import csv
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -699,16 +701,22 @@ def build_feature_matrix(csv_path: Path) -&gt; np.ndarray:
         reader = csv.DictReader(source)
         if reader.fieldnames is None:
             raise ValueError("CSV header is required")
+        duplicates = sorted(name for name, count in Counter(reader.fieldnames).items() if count &gt; 1)
+        if duplicates:
+            raise ValueError(f"duplicate CSV headers: {duplicates}")
         missing = set(FEATURE_COLUMNS) - set(reader.fieldnames)
         if missing:
             raise ValueError(f"missing feature columns: {sorted(missing)}")
 
         rows = []
-        for row_number, row in enumerate(reader, start=2):
+        for record_number, row in enumerate(reader, start=1):
+            # DictReader stores extra fields at key None and pads missing fields with None.
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"CSV field count does not match headers at data record {record_number}")
             try:
                 rows.append([float(row[column]) for column in FEATURE_COLUMNS])
             except (TypeError, ValueError) as exc:
-                raise ValueError(f"invalid numeric value at row {row_number}") from exc
+                raise ValueError(f"invalid numeric value at data record {record_number}") from exc
 
     matrix = np.asarray(rows, dtype=np.float32)
     if matrix.ndim != 2 or matrix.shape[1] != len(FEATURE_COLUMNS):
@@ -818,6 +826,38 @@ def test_nonfinite_summary_fails_before_writing_outputs(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         write_feature_outputs(csv_path, destination)
     assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("temperature,temperature,humidity,pressure\n21,35,50,1000\n", "duplicate CSV headers"),
+        ("temperature,humidity,pressure\n21,50,1000,extra\n", "field count.*data record 1"),
+        ("temperature,humidity,pressure,batch\n21,50,1000\n", "field count.*data record 1"),
+        (
+            'temperature,humidity,pressure,batch\n21,50,1000,"line 1\nline 2"\n\n22,51,1001,b,extra\n',
+            "field count.*data record 2",
+        ),
+    ],
+)
+def test_rejects_ambiguous_or_ragged_csv_without_creating_outputs(tmp_path, contents, message):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text(contents, encoding="utf-8")
+    destination = tmp_path / "out"
+    with pytest.raises(ValueError, match=message):
+        write_feature_outputs(csv_path, destination)
+    assert not destination.exists()
+
+
+def test_declared_metadata_and_header_order_do_not_change_feature_order(tmp_path):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text(
+        'batch,pressure,temperature,humidity\n"batch,a",1000,21,50\n\n,1001,22,51\n',
+        encoding="utf-8",
+    )
+    matrix = build_feature_matrix(csv_path)
+    assert matrix.dtype == np.float32
+    np.testing.assert_array_equal(matrix, [[21, 50, 1000], [22, 51, 1001]])
 </code></pre></details>
 <!-- /example-source -->
 </div>

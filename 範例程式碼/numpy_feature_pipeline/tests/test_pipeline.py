@@ -67,3 +67,35 @@ def test_nonfinite_summary_fails_before_writing_outputs(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         write_feature_outputs(csv_path, destination)
     assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("temperature,temperature,humidity,pressure\n21,35,50,1000\n", "duplicate CSV headers"),
+        ("temperature,humidity,pressure\n21,50,1000,extra\n", "field count.*data record 1"),
+        ("temperature,humidity,pressure,batch\n21,50,1000\n", "field count.*data record 1"),
+        (
+            'temperature,humidity,pressure,batch\n21,50,1000,"line 1\nline 2"\n\n22,51,1001,b,extra\n',
+            "field count.*data record 2",
+        ),
+    ],
+)
+def test_rejects_ambiguous_or_ragged_csv_without_creating_outputs(tmp_path, contents, message):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text(contents, encoding="utf-8")
+    destination = tmp_path / "out"
+    with pytest.raises(ValueError, match=message):
+        write_feature_outputs(csv_path, destination)
+    assert not destination.exists()
+
+
+def test_declared_metadata_and_header_order_do_not_change_feature_order(tmp_path):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text(
+        'batch,pressure,temperature,humidity\n"batch,a",1000,21,50\n\n,1001,22,51\n',
+        encoding="utf-8",
+    )
+    matrix = build_feature_matrix(csv_path)
+    assert matrix.dtype == np.float32
+    np.testing.assert_array_equal(matrix, [[21, 50, 1000], [22, 51, 1001]])

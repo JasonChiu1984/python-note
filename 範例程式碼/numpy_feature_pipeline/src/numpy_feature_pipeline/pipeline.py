@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,16 +23,22 @@ def build_feature_matrix(csv_path: Path) -> np.ndarray:
         reader = csv.DictReader(source)
         if reader.fieldnames is None:
             raise ValueError("CSV header is required")
+        duplicates = sorted(name for name, count in Counter(reader.fieldnames).items() if count > 1)
+        if duplicates:
+            raise ValueError(f"duplicate CSV headers: {duplicates}")
         missing = set(FEATURE_COLUMNS) - set(reader.fieldnames)
         if missing:
             raise ValueError(f"missing feature columns: {sorted(missing)}")
 
         rows = []
-        for row_number, row in enumerate(reader, start=2):
+        for record_number, row in enumerate(reader, start=1):
+            # DictReader stores extra fields at key None and pads missing fields with None.
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"CSV field count does not match headers at data record {record_number}")
             try:
                 rows.append([float(row[column]) for column in FEATURE_COLUMNS])
             except (TypeError, ValueError) as exc:
-                raise ValueError(f"invalid numeric value at row {row_number}") from exc
+                raise ValueError(f"invalid numeric value at data record {record_number}") from exc
 
     matrix = np.asarray(rows, dtype=np.float32)
     if matrix.ndim != 2 or matrix.shape[1] != len(FEATURE_COLUMNS):
