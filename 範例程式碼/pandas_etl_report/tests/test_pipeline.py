@@ -167,3 +167,56 @@ def test_preserves_unique_extra_headers_with_bom_and_quoted_newlines(tmp_path):
     assert build_report(orders)["revenue"] == [
         {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
     ]
+
+
+@pytest.mark.parametrize(
+    ("data", "count"),
+    [
+        ("batch-07,o-001,c-001,TW,2026-05-01T00:00:00Z,20", 6),
+        ("o-001,c-001,TW,2026-05-01T00:00:00Z", 4),
+        ('"   "', 1),
+    ],
+)
+def test_rejects_wrong_record_width_before_output(tmp_path, data, count):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n" + data + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "export" / "report.json"
+    with pytest.raises(ValueError, match=f"CSV data record 1: expected 5 fields, got {count}"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+def test_width_diagnostic_counts_logical_records(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_bytes(
+        (
+            "order_id,customer_id,country,created_at,amount\r\n"
+            'o1,"c1\r\n\r\nsecond",TW,2026-05-01T00:00:00Z,20\r\n'
+            " \t\r\n"
+            "o2,c2,TW,2026-05-01T00:00:00Z\r\n"
+        ).encode("utf-8-sig")
+    )
+    with pytest.raises(ValueError, match="CSV data record 2: expected 5 fields, got 4"):
+        load_orders(csv_path)
+
+
+def test_width_allows_declared_extra_and_explicit_empty_amount(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "\n \t\nbatch_id,order_id,customer_id,country,created_at,amount\n"
+        "batch-07,o-001,c-001,TW,2026-05-01T00:00:00Z,20\n"
+        " \t\n"
+        "batch-08,o-002,c-001,TW,2026-05-01T00:00:00Z,\n",
+        encoding="utf-8-sig",
+    )
+    orders = load_orders(csv_path)
+    assert orders.index.tolist() == [0, 1]
+    assert orders["batch_id"].tolist() == ["batch-07", "batch-08"]
+    report = build_report(orders)
+    assert report["quality"]["amount_missing_ratio"] == 0.5
+    assert report["revenue"] == [
+        {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
+    ]

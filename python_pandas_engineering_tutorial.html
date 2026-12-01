@@ -678,17 +678,17 @@ if __name__ == "__main__":
     raise SystemExit(main())
 </code></pre></details>
 <details class="example-file"><summary><code>src/pandas_etl_report/pipeline.py</code></summary>
-<p>此專案一筆資料代表一張訂單，訂單 ID 不得重複，時間戳須有 UTC 偏移。驗證訊息中的「資料筆次」從 1 開始，不是 CSV 文字的實體行號。另在 Pandas 推斷欄位前檢查原始表頭；同名欄位直接拒絕，不讓第二個 <code>amount</code> 被改名後無聲略過。</p>
+<p>此專案一筆資料代表一張訂單，訂單 ID 不得重複，時間戳須有 UTC 偏移。驗證訊息中的「資料筆次」從 1 開始，不是 CSV 文字的實體行號。另在 Pandas 推斷欄位前檢查原始表頭；同名欄位直接拒絕，不讓第二個 <code>amount</code> 被改名後無聲略過。每筆的欄位數也要和表頭一致：多一欄可能被當成索引，少一欄可能被補成缺值。最後一個欄位有意留空時，保留末尾逗號；若要加欄位，在表頭加上不重複的欄名。驗證會略過純空白行，但不會把引號內的換行當成新的一筆。<a href="https://pandas.pydata.org/docs/user_guide/io.html#index-handling">Pandas 索引推斷說明</a>。</p>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/pandas_etl_report/src/pandas_etl_report/pipeline.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 import csv
-from itertools import dropwhile
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pandas as pd
 
@@ -702,13 +702,37 @@ def _record_numbers(mask: pd.Series) -&gt; list[int]:
     return [int(position) + 1 for position in mask.to_numpy().nonzero()[0]]
 
 
+def _nonblank_records(stream: TextIO) -&gt; Iterator[list[str]]:
+    """Skip only blank physical records, not quoted values or embedded newlines."""
+    last_line = ""
+
+    def lines() -&gt; Iterator[str]:
+        nonlocal last_line
+        for last_line in stream:
+            yield last_line
+
+    reader = csv.reader(lines())
+    previous_end = 0
+    for row in reader:
+        single_line = reader.line_num == previous_end + 1
+        previous_end = reader.line_num
+        if not single_line or last_line.strip(" \t\r\n"):
+            yield row
+
+
 def load_orders(csv_path: Path) -&gt; pd.DataFrame:
-    # Validate original names before pandas can rename duplicates (amount.1).
+    # Check names and widths before pandas can infer an index or fill short rows.
     with csv_path.open(encoding="utf-8-sig", newline="") as stream:
-        header = next(csv.reader(dropwhile(lambda line: not line.strip(), stream)), [])
+        records = _nonblank_records(stream)
+        header = next(records, [])
         duplicates = sorted(name for name, count in Counter(header).items() if count &gt; 1)
         if duplicates:
             raise ValueError(f"duplicate CSV header names: {duplicates}")
+        for number, row in enumerate(records, start=1):
+            if len(row) != len(header):
+                raise ValueError(
+                    f"CSV data record {number}: expected {len(header)} fields, got {len(row)}"
+                )
         stream.seek(0)
         orders = pd.read_csv(
             stream,
@@ -950,6 +974,59 @@ def test_preserves_unique_extra_headers_with_bom_and_quoted_newlines(tmp_path):
     orders = load_orders(csv_path)
     assert orders["memo, extra"].tolist() == ["first\nsecond"]
     assert build_report(orders)["revenue"] == [
+        {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("data", "count"),
+    [
+        ("batch-07,o-001,c-001,TW,2026-05-01T00:00:00Z,20", 6),
+        ("o-001,c-001,TW,2026-05-01T00:00:00Z", 4),
+        ('"   "', 1),
+    ],
+)
+def test_rejects_wrong_record_width_before_output(tmp_path, data, count):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n" + data + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "export" / "report.json"
+    with pytest.raises(ValueError, match=f"CSV data record 1: expected 5 fields, got {count}"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+def test_width_diagnostic_counts_logical_records(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_bytes(
+        (
+            "order_id,customer_id,country,created_at,amount\r\n"
+            'o1,"c1\r\n\r\nsecond",TW,2026-05-01T00:00:00Z,20\r\n'
+            " \t\r\n"
+            "o2,c2,TW,2026-05-01T00:00:00Z\r\n"
+        ).encode("utf-8-sig")
+    )
+    with pytest.raises(ValueError, match="CSV data record 2: expected 5 fields, got 4"):
+        load_orders(csv_path)
+
+
+def test_width_allows_declared_extra_and_explicit_empty_amount(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "\n \t\nbatch_id,order_id,customer_id,country,created_at,amount\n"
+        "batch-07,o-001,c-001,TW,2026-05-01T00:00:00Z,20\n"
+        " \t\n"
+        "batch-08,o-002,c-001,TW,2026-05-01T00:00:00Z,\n",
+        encoding="utf-8-sig",
+    )
+    orders = load_orders(csv_path)
+    assert orders.index.tolist() == [0, 1]
+    assert orders["batch_id"].tolist() == ["batch-07", "batch-08"]
+    report = build_report(orders)
+    assert report["quality"]["amount_missing_ratio"] == 0.5
+    assert report["revenue"] == [
         {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
     ]
 </code></pre></details>

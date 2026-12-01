@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 import csv
-from itertools import dropwhile
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pandas as pd
 
@@ -20,13 +20,37 @@ def _record_numbers(mask: pd.Series) -> list[int]:
     return [int(position) + 1 for position in mask.to_numpy().nonzero()[0]]
 
 
+def _nonblank_records(stream: TextIO) -> Iterator[list[str]]:
+    """Skip only blank physical records, not quoted values or embedded newlines."""
+    last_line = ""
+
+    def lines() -> Iterator[str]:
+        nonlocal last_line
+        for last_line in stream:
+            yield last_line
+
+    reader = csv.reader(lines())
+    previous_end = 0
+    for row in reader:
+        single_line = reader.line_num == previous_end + 1
+        previous_end = reader.line_num
+        if not single_line or last_line.strip(" \t\r\n"):
+            yield row
+
+
 def load_orders(csv_path: Path) -> pd.DataFrame:
-    # Validate original names before pandas can rename duplicates (amount.1).
+    # Check names and widths before pandas can infer an index or fill short rows.
     with csv_path.open(encoding="utf-8-sig", newline="") as stream:
-        header = next(csv.reader(dropwhile(lambda line: not line.strip(), stream)), [])
+        records = _nonblank_records(stream)
+        header = next(records, [])
         duplicates = sorted(name for name, count in Counter(header).items() if count > 1)
         if duplicates:
             raise ValueError(f"duplicate CSV header names: {duplicates}")
+        for number, row in enumerate(records, start=1):
+            if len(row) != len(header):
+                raise ValueError(
+                    f"CSV data record {number}: expected {len(header)} fields, got {len(row)}"
+                )
         stream.seek(0)
         orders = pd.read_csv(
             stream,
