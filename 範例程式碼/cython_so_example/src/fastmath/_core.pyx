@@ -4,17 +4,20 @@ from libc.limits cimport LLONG_MAX
 
 
 cpdef long long add_range(long long n):
-    cdef long long i
-    cdef long long total = 0
+    cdef long long a, b
     if n < 0:
         raise ValueError("n must be non-negative")
-    # Guard against 64-bit signed integer overflow: n * (n + 1) / 2 <= LLONG_MAX
-    if n > 3037000499:
-        raise OverflowError("sum of 0..n exceeds 64-bit signed integer range")
-    with nogil:
-        for i in range(n + 1):
-            total += i
-    return total
+
+    # Divide the even factor by two before multiplying.
+    # For odd n, n // 2 + 1 also avoids evaluating n + 1 at LLONG_MAX.
+    if n % 2 == 0:
+        a, b = n // 2, n + 1
+    else:
+        a, b = n, n // 2 + 1
+
+    if a != 0 and b > LLONG_MAX // a:
+        raise OverflowError("sum of 0..n exceeds C long long range")
+    return a * b
 
 
 @cython.boundscheck(False)

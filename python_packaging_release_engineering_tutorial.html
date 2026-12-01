@@ -208,12 +208,14 @@ python -m tarfile -l &quot;$DIST/release_note_lab-0.1.0.tar.gz&quot;
 python -m zipfile -l &quot;$DIST/release_note_lab-0.1.0-py3-none-any.whl&quot;</code></pre><p>預期 wheel 中含 <code>release_note_lab/message.txt</code>、<code>METADATA</code>、<code>WHEEL</code>、<code>entry_points.txt</code> 與 <code>RECORD</code>。<code>RECORD</code> 是安裝檔案清單及部分檔案摘要，不是整份 wheel 的簽章。</p></div><details class="legacy"><summary>原有複習卡（保留學習進度）</summary><div class="cards"></div></details>
 <div class="course-example" id="example-cython-so-example">
 <h3>範例程式碼 · Cython 原生擴充</h3>
-<p>將 _core.pyx 編譯成擴充模組，再以 Python 呼叫 add_range 和 weighted_sum。</p>
+<p>先編譯 <code>_core.pyx</code>，再從 Python 呼叫 <code>add_range</code> 和 <code>weighted_sum</code>。前者示範 C 整數邊界，後者保留 <code>with nogil</code> 的逐項迴圈。</p>
+<p><code>add_range(n)</code> 要在 C 的 <code>long long</code> 內求總和。先把偶數因數除以 2，再檢查 <code>b &lt;= LLONG_MAX // a</code>（<code>a=0</code> 不須除法），最後才相乘。64 位元有號 <code>long long</code> 下，<code>n=4,294,967,295</code> 仍可算出 <code>9,223,372,034,707,292,160</code>；多 1 就超界。用公式只需固定次數的運算，無須逐項加總。<a href="https://cython.readthedocs.io/en/stable/src/userguide/language_basics.html#declaring-data-types">Cython 官方型別說明</a>。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/cython_so_example
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install .
-python3 demo.py</code></pre>
+python3 demo.py
+python3 check_boundaries.py</code></pre>
 <!-- example-source: cython_so_example -->
 <p class="example-repo"><a href="https://github.com/JasonChiu1984/python-note/tree/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/cython_so_example">在 GitHub 開啟專案資料夾</a></p>
 <details class="example-file"><summary><code>demo.py</code></summary>
@@ -227,6 +229,44 @@ values = array("d", [1.0, 2.0, 3.0])
 
 print(f"add_range(100) = {add_range(100)}")
 print(f"weighted_sum([1, 2, 3], 0.5) = {weighted_sum(values, 0.5)}")
+</code></pre></details>
+<details class="example-file"><summary><code>check_boundaries.py</code></summary>
+<p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/cython_so_example/check_boundaries.py">在 GitHub 查看此檔案</a></p>
+<pre tabindex="0"><code>"""Run after building or installing the native extension."""
+from array import array
+import unittest
+
+from fastmath import add_range, weighted_sum
+
+
+class FastmathBoundaries(unittest.TestCase):
+    def test_small_odd_even_and_zero(self):
+        for n in (0, 1, 2, 3, 100, 101):
+            with self.subTest(n=n):
+                self.assertEqual(add_range(n), sum(range(n + 1)))
+
+    def test_negative(self):
+        with self.assertRaises(ValueError):
+            add_range(-1)
+
+    def test_valid_64_bit_boundary(self):
+        for n in (3_037_000_500, 4_294_967_295):
+            with self.subTest(n=n):
+                self.assertEqual(add_range(n), n * (n + 1) // 2)
+
+    def test_first_overflow_on_signed_64_bit_platform(self):
+        # The sample targets platforms whose signed long long is 64 bits.
+        for n in (4_294_967_296, (1 &lt;&lt; 63) - 1):
+            with self.subTest(n=n):
+                with self.assertRaises(OverflowError):
+                    add_range(n)
+
+    def test_weighted_sum_smoke(self):
+        self.assertEqual(weighted_sum(array("d", [1, 2, 3]), 0.5), 3.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
 </code></pre></details>
 <details class="example-file"><summary><code>setup.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/cython_so_example/setup.py">在 GitHub 查看此檔案</a></p>
@@ -253,17 +293,20 @@ from libc.limits cimport LLONG_MAX
 
 
 cpdef long long add_range(long long n):
-    cdef long long i
-    cdef long long total = 0
+    cdef long long a, b
     if n &lt; 0:
         raise ValueError("n must be non-negative")
-    # Guard against 64-bit signed integer overflow: n * (n + 1) / 2 &lt;= LLONG_MAX
-    if n &gt; 3037000499:
-        raise OverflowError("sum of 0..n exceeds 64-bit signed integer range")
-    with nogil:
-        for i in range(n + 1):
-            total += i
-    return total
+
+    # Divide the even factor by two before multiplying.
+    # For odd n, n // 2 + 1 also avoids evaluating n + 1 at LLONG_MAX.
+    if n % 2 == 0:
+        a, b = n // 2, n + 1
+    else:
+        a, b = n, n // 2 + 1
+
+    if a != 0 and b &gt; LLONG_MAX // a:
+        raise OverflowError("sum of 0..n exceeds C long long range")
+    return a * b
 
 
 @cython.boundscheck(False)
