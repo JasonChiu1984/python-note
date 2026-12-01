@@ -11,6 +11,15 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_ORPHAN_PAGES = {"python_interactive_tutorial.html"}
+PROGRESS_SOURCES = {
+    "intermediateProgress": "python_intermediate_engineering_tutorial.html",
+    "industrialProgress": "python_industrial_data_gateway_tutorial.html",
+    "protocolComparisonProgress": "python_industrial_protocol_comparison_tutorial.html",
+    "eventReliabilityProgress": "python_event_driven_reliability_tutorial.html",
+    "configurationGovernanceProgress": "python_configuration_governance_tutorial.html",
+    "dataEvolutionProgress": "python_data_evolution_governance_tutorial.html",
+    "dependencyEnvironmentProgress": "python_dependency_environment_governance_tutorial.html",
+}
 PROGRESS_CALL = re.compile(
     r"""\bshowProgress\(\s*(["'])(.*?)\1\s*,\s*(["'])(.*?)\3\s*,\s*(-?\d+)\s*\)"""
 )
@@ -19,6 +28,7 @@ PROGRESS_CALL = re.compile(
 class Page(HTMLParser):
     def __init__(self, source: str):
         super().__init__(convert_charrefs=True)
+        self.source = source
         self.links: list[str] = []
         self.ids: Counter[str] = Counter()
         self.scripts: list[str] = []
@@ -64,7 +74,21 @@ def html_target(root: Path, source: Path, href: str) -> Path | None:
         return None
 
 
-def defects_for_progress(page: Page) -> list[str]:
+def course_progress_total(source: str) -> int:
+    groups = re.search(r"^[ \t]*const lessonGroups = \{\n(.*?)^[ \t]*\};", source, re.M | re.S)
+    if groups:
+        return len(re.findall(r'^[ \t]*\["[^"]+",', groups[1], re.M))
+
+    # The intermediate course has static checkboxes plus one per dynamic topic.
+    topics = re.search(r"^[ \t]*const topics = \[\n(.*?)^[ \t]*\];", source, re.M | re.S)
+    if topics:
+        static = re.findall(r'<input\b[^>]*\bdata-complete="[\w-]+"', source)
+        dynamic = re.findall(r'^[ \t]*title: "', topics[1], re.M)
+        return len(static) + len(dynamic)
+    return 0
+
+
+def defects_for_progress(page: Page, root: Path) -> list[str]:
     entries = [(target, key, int(total))
                for _, target, _, key, total in PROGRESS_CALL.findall("\n".join(page.scripts))]
     errors = []
@@ -73,6 +97,17 @@ def defects_for_progress(page: Page) -> list[str]:
             errors.append(f"progress target {target!r} must match exactly one homepage ID")
         if not key.strip() or total < 1:
             errors.append(f"progress target {target!r} must have a key and a positive total")
+        if filename := PROGRESS_SOURCES.get(target):
+            course = root / filename
+            expected = course_progress_total(course.read_text(encoding="utf-8")) if course.is_file() else 0
+            if not expected:
+                errors.append(f"{target}: could not read progress items from {filename}")
+                continue
+            if total != expected:
+                errors.append(f"{target}: homepage total {total}, {filename} has {expected} progress items")
+            fallback = re.search(rf'\bid="{re.escape(target)}"[^>]*>\s*完成\s+0\s*/\s*(\d+)\s*<', page.source)
+            if fallback is None or int(fallback[1]) != expected:
+                errors.append(f"{target}: homepage fallback total must be {expected}")
     for i, label in ((0, "target"), (1, "storage key")):
         for name, count in Counter(entry[i] for entry in entries).items():
             if count > 1:
@@ -93,7 +128,7 @@ def validate(root: Path = ROOT) -> list[str]:
         source = queue.popleft()
         page = Page((root / source).read_text(encoding="utf-8"))
         if source == home:
-            errors.extend(defects_for_progress(page))
+            errors.extend(defects_for_progress(page, root))
         for href in page.links:
             target = html_target(root, source, href)
             if target is None:
@@ -120,7 +155,7 @@ def main() -> int:
         for error in errors:
             print(f"catalog_validation_error: {error}")
         return 1
-    print("tutorial catalog validation passed: reachability, local HTML links, and declared progress bindings")
+    print("tutorial catalog validation passed: reachability, local HTML links, and homepage progress")
     return 0
 
 

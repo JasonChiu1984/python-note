@@ -41,7 +41,9 @@ python3 scripts/run_async_smoke.py
 - retryable error 會重試後成功
 - timeout 會被分類並記錄
 - bounded queue 會形成 backpressure
-- 正常關機先停止 producer 再排空；worker 非預期失敗會回報原始例外並中止。
+- 正常關機先停止 producer 再排空。
+- 第一筆工作拋出未預期的例外時，關閉流程會回報原始例外、中止批次並清空仍未開始的工作。
+- 呼叫端取消整批時，管線會等待 worker 完成清理後再傳遞取消。
 - 排空逾時會取消並等待合作清理；期限耗盡後不再啟動下一次嘗試。
 - 10 個測試案例覆蓋正常、重試、期限、滿載與中止。
 

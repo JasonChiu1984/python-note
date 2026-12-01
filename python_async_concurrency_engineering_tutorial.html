@@ -517,7 +517,8 @@ async def run_pipeline(
     except BaseException:
         await pipeline.abort()
         raise
-    return pipeline.results, pipeline.metrics</code></pre></details>
+    return pipeline.results, pipeline.metrics
+</code></pre></details>
 <details class="example-file"><summary><code>src/async_concurrency_engineering/__init__.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/async_concurrency_engineering/src/async_concurrency_engineering/__init__.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>"""Async concurrency engineering sample package."""
@@ -668,6 +669,62 @@ class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LookupError, "broken worker"):
             await asyncio.wait_for(run_pipeline([WorkItem("x", 1, "x")], handler, worker_count=1), 1)
 
+    async def test_unexpected_failure_during_drain_discards_queued_item(self) -&gt; None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        processed: list[str] = []
+
+        async def handler(item: WorkItem) -&gt; int:
+            processed.append(item.item_id)
+            if item.item_id == "first":
+                entered.set()
+                await release.wait()
+                raise ValueError("bad input")
+            return item.payload
+
+        pipeline = AsyncWorkerPipeline(handler, worker_count=1, max_queue_size=2, per_item_timeout=5)
+        await pipeline.start()
+        try:
+            async with asyncio.timeout(1):
+                await pipeline.submit(WorkItem("first", 1, "first"))
+                await entered.wait()
+                await pipeline.submit(WorkItem("second", 2, "second"))
+                closing = asyncio.create_task(pipeline.close())
+                await asyncio.sleep(0)
+                release.set()
+                with self.assertRaisesRegex(ValueError, "bad input"):
+                    await closing
+            self.assertEqual(processed, ["first"])
+            self.assertEqual(pipeline.metrics.submitted, 2)
+            self.assertTrue(pipeline._queue.empty())
+            self.assertTrue(all(worker.done() for worker in pipeline._workers))
+        finally:
+            await pipeline.abort()
+
+    async def test_cancelling_run_pipeline_joins_its_workers(self) -&gt; None:
+        entered = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        async def handler(item: WorkItem) -&gt; int:
+            try:
+                entered.set()
+                await asyncio.Future()
+            finally:
+                cleaned.set()
+
+        batch = asyncio.create_task(run_pipeline([WorkItem("one", 1, "one")], handler))
+        try:
+            async with asyncio.timeout(1):
+                await entered.wait()
+                batch.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await batch
+            self.assertTrue(cleaned.is_set())
+            self.assertFalse(any(task.get_name().startswith("async-worker-") for task in asyncio.all_tasks()))
+        finally:
+            batch.cancel()
+            await asyncio.gather(batch, return_exceptions=True)
+
     async def test_permanent_error_never_retries(self) -&gt; None:
         async def handler(item: WorkItem) -&gt; int:
             raise PermanentJobError("invalid input")
@@ -712,7 +769,8 @@ class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()</code></pre></details>
+    unittest.main()
+</code></pre></details>
 <!-- /example-source -->
 </div>
 </section>
@@ -827,7 +885,7 @@ if __name__ == &quot;__main__&quot;:
       sample: [
         ["sample-pipeline", "Sample", "範例 pipeline 使用 bounded queue", "AsyncWorkerPipeline 用 queue maxsize 示範 producer backpressure。", "AsyncWorkerPipeline(handler, max_queue_size=8)", "flow control is built in."],
         ["sample-timeout", "Sample", "範例對每筆 job 設 timeout", "每次嘗試使用單次與總預算中較小者；handler 仍須配合取消。", "async with asyncio.timeout(min(remaining, per_item_timeout))", "stuck item is classified."],
-        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "範例測試包含 success、retry、timeout、backpressure、worker 失敗監督與 close drain。", "python3 -m unittest discover -s tests -v", "10 async tests pass."],
+        ["sample-tests", "Sample", "unittest 覆蓋並發邊界", "測試包含成功、重試、逾時、背壓、取消與關閉。排空期間 worker 拋出未預期例外時，應回報原始例外、清空待處理項目並等待 worker 退出。", "PYTHONPATH=src python3 -m unittest discover -s tests -v", "12 async tests pass."],
         ["sample-smoke", "Sample", "smoke script 串起交付驗收", "run_async_smoke.py 驗證 bounded workers、retry 與 metrics。", "python3 scripts/run_async_smoke.py", "async smoke passed."]
       ]
     };

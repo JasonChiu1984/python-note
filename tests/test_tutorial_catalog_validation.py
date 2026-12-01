@@ -48,3 +48,40 @@ def test_comments_and_external_links_do_not_create_reachability(tmp_path):
         "python_hidden_tutorial.html": "<p>Hidden</p>",
     })
     assert validate(root) == ["tutorial pages unreachable from index: python_hidden_tutorial.html"]
+
+
+def test_homepage_progress_matches_grouped_course_items(tmp_path):
+    root = site(tmp_path, **{
+        "index.html": '<a href="python_industrial_data_gateway_tutorial.html">Course</a>'
+                      '<span id="industrialProgress">完成 0 / 1</span>'
+                      '<script>showProgress("industrialProgress", "industrial-key", 1);</script>',
+        "python_industrial_data_gateway_tutorial.html": """<script>
+    const lessonGroups = {
+      overview: [
+        ["first", "Intro"],
+        ["second", "Example"]
+      ]
+    };
+    </script>""",
+    })
+    assert validate(root) == [
+        "industrialProgress: homepage total 1, python_industrial_data_gateway_tutorial.html has 2 progress items",
+        "industrialProgress: homepage fallback total must be 2",
+    ]
+
+
+def test_homepage_progress_counts_static_and_dynamic_intermediate_items(tmp_path):
+    root = site(tmp_path, **{
+        "index.html": '<a href="python_intermediate_engineering_tutorial.html">Course</a>'
+                      '<span id="intermediateProgress">完成 0 / 2</span>'
+                      '<script>showProgress("intermediateProgress", "intermediate-key", 2);</script>',
+        "python_intermediate_engineering_tutorial.html": """<input type="checkbox" data-complete="static">
+    <script>
+    const topics = [
+      {
+        title: "First topic",
+      }
+    ];
+    </script>""",
+    })
+    assert validate(root) == []

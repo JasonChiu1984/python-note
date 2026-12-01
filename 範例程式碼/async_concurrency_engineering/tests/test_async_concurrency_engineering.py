@@ -122,6 +122,62 @@ class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LookupError, "broken worker"):
             await asyncio.wait_for(run_pipeline([WorkItem("x", 1, "x")], handler, worker_count=1), 1)
 
+    async def test_unexpected_failure_during_drain_discards_queued_item(self) -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        processed: list[str] = []
+
+        async def handler(item: WorkItem) -> int:
+            processed.append(item.item_id)
+            if item.item_id == "first":
+                entered.set()
+                await release.wait()
+                raise ValueError("bad input")
+            return item.payload
+
+        pipeline = AsyncWorkerPipeline(handler, worker_count=1, max_queue_size=2, per_item_timeout=5)
+        await pipeline.start()
+        try:
+            async with asyncio.timeout(1):
+                await pipeline.submit(WorkItem("first", 1, "first"))
+                await entered.wait()
+                await pipeline.submit(WorkItem("second", 2, "second"))
+                closing = asyncio.create_task(pipeline.close())
+                await asyncio.sleep(0)
+                release.set()
+                with self.assertRaisesRegex(ValueError, "bad input"):
+                    await closing
+            self.assertEqual(processed, ["first"])
+            self.assertEqual(pipeline.metrics.submitted, 2)
+            self.assertTrue(pipeline._queue.empty())
+            self.assertTrue(all(worker.done() for worker in pipeline._workers))
+        finally:
+            await pipeline.abort()
+
+    async def test_cancelling_run_pipeline_joins_its_workers(self) -> None:
+        entered = asyncio.Event()
+        cleaned = asyncio.Event()
+
+        async def handler(item: WorkItem) -> int:
+            try:
+                entered.set()
+                await asyncio.Future()
+            finally:
+                cleaned.set()
+
+        batch = asyncio.create_task(run_pipeline([WorkItem("one", 1, "one")], handler))
+        try:
+            async with asyncio.timeout(1):
+                await entered.wait()
+                batch.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await batch
+            self.assertTrue(cleaned.is_set())
+            self.assertFalse(any(task.get_name().startswith("async-worker-") for task in asyncio.all_tasks()))
+        finally:
+            batch.cancel()
+            await asyncio.gather(batch, return_exceptions=True)
+
     async def test_permanent_error_never_retries(self) -> None:
         async def handler(item: WorkItem) -> int:
             raise PermanentJobError("invalid input")
