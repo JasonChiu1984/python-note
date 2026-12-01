@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 REQUIRED_COLUMNS = {"order_id", "customer_id", "country", "created_at", "amount"}
+
+_EXPLICIT_OFFSET = re.compile(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$")
+
+
+def _record_numbers(mask: pd.Series) -> list[int]:
+    """Return one-based parsed data-record numbers, not physical line numbers."""
+    return [int(position) + 1 for position in mask.to_numpy().nonzero()[0]]
 
 
 def load_orders(csv_path: Path) -> pd.DataFrame:
@@ -19,6 +27,7 @@ def load_orders(csv_path: Path) -> pd.DataFrame:
             "order_id": "string",
             "customer_id": "string",
             "country": "string",
+            "created_at": "string",
             "amount": "float64",
         },
     )
@@ -26,7 +35,19 @@ def load_orders(csv_path: Path) -> pd.DataFrame:
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")
 
-    orders["created_at"] = pd.to_datetime(orders["created_at"], utc=True, errors="raise")
+    ids = orders["order_id"]
+    blank = ids.fillna("").str.strip().eq("")
+    if blank.any():
+        raise ValueError(f"blank order_id at data records {_record_numbers(blank)}")
+    duplicate = ids.duplicated(keep=False)
+    if duplicate.any():
+        raise ValueError(f"duplicate order_id at data records {_record_numbers(duplicate)}")
+
+    timestamps = orders["created_at"].str.strip()
+    no_offset = ~timestamps.str.contains(_EXPLICIT_OFFSET, na=False)
+    if no_offset.any():
+        raise ValueError(f"created_at needs Z or a UTC offset at data records {_record_numbers(no_offset)}")
+    orders["created_at"] = pd.to_datetime(timestamps, utc=True, format="ISO8601", errors="raise")
     return orders
 
 

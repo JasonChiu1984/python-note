@@ -678,16 +678,25 @@ if __name__ == "__main__":
     raise SystemExit(main())
 </code></pre></details>
 <details class="example-file"><summary><code>src/pandas_etl_report/pipeline.py</code></summary>
+<p>此專案一筆資料代表一張訂單，訂單 ID 不得重複，時間戳須有 UTC 偏移。驗證訊息中的「資料筆次」從 1 開始，不是 CSV 文字的實體行號。</p>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/pandas_etl_report/src/pandas_etl_report/pipeline.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 REQUIRED_COLUMNS = {"order_id", "customer_id", "country", "created_at", "amount"}
+
+_EXPLICIT_OFFSET = re.compile(r"(?:Z|[+-][0-9]{2}:?[0-9]{2})$")
+
+
+def _record_numbers(mask: pd.Series) -&gt; list[int]:
+    """Return one-based parsed data-record numbers, not physical line numbers."""
+    return [int(position) + 1 for position in mask.to_numpy().nonzero()[0]]
 
 
 def load_orders(csv_path: Path) -&gt; pd.DataFrame:
@@ -700,6 +709,7 @@ def load_orders(csv_path: Path) -&gt; pd.DataFrame:
             "order_id": "string",
             "customer_id": "string",
             "country": "string",
+            "created_at": "string",
             "amount": "float64",
         },
     )
@@ -707,7 +717,19 @@ def load_orders(csv_path: Path) -&gt; pd.DataFrame:
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")
 
-    orders["created_at"] = pd.to_datetime(orders["created_at"], utc=True, errors="raise")
+    ids = orders["order_id"]
+    blank = ids.fillna("").str.strip().eq("")
+    if blank.any():
+        raise ValueError(f"blank order_id at data records {_record_numbers(blank)}")
+    duplicate = ids.duplicated(keep=False)
+    if duplicate.any():
+        raise ValueError(f"duplicate order_id at data records {_record_numbers(duplicate)}")
+
+    timestamps = orders["created_at"].str.strip()
+    no_offset = ~timestamps.str.contains(_EXPLICIT_OFFSET, na=False)
+    if no_offset.any():
+        raise ValueError(f"created_at needs Z or a UTC offset at data records {_record_numbers(no_offset)}")
+    orders["created_at"] = pd.to_datetime(timestamps, utc=True, format="ISO8601", errors="raise")
     return orders
 
 
@@ -754,6 +776,7 @@ __all__ = ["REQUIRED_COLUMNS", "build_report", "load_orders"]
 <pre tabindex="0"><code>from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -835,6 +858,59 @@ def test_csv_missing_markers_are_column_contracts(tmp_path: Path) -&gt; None:
     assert report["revenue"] == [
         {"country": "NA", "month": "2026-06", "revenue": 20.0, "orders": 1},
         {"country": None, "month": "2026-06", "revenue": 5.0, "orders": 1},
+    ]
+
+
+@pytest.mark.parametrize("layout", ["blank", "quoted_multiline"])
+def test_duplicate_uses_parsed_records_and_emits_no_output(tmp_path, layout):
+    csv_path = tmp_path / "orders.csv"
+    sample = "A,c1,NA,2026-02-01T00:00:00Z,1\n"
+    sample = sample + "\n" if layout == "blank" else sample.replace("c1", '"c1\ncontinued"')
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        + sample
+        + "A,c2,NA,2026-02-01T01:00:00+00:00,2\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out" / "report.json"
+    with pytest.raises(ValueError, match=r"duplicate order_id at data records \[1, 2\]"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("order_id", "timestamp", "message"),
+    [
+        ("A", "2026-02-01T00:00:00", r"at data records \[1\]"),
+        ("A", "", r"at data records \[1\]"),
+        ("A", "2026-02-01T00:00:00+99:00", r"."),
+        ("   ", "2026-02-01T00:00:00Z", r"blank order_id at data records \[1\]"),
+    ],
+)
+def test_rejects_missing_offset_or_blank_key(tmp_path, order_id, timestamp, message):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        f'"{order_id}",c1,NA,{timestamp},1\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=message):
+        load_orders(csv_path)
+
+
+def test_preserves_nonblank_key_text_and_parses_mixed_offsets(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        '" A ",c1,NA," 2026-06-01T00:05:00+08:00 ",1\n'
+        "A,c1,NA,2026-05-31T16:05:00Z,2\n",
+        encoding="utf-8",
+    )
+    orders = load_orders(csv_path)
+    assert orders["order_id"].tolist() == [" A ", "A"]
+    assert orders["created_at"].iloc[0] == orders["created_at"].iloc[1]
+    assert build_report(orders)["revenue"] == [
+        {"country": "NA", "month": "2026-05", "revenue": 3.0, "orders": 2}
     ]
 </code></pre></details>
 <!-- /example-source -->

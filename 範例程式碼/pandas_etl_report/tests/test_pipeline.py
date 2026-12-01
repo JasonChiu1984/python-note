@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -82,4 +83,57 @@ def test_csv_missing_markers_are_column_contracts(tmp_path: Path) -> None:
     assert report["revenue"] == [
         {"country": "NA", "month": "2026-06", "revenue": 20.0, "orders": 1},
         {"country": None, "month": "2026-06", "revenue": 5.0, "orders": 1},
+    ]
+
+
+@pytest.mark.parametrize("layout", ["blank", "quoted_multiline"])
+def test_duplicate_uses_parsed_records_and_emits_no_output(tmp_path, layout):
+    csv_path = tmp_path / "orders.csv"
+    sample = "A,c1,NA,2026-02-01T00:00:00Z,1\n"
+    sample = sample + "\n" if layout == "blank" else sample.replace("c1", '"c1\ncontinued"')
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        + sample
+        + "A,c2,NA,2026-02-01T01:00:00+00:00,2\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out" / "report.json"
+    with pytest.raises(ValueError, match=r"duplicate order_id at data records \[1, 2\]"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("order_id", "timestamp", "message"),
+    [
+        ("A", "2026-02-01T00:00:00", r"at data records \[1\]"),
+        ("A", "", r"at data records \[1\]"),
+        ("A", "2026-02-01T00:00:00+99:00", r"."),
+        ("   ", "2026-02-01T00:00:00Z", r"blank order_id at data records \[1\]"),
+    ],
+)
+def test_rejects_missing_offset_or_blank_key(tmp_path, order_id, timestamp, message):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        f'"{order_id}",c1,NA,{timestamp},1\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=message):
+        load_orders(csv_path)
+
+
+def test_preserves_nonblank_key_text_and_parses_mixed_offsets(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        "order_id,customer_id,country,created_at,amount\n"
+        '" A ",c1,NA," 2026-06-01T00:05:00+08:00 ",1\n'
+        "A,c1,NA,2026-05-31T16:05:00Z,2\n",
+        encoding="utf-8",
+    )
+    orders = load_orders(csv_path)
+    assert orders["order_id"].tolist() == [" A ", "A"]
+    assert orders["created_at"].iloc[0] == orders["created_at"].iloc[1]
+    assert build_report(orders)["revenue"] == [
+        {"country": "NA", "month": "2026-05", "revenue": 3.0, "orders": 2}
     ]
