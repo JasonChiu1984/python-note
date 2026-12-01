@@ -131,6 +131,7 @@
     .gateway-nav-group{display:grid;gap:.1rem;padding:.45rem 0;border-top:1px solid var(--line)}
     .gateway-nav-group strong{padding-inline:.55rem;font-size:.9rem}
     .gateway-menu nav a{padding:.32rem .55rem;overflow-wrap:anywhere}
+    .gateway-menu nav a[aria-current="location"]{background:#e6f5ef;color:var(--ink);box-shadow:inset 3px 0 var(--green)}
     .gateway-search{min-width:0}.gateway-search>.search{margin:.35rem 0}
     .gateway-status{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;margin-top:.35rem}
     @media(max-width:980px){aside{padding:.75rem 1rem;border-right:0;border-bottom:1px solid var(--line)}.hero{padding-top:1.5rem}}
@@ -166,6 +167,8 @@
     #heartbeat .hb-parallel { display:grid; gap:.7rem; grid-template-columns:repeat(2,minmax(0,1fr)); }
     @media(max-width:520px) { #heartbeat .hb-parallel { grid-template-columns:minmax(0,1fr); } }
     #heartbeat .hb-paper h3 { margin-top:0; }
+    #heartbeat .hb-paper[id] { scroll-margin-top: 1rem; }
+    #heartbeat .hb-paper[id]:focus { outline:2px solid var(--hb-blue); outline-offset:.15rem; }
     #heartbeat pre { overflow:auto; max-width:100%; }
     #heartbeat a:focus-visible, #heartbeat .hb-table:focus-visible { outline:2px solid var(--hb-blue); outline-offset:3px; }
   </style>
@@ -196,7 +199,19 @@
           </div>
           <div class="gateway-nav-group" role="group" aria-label="部署與離線實作"><strong>部署與離線實作</strong>
             <a href="#operations">故障情境、補送與驗收</a>
-            <a href="#heartbeat">Python Heartbeat 與無 Ping 探測</a>
+          </div>
+          <div class="gateway-nav-group" role="group" aria-label="Python Heartbeat 與無 Ping 監控"><strong>Python Heartbeat 與無 Ping 監控</strong>
+            <a href="#heartbeat">總覽、架構與流程圖</a>
+            <a href="#heartbeat-no-ping">無 Ping：HTTPS 與雙路判讀</a>
+            <a href="#heartbeat-timing">心跳時序與資料新鮮度</a>
+            <a href="#heartbeat-budget">逾時與告警預算</a>
+            <a href="#heartbeat-diagnostics">伺服器與 Gateway 故障定位</a>
+            <a href="#heartbeat-controller">PLC／DDC 控制權與復歸</a>
+            <a href="#heartbeat-protocols">協定心跳與交握</a>
+            <a href="#heartbeat-acceptance">試驗盤驗收與冰水泵案例</a>
+            <a href="#heartbeat-samples">心跳範例與規格來源</a>
+          </div>
+          <div class="gateway-nav-group" role="group" aria-label="離線實作"><strong>離線實作</strong>
             <a href="#sample">Python 離線範例</a>
             <a href="#example-industrial-data-gateway">查看範例原始碼</a>
           </div>
@@ -221,7 +236,7 @@
           <p id="gateway-search-help">只篩選練習卡；各章正文與規則表不會隱藏。</p>
           <div class="gateway-status"><p id="gateway-search-result" role="status"></p><p class="progress-box" id="progressSummary">練習卡進度</p></div>
         </div>
-        <div class="quick-links" role="group" aria-label="常用章節"><a href="#architecture">架構圖</a><a href="#firewall">防火牆</a><a href="#operations">部署驗收</a><a href="#sample">離線實作</a></div>
+        <div class="quick-links" role="group" aria-label="常用章節"><a href="#architecture">架構圖</a><a href="#firewall">防火牆</a><a href="#operations">部署驗收</a><a href="#heartbeat">Heartbeat</a><a href="#sample">離線實作</a></div>
       </div>
       <section class="section-block" id="overview" data-group="overview">
 <div class="section-head"><div><span class="eyebrow">01／選介面</span><h2>先分南向採集、現場即時 I/O 和北向分發</h2><p>不是把 Modbus 串接 OPC UA 再串接 BACnet。多個南向轉接器可並列，採集同一設備時也要選定權威來源，避免重複入庫。</p></div></div>
@@ -420,7 +435,31 @@ fi</code></pre>
     <p>用 <code>monotonic() - last_rx</code> 判定接收端多久沒收到新訊號，不拿兩台設備的單調時間相減。來源 UTC 只用於拒絕太舊或超前的訊息；若時鐘失準、無法信任來源時間，不能單靠序號擋住遲到的「新序號」，改做受驗證的挑戰回覆與短窗，或將狀態降為未知。訊息爆量時，回復應要求不同預期週期的有效樣本與最短觀察時間，不能把同一批補送算成三個健康週期。離線範例以接收端單調時間計算：每兩個計入復歸的樣本至少間隔 <code>0.75 s</code>，預設要 3 個樣本，觀察期至少 <code>1.5 s</code>。同批其他有效封包可以更新連線活性或序號，但不增加復歸樣本數；單純等待也不會自動復歸。門檻應依控制任務的週期與實測抖動調整。</p>
     <p><code>epoch</code> 識別經授權的會話或開機世代，不是密碼。來源重啟會換世代，接收端重啟從 <code>UNKNOWN</code> 開始；教學程式不會自動信任新世代。正式系統用受驗證的重新註冊與租期、持久序號高水位或挑戰回覆防止重啟重播；雙主切換要有單一寫方與 fencing。32 位無號序號以模數比較，僅接受 <code>0 &lt; Δ &lt; 2³¹</code>，超出視為不明而非直接恢復。</p>
   </div>
-  <div class="hb-paper">
+<section class="hb-paper" id="heartbeat-budget" aria-labelledby="hb-budget-title">
+  <h3 id="hb-budget-title">偵測預算：先算得及，再談要多靈敏</h3>
+  <p>把服務告警和設備動作期限分開。以下是<strong>教學假設，不是製程上限</strong>。若工程期限與最長健康間距沒有交集，應縮短掃描、改善網路或把決策移到本地，不能靠延長逾時解決。</p>
+  <div class="hb-table" role="region" tabindex="0" aria-label="Heartbeat 告警與控制逾時預算">
+  <table><thead><tr><th scope="col">量測界線</th><th scope="col">推導與試算</th><th scope="col">驗證方式</th></tr></thead><tbody>
+    <tr><th scope="row">避免誤告警</th><td>H = 1 s，容忍漏 2 次，健康接收間距的額外波動 J ≤ 0.5 s，則上界為 <code>(2+1)H+J = 3.5 s</code>。使用 ≥ 比較時，現場預警可先試 3.8 s，讓 3.5 s 不觸發。下載腳本仍用 3.5 s 測邊界。</td><td>以負載尖峰、單站慢回、排程延遲重測間距。p99 不是硬上界；若沒有可保證的上界，明確寫出允許的誤報率與量測條件。</td></tr>
+    <tr><th scope="row">設備端判掉線至完成動作</th><td>最後一包在途最多 0.3 s；掉線門檻 6.5 s；本地判斷與掃描最多 0.1 s；假設動作及回授確認最多 0.4 s。從來源故障到回授確認的條件式上界為 <code>0.3 + 6.5 + 0.1 + 0.4 = 7.3 s</code>。如果在 DEGRADED 就撤遠端權限，另以預警門檻驗收撤權限時間，不能與掉線宣告混用。</td><td>試驗盤用同一台記錄器捕捉斷開點、本地控制權切換與到位回授；不把「已發命令」當「設備已動作」。0.4 s 須按機構與現場操作實測，馬達減速不能套此數字。</td></tr>
+    <tr><th scope="row">外部 HTTPS 告警</th><td>以固定開始週期 P = 5 s、總逾時 D = 2 s、K = 3 次連敗估算。若故障持續且探測器沒有排程延遲，從故障到第 3 個失敗結果最遲為 <code>K × P + D = 17 s</code>；另加結果上報、聚合與通知時間。若是「上輪結束後再睡 5 秒」，公式不適用。</td><td>把排程啟動與完成分開記，注入入口失敗並量測值班端收到告警的時差。探測器自己沒回報，視為 UNKNOWN，不累算服務失敗。</td></tr>
+  </tbody></table></div>
+  <p><strong>UTC 誤差：</strong>來源到收端的觀測年齡若為 1.9 s，兩端合計時差上界 ±0.25 s，真實年齡可能到 2.15 s。若契約要求保證不超過 2 s，只有 <code>觀測年齡 + 誤差上界 ≤ 2 s</code> 才能判新鮮；落在不確定區要降級，不能把 NTP 已啟用當作零誤差。接收端超時仍用單調時鐘。在 Linux 若設備可能休眠且休眠也須計入到期，可評估 <code>CLOCK_BOOTTIME</code>；依平台驗證，不能直接假設所有 <code>monotonic()</code> 都會計入休眠。<a href="https://docs.python.org/3/library/time.html#time.CLOCK_BOOTTIME">Python：含休眠時間的單調時鐘</a>。</p>
+</section>
+
+<section class="hb-paper" id="heartbeat-diagnostics" aria-labelledby="hb-diagnostics-title">
+  <h3 id="hb-diagnostics-title">伺服器與 Gateway 診斷：從告警縮小到故障域</h3>
+  <p>監控站台應知道它檢查的是<strong>哪個服務、哪個實例與哪條路徑</strong>。若 HTTPS 探測經負載平衡、心跳卻來自單一實例，不可把兩者直接判成同一台機器。先以服務層、實例層分別告警；若兩個探測點共用 DNS、憑證、出口或接收器，標示共同失效點，不稱為兩份獨立證據。</p>
+  <div class="hb-table" role="region" tabindex="0" aria-label="Heartbeat 故障診斷與證據">
+  <table><thead><tr><th scope="col">觀測結果</th><th scope="col">最先比對的證據</th><th scope="col">避免誤動作</th></tr></thead><tbody>
+    <tr><th scope="row">外部 HTTPS 503，程序與 worker 還在</th><td>查 readiness 拒絕理由與依賴快照年齡；比對另一探測點、負載平衡撤流紀錄和服務本地進度。</td><td>先撤流或限制功能。共享依賴故障不應引發所有實例輪流重啟。<a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">Kubernetes 探測語意</a></td></tr>
+    <tr><th scope="row">HTTPS 200，worker 進度凍結</th><td>以關鍵迴圈完成序號、執行佇列堆積與最後成功交付時間確認；空佇列時用同一迴圈的空閒檢查點，而非只觀察完成工作數。</td><td>Web 程序活性不能取代業務活性。只有本機可藉重啟修復的卡死才交主管理；為重啟設速率上限。<a href="https://www.freedesktop.org/software/systemd/man/256/sd_watchdog_enabled.html">systemd watchdog 通知週期</a></td></tr>
+    <tr><th scope="row">UA 有 keep-alive，PLC 掃描計數凍住</th><td>看 PLC 來源計數、StatusCode 與來源時間；與 Gateway 自己的接收時間區分。真實量測值本來就可能長時間不變。</td><td>訂閱可用只證明訂閱仍在，不能續發控制租期。<a href="https://reference.opcfoundation.org/specs/OPC-10000-4/5.14.1">OPC UA Subscription</a></td></tr>
+    <tr><th scope="row">接收器或探測器自己停止回報</th><td>看監控系統本身的最後擷取時間與另一觀測點；將來源的「無資料」顯示為 UNKNOWN。</td><td>不以資料缺失直接判主機關機，不以監控恢復觸發控制復歸。</td></tr>
+  </tbody></table></div>
+  <p><strong>上位與現場採不同指標：</strong>保存 <code>probe_duration_seconds</code>／固定分類的失敗原因、<code>worker_last_progress_age_seconds</code>、<code>heartbeat_last_valid_age_seconds</code>、<code>telemetry_source_age_seconds</code>，另記 <code>remote_permit</code> 與 <code>fallback_active</code>。日誌事件包含觀測位置、世代、序號、原因與動作結果；世代與序號放日誌，不作高基數監控標籤。探測成功率分母用<strong>應排程的觀測數</strong>，成功、失敗和無觀測分列，避免排程器掛掉讓可用率看起來上升。</p>
+</section>
+  <div class="hb-paper" id="heartbeat-controller">
     <h3>伺服器端和控制器端各要寫什麼？</h3>
     <ol>
       <li><strong>Python 服務：</strong>同一個關鍵 worker 完成一輪後記錄進度；排程任務只在進度合理時發出健康狀態，不能讓與業務無關的 thread 永遠餵狗。設定單次送出死線與有界重試，不把業務心跳塞進離線補送佇列。systemd <code>Type=notify</code> 完成啟動才送 <code>READY=1</code>；使用 <code>WatchdogSec=</code> 時依 <code>WATCHDOG_USEC</code> 週期餵狗，一般以一半作排程起點，並確認本機 watchdog 與遠端 readiness 的責任分開。</li>
@@ -441,8 +480,8 @@ END_IF;
 RemotePermit := RemoteArmed AND LocalPermissives AND HealthyRun;
 (* 實機須依 PLC 手冊處理計時器型別、回繞與掃描週期。 *)</code></pre>
   </div>
-  <div class="hb-paper">
-    <h3>協定實作與現場驗收</h3>
+  <div class="hb-paper" id="heartbeat-protocols">
+    <h3>協定實作與心跳交握</h3>
     <div class="hb-table" role="region" tabindex="0" aria-label="工業協定的心跳與限制比較">
     <table><thead><tr><th scope="col">通道</th><th scope="col">實作方式</th><th scope="col">不能省略的檢查</th></tr></thead><tbody>
       <tr><th scope="row">Modbus TCP／RTU</th><td>用一組連續暫存器放計數、世代、狀態；固定雙字順序、PDU 位址與讀／寫功能碼，給每個方向獨立寄存器及唯一寫方。</td><td>確認 PLC scan 是否以一致快照提交；多暫存器 FC03/FC16 不是跨 PLC 任務原子性保證。必要時用提交序號和驗證重讀。傳統 Modbus 不具訊息身分驗證，應受 OT 分區、ACL 及可信配接層保護。</td></tr>
@@ -452,7 +491,19 @@ RemotePermit := RemoteArmed AND LocalPermissives AND HealthyRun;
     </tbody></table></div>
     <p><strong>量測建議：</strong>分開記錄 <code>heartbeat_last_valid_age_seconds</code>、來源資料年齡、心跳拒絕原因、狀態切換及控制器本地備援是否生效。不要把序號或會話 ID 當成監控標籤。驗收至少涵蓋：終止 worker 但讓 HTTPS 繼續回應、只中斷入口、只中斷心跳出口、凍結 PLC 計數、延遲、亂序與積壓封包同批抵達、32 位回繞、重開機、時間漂移、同一來源雙寫、故障解除後未復歸仍無遠端許可。先離線／試驗盤後再進值班變更流程。</p>
   </div>
-  <div class="hb-paper">
+<section class="hb-paper" id="heartbeat-acceptance" aria-labelledby="hb-acceptance-title">
+  <h3 id="hb-acceptance-title">PLC／DDC 驗收：故障注入、權限復歸與冰水泵案例</h3>
+  <p>先用試驗盤或離線模擬。假設某冰水泵由 PLC 自行維持壓差，下位保護與最低流量條件不受上位監控訊號取代。上位失聯時<strong>撤掉遠端寫入許可</strong>，按核准策略以本地 PID 維持運轉或轉入核准的備援條件；記錄控制權轉移、回授與告警，不能從教學例直接推導「斷線就停」或「斷線就保持」。</p>
+  <div class="hb-table" role="region" tabindex="0" aria-label="PLC DDC Heartbeat 驗收案例">
+  <table><thead><tr><th scope="col">離線注入</th><th scope="col">通過條件</th><th scope="col">留存證據</th></tr></thead><tbody>
+    <tr><th scope="row">只中斷北向監控／只中斷上位協調</th><td>分開測兩條路徑。純監控失效不改設備控制策略；上位監督租期失效才撤其遠端許可，本地保護維持獨立。</td><td>測試起訖、上位/下位狀態、PLC 輸出與實體回授、控制模式遷移紀錄。</td></tr>
+    <tr><th scope="row">凍結 PLC 計數，保留 TCP／訂閱</th><td>連續讀到相同序號不重置計時，不拿重複封包、舊包或快取值證明 PLC 還在掃描。</td><td>序號時間線、最後有效更新、預警／掉線判定；獨立記錄連線仍正常。</td></tr>
+    <tr><th scope="row">積壓後同批抵達、來源重啟、雙主切換</th><td>同批只算一個觀察樣本；重啟不信任新世代直至重新驗證；兩個命令來源不能同時保有有效權限。</td><td>接收端單調時間、會話/寫方移交日誌、拒收原因與未重發控制命令的紀錄。</td></tr>
+    <tr><th scope="row">通訊回來但本地條件不足，或復歸鍵一直按住</th><td>收到合乎間距樣本只恢復監控狀態；本地允許條件齊備且操作員產生<strong>新的</strong>復歸上升緣才能授權。授權不是啟動命令。若條件掉下來，撤權並要求新復歸。</td><td>連續 3 個觀察樣本、操作員事件、控制許可前後狀態，證明未收到新命令就未產生新啟動。</td></tr>
+  </tbody></table></div>
+  <p><strong>現場交付：</strong>故障前、判定點、採取動作及回授確認各保留時間戳；驗收雙方向和各退化情境，不能只拔一次線看 SCADA 燈號。自動復歸與人工復歸由設備因果矩陣與風險評估決定；本例選人工重新授權，並不替代安全 PLC、硬體連鎖或既有核准控制策略。<a href="https://csrc.nist.gov/pubs/sp/800/82/r3/final">NIST OT 系統安全與可靠性指南</a>。</p>
+</section>
+  <div class="hb-paper" id="heartbeat-samples">
     <h3>可重現範例與原始規格</h3>
     <p><a href="python_heartbeat_monitor_lab.py" download>下載 Python 離線範例</a> · <a href="python_heartbeat_architecture.drawio" download>下載可編輯圖稿（draw.io）</a> · <a href="python_observability_operations_tutorial.html#health">看健康檢查與維運章節</a>。範例未建立網路服務、沒有寫入設備，也不取代保護或安全連鎖。</p>
     <pre><code>python python_heartbeat_monitor_lab.py
@@ -1231,8 +1282,16 @@ if __name__ == &quot;__main__&quot;:
     const menu = document.getElementById("gateway-menu");
     const compact = matchMedia("(max-width: 980px)");
     const syncMenu = () => { menu.open = !compact.matches; };
+    const syncCurrentLocation = () => {
+      for (const anchor of menu.querySelectorAll("a[href^='#']")) {
+        if (anchor.hash && anchor.hash === location.hash) anchor.setAttribute("aria-current", "location");
+        else anchor.removeAttribute("aria-current");
+      }
+    };
     syncMenu();
     compact.addEventListener("change", syncMenu);
+    syncCurrentLocation();
+    window.addEventListener("hashchange", syncCurrentLocation);
     menu.addEventListener("click", event => {
       const link = event.target.closest("a[href^='#']");
       if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1242,9 +1301,14 @@ if __name__ == &quot;__main__&quot;:
       event.preventDefault();
       if (compact.matches) menu.open = false;
       if (location.hash !== link.hash) history.pushState(null, "", link.hash);
-      target.tabIndex = -1;
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "start", behavior: "instant" });
+      syncCurrentLocation();
+      // Let the closed mobile menu settle before calculating the target offset.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (location.hash !== link.hash) return;
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "start", behavior: "instant" });
+      }));
     });
   </script>
 </body>
