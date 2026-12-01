@@ -25,17 +25,22 @@ class Monitor:
     """One authorised source; call from one task or protect with a lock."""
 
     def __init__(self, epoch, *, soft=3.5, hard=6.5, max_age=2.0,
-                 future_skew=0.25, recovery=3, clock=monotonic):
+                 future_skew=0.25, recovery=3, recovery_spacing=0.75,
+                 clock=monotonic):
         if not (epoch and 0 < soft < hard and max_age > 0
                 and future_skew >= 0 and type(recovery) is int and recovery > 0
-                and all(map(isfinite, (soft, hard, max_age, future_skew)))):
+                and 0 < recovery_spacing < soft
+                and all(map(isfinite, (soft, hard, max_age, future_skew,
+                                       recovery_spacing)))):
             raise ValueError("invalid monitor settings")
         self.epoch = epoch
         self.soft, self.hard = soft, hard
         self.max_age, self.future_skew = max_age, future_skew
         self.recovery, self.clock = recovery, clock
+        self.recovery_spacing = recovery_spacing
         self.last_seq = self.last_rx = None
         self.good_run = 0
+        self.last_recovery_sample = None
         self.cycle_ok = False
         self.armed = False
 
@@ -61,12 +66,17 @@ class Monitor:
         gap = self.last_rx is None or now - self.last_rx >= self.soft
         if gap or not beat.cycle_ok or step != 1:
             self.armed = False
-        if not beat.cycle_ok:
+        if gap or step != 1 or not beat.cycle_ok:
             self.good_run = 0
-        elif gap or step != 1:
-            self.good_run = 1
-        else:
+            self.last_recovery_sample = None
+        # A fresh forward packet updates transport age, but several packets
+        # in the same short burst cannot qualify as several observed cycles.
+        if beat.cycle_ok and (
+            self.last_recovery_sample is None
+            or now - self.last_recovery_sample >= self.recovery_spacing
+        ):
             self.good_run = min(self.recovery, self.good_run + 1)
+            self.last_recovery_sample = now
         self.last_seq, self.last_rx, self.cycle_ok = beat.seq, now, beat.cycle_ok
         return "accepted"
 
@@ -187,6 +197,30 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.beat(seq, t), "accepted")
         self.assertEqual(self.monitor.state(), "HEALTHY")
         self.assertEqual(self.beat(U32 // 2, 3), "old_or_ambiguous")
+
+    def test_grouped_recovery_no_fast_health_or_rearm(self):
+        self.prime()
+        self.assertTrue(self.monitor.rearm(local_permissives=True))
+        for seq, source in ((3, 8), (4, 8.5), (5, 9)):
+            self.assertEqual(self.beat(seq, 9, source=source), "accepted")
+        self.assertEqual(self.monitor.state(), "RECOVERING")
+        self.assertFalse(self.monitor.rearm(local_permissives=True))
+        self.clock.t = 10.5
+        # Time passing alone cannot promote the same burst.
+        self.assertEqual(self.monitor.state(), "RECOVERING")
+        self.assertFalse(self.monitor.permit_remote(local_permissives=True))
+
+    def test_paced_recovery_after_grouped_delivery(self):
+        self.beat(1, 1)
+        self.beat(2, 1)
+        self.beat(3, 1.74)
+        self.assertEqual(self.monitor.state(), "RECOVERING")
+        self.beat(4, 1.75)
+        self.beat(5, 2.49)
+        self.assertEqual(self.monitor.state(), "RECOVERING")
+        self.beat(6, 2.5)
+        self.assertEqual(self.monitor.state(), "HEALTHY")
+        self.assertFalse(self.monitor.permit_remote(local_permissives=True))
 
     def test_invalid_fields(self):
         self.assertEqual(self.beat(-1, 0), "invalid_seq")
