@@ -53,6 +53,8 @@ integration resilience smoke passed: retry + idempotency + circuit + schema + ev
 
 ## Best Practices
 
+- 範例在重試前先查斷路器、再扣本次傳輸的配額。若擋下重試，保留最後一次 HTTP 回應，不進行退避或再次送出。為便於離線重現，一次呼叫內使用固定的 `now_epoch`；不模擬退避跨越配額視窗、半開試探或總期限。
+
 - timeout 是每個外部依賴的必備契約，不應使用無限等待。
 - retry 只適合暫時性錯誤，且必須遵守 idempotency 規則。
 - circuit breaker 是保護本服務與外部設備的 fail-safe，不是隱藏故障。

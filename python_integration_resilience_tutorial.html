@@ -182,7 +182,7 @@
         <input class="search" id="lessonSearch" type="search" placeholder="搜尋：timeout、retry、idempotency、rate limit、circuit breaker、schema、evidence">
         <div class="quick-links"><a href="#architecture">Architecture</a><a href="#configuration">Config</a><a href="#verification">Verify</a><a href="#best-practices">Practice</a></div>
       </div>
-      <section class="section-block" id="overview" data-group="overview"><div class="section-head"><div><span class="eyebrow">Overview</span><h2>外部依賴是最常見的不穩定來源</h2><p>先把呼叫邊界、等待預算、重試條件與失敗處理定清楚。</p></div></div><article class="surface api-read"><h3>先選對 API 型態，再設計保護策略</h3>
+      <section class="section-block" id="overview" data-group="overview"><div class="section-head"><div><span class="eyebrow">Overview</span><h2>外部依賴是最常見的不穩定來源</h2><p>先把呼叫邊界、等待預算、重試條件與失敗處理定清楚。頁內標準庫範例在重試前先查斷路器、再扣配額；沒有送出的重試不退避，保留上一筆 HTTP 回應。範例在一次呼叫內固定時鐘，不模擬跨窗、半開試探或總期限。<a href="https://learn.microsoft.com/en-us/azure/architecture/patterns/circuit-breaker">斷路器與重試的搭配方式</a>。</p></div></div><article class="surface api-read"><h3>先選對 API 型態，再設計保護策略</h3>
 <table class="api-table"><thead><tr><th scope="col">型態</th><th scope="col">常用方式</th><th scope="col">實務邊界</th></tr></thead><tbody>
 <tr><td>HTTP REST</td><td><code>GET /devices/42</code> 讀取狀態；<code>POST /orders</code> 送出業務指令。</td><td>關注 HTTP 狀態、資源識別、驗證及快取。不要因斷線重送未知是否已完成的寫入。</td></tr>
 <tr><td>Webhook</td><td>供應端推送事件；接收端驗證簽章、落地後應答，再交給工作者。</td><td>依供應商契約處理重送、重複與亂序；以交付 ID 去重，必要時輪詢補漏。</td></tr>
@@ -666,8 +666,8 @@ class ResilientIntegrationClient:
     def call(self, request: IntegrationRequest, now_epoch: int) -&gt; IntegrationResponse:
         assert self.metrics is not None
         try:
-            self.rate_limiter.allow(now_epoch)
             self.circuit_breaker.before_call()
+            self.rate_limiter.allow(now_epoch)
         except (CircuitOpenError, RateLimitExceededError) as exc:
             self.metrics.blocked += 1
             self.metrics.events.append(type(exc).__name__)
@@ -699,6 +699,14 @@ class ResilientIntegrationClient:
             if not request.can_retry():
                 self.metrics.events.append("retry_not_allowed")
                 raise RetryNotAllowedError("request cannot be retried without idempotency")
+            try:
+                # This synchronous teaching sample uses one fixed clock value per call.
+                self.circuit_breaker.before_call()
+                self.rate_limiter.allow(now_epoch)
+            except (CircuitOpenError, RateLimitExceededError) as exc:
+                self.metrics.blocked += 1
+                self.metrics.events.append(f"retry_blocked_{type(exc).__name__}")
+                return last_response
             self.metrics.retries += 1
             self.metrics.events.append(f"retry_{attempt}")
             self.sleep(self.retry_policy.backoff_seconds * attempt)
@@ -1038,6 +1046,60 @@ class IntegrationResilienceTests(unittest.TestCase):
         client.call(request, now_epoch=1778677200)
         with self.assertRaises(RateLimitExceededError):
             client.call(request, now_epoch=1778677201)
+
+    def test_open_breaker_or_empty_quota_stops_retry_without_sleep(self) -&gt; None:
+        for threshold, quota, event in (
+            (1, 10, "retry_blocked_CircuitOpenError"),
+            (5, 1, "retry_blocked_RateLimitExceededError"),
+        ):
+            with self.subTest(threshold=threshold, quota=quota):
+                transport = FakeTransport([
+                    IntegrationResponse(503, {"status": "degraded", "payload": {}}, 1),
+                    IntegrationResponse(200, {"status": "ok", "payload": {}}, 2),
+                ])
+                sleeps: list[float] = []
+                client = ResilientIntegrationClient(
+                    transport, RetryPolicy(), CircuitBreaker(failure_threshold=threshold),
+                    FixedWindowRateLimiter(limit=quota), sleep=sleeps.append,
+                )
+                response = client.call(IntegrationRequest(Method.GET, "/api/status"), 1)
+                self.assertEqual((response.status_code, response.attempt_count), (503, 1))
+                self.assertEqual(len(transport.calls), 1)
+                self.assertEqual(sleeps, [])
+                self.assertIsNotNone(client.metrics)
+                self.assertEqual((client.metrics.attempts, client.metrics.retries, client.metrics.blocked), (1, 0, 1))
+                self.assertIn(event, client.metrics.events)
+
+    def test_sent_retry_consumes_quota(self) -&gt; None:
+        transport = FakeTransport([
+            IntegrationResponse(503, {"status": "degraded", "payload": {}}, 1),
+            IntegrationResponse(200, {"status": "ok", "payload": {}}, 2),
+        ])
+        sleeps: list[float] = []
+        client = ResilientIntegrationClient(
+            transport, RetryPolicy(), CircuitBreaker(failure_threshold=5),
+            FixedWindowRateLimiter(limit=2), sleep=sleeps.append,
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        response = client.call(request, now_epoch=1)
+        self.assertEqual((response.status_code, response.attempt_count), (200, 2))
+        self.assertEqual(sleeps, [0.2])
+        with self.assertRaises(RateLimitExceededError):
+            client.call(request, now_epoch=2)
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_open_circuit_does_not_consume_quota(self) -&gt; None:
+        transport = FakeTransport([IntegrationResponse(200, {"status": "ok", "payload": {}}, 1)])
+        breaker = CircuitBreaker(opened=True)
+        client = ResilientIntegrationClient(
+            transport, RetryPolicy(), breaker, FixedWindowRateLimiter(limit=1),
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, now_epoch=1)
+        self.assertEqual(transport.calls, [])
+        breaker.record_success()  # Simulate an explicit reset; no half-open logic in this sample.
+        self.assertEqual(client.call(request, now_epoch=1).status_code, 200)
 
     def test_response_schema_validation_blocks_bad_payload(self) -&gt; None:
         client = make_client([IntegrationResponse(status_code=200, data={"status": "ok"}, attempt_count=1)], max_attempts=1)

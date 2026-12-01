@@ -36,8 +36,8 @@ class ResilientIntegrationClient:
     def call(self, request: IntegrationRequest, now_epoch: int) -> IntegrationResponse:
         assert self.metrics is not None
         try:
-            self.rate_limiter.allow(now_epoch)
             self.circuit_breaker.before_call()
+            self.rate_limiter.allow(now_epoch)
         except (CircuitOpenError, RateLimitExceededError) as exc:
             self.metrics.blocked += 1
             self.metrics.events.append(type(exc).__name__)
@@ -69,6 +69,14 @@ class ResilientIntegrationClient:
             if not request.can_retry():
                 self.metrics.events.append("retry_not_allowed")
                 raise RetryNotAllowedError("request cannot be retried without idempotency")
+            try:
+                # This synchronous teaching sample uses one fixed clock value per call.
+                self.circuit_breaker.before_call()
+                self.rate_limiter.allow(now_epoch)
+            except (CircuitOpenError, RateLimitExceededError) as exc:
+                self.metrics.blocked += 1
+                self.metrics.events.append(f"retry_blocked_{type(exc).__name__}")
+                return last_response
             self.metrics.retries += 1
             self.metrics.events.append(f"retry_{attempt}")
             self.sleep(self.retry_policy.backoff_seconds * attempt)

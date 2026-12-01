@@ -86,6 +86,60 @@ class IntegrationResilienceTests(unittest.TestCase):
         with self.assertRaises(RateLimitExceededError):
             client.call(request, now_epoch=1778677201)
 
+    def test_open_breaker_or_empty_quota_stops_retry_without_sleep(self) -> None:
+        for threshold, quota, event in (
+            (1, 10, "retry_blocked_CircuitOpenError"),
+            (5, 1, "retry_blocked_RateLimitExceededError"),
+        ):
+            with self.subTest(threshold=threshold, quota=quota):
+                transport = FakeTransport([
+                    IntegrationResponse(503, {"status": "degraded", "payload": {}}, 1),
+                    IntegrationResponse(200, {"status": "ok", "payload": {}}, 2),
+                ])
+                sleeps: list[float] = []
+                client = ResilientIntegrationClient(
+                    transport, RetryPolicy(), CircuitBreaker(failure_threshold=threshold),
+                    FixedWindowRateLimiter(limit=quota), sleep=sleeps.append,
+                )
+                response = client.call(IntegrationRequest(Method.GET, "/api/status"), 1)
+                self.assertEqual((response.status_code, response.attempt_count), (503, 1))
+                self.assertEqual(len(transport.calls), 1)
+                self.assertEqual(sleeps, [])
+                self.assertIsNotNone(client.metrics)
+                self.assertEqual((client.metrics.attempts, client.metrics.retries, client.metrics.blocked), (1, 0, 1))
+                self.assertIn(event, client.metrics.events)
+
+    def test_sent_retry_consumes_quota(self) -> None:
+        transport = FakeTransport([
+            IntegrationResponse(503, {"status": "degraded", "payload": {}}, 1),
+            IntegrationResponse(200, {"status": "ok", "payload": {}}, 2),
+        ])
+        sleeps: list[float] = []
+        client = ResilientIntegrationClient(
+            transport, RetryPolicy(), CircuitBreaker(failure_threshold=5),
+            FixedWindowRateLimiter(limit=2), sleep=sleeps.append,
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        response = client.call(request, now_epoch=1)
+        self.assertEqual((response.status_code, response.attempt_count), (200, 2))
+        self.assertEqual(sleeps, [0.2])
+        with self.assertRaises(RateLimitExceededError):
+            client.call(request, now_epoch=2)
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_open_circuit_does_not_consume_quota(self) -> None:
+        transport = FakeTransport([IntegrationResponse(200, {"status": "ok", "payload": {}}, 1)])
+        breaker = CircuitBreaker(opened=True)
+        client = ResilientIntegrationClient(
+            transport, RetryPolicy(), breaker, FixedWindowRateLimiter(limit=1),
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, now_epoch=1)
+        self.assertEqual(transport.calls, [])
+        breaker.record_success()  # Simulate an explicit reset; no half-open logic in this sample.
+        self.assertEqual(client.call(request, now_epoch=1).status_code, 200)
+
     def test_response_schema_validation_blocks_bad_payload(self) -> None:
         client = make_client([IntegrationResponse(status_code=200, data={"status": "ok"}, attempt_count=1)], max_attempts=1)
         with self.assertRaises(ResponseValidationError):
