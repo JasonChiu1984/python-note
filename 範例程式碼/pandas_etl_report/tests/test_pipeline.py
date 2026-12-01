@@ -137,3 +137,33 @@ def test_preserves_nonblank_key_text_and_parses_mixed_offsets(tmp_path):
     assert build_report(orders)["revenue"] == [
         {"country": "NA", "month": "2026-05", "revenue": 3.0, "orders": 2}
     ]
+
+
+@pytest.mark.parametrize("name,value", [("amount", "40"), ("extra", "second")])
+def test_rejects_duplicate_raw_headers_before_output(tmp_path, name, value):
+    csv_path = tmp_path / "orders.csv"
+    first = ",extra" if name == "extra" else ""
+    row_first = ",first" if name == "extra" else ""
+    csv_path.write_text(
+        'order_id,customer_id,country,created_at,amount' + first + f',"{name}"\n'
+        + 'o1,c1,TW,2026-05-01T00:00:00Z,20' + row_first + f',{value}\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "export" / "report.json"
+    with pytest.raises(ValueError, match=f"duplicate CSV header names:.*{name}"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+def test_preserves_unique_extra_headers_with_bom_and_quoted_newlines(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        '\n  \norder_id,customer_id,country,created_at,amount,"memo, extra"\n'
+        'o1,c1,TW,2026-05-01T00:00:00Z,20,"first\nsecond"\n',
+        encoding="utf-8-sig",
+    )
+    orders = load_orders(csv_path)
+    assert orders["memo, extra"].tolist() == ["first\nsecond"]
+    assert build_report(orders)["revenue"] == [
+        {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
+    ]

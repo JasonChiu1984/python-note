@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter
+import csv
+from itertools import dropwhile
 import json
 import re
 from pathlib import Path
@@ -18,19 +21,26 @@ def _record_numbers(mask: pd.Series) -> list[int]:
 
 
 def load_orders(csv_path: Path) -> pd.DataFrame:
-    orders = pd.read_csv(
-        csv_path,
-        keep_default_na=False,
-        # 只把契約欄位的空欄當缺值。NA 國別碼與 NULL 識別碼可合法存在。
-        na_values={column: [""] for column in REQUIRED_COLUMNS},
-        dtype={
-            "order_id": "string",
-            "customer_id": "string",
-            "country": "string",
-            "created_at": "string",
-            "amount": "float64",
-        },
-    )
+    # Validate original names before pandas can rename duplicates (amount.1).
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        header = next(csv.reader(dropwhile(lambda line: not line.strip(), stream)), [])
+        duplicates = sorted(name for name, count in Counter(header).items() if count > 1)
+        if duplicates:
+            raise ValueError(f"duplicate CSV header names: {duplicates}")
+        stream.seek(0)
+        orders = pd.read_csv(
+            stream,
+            keep_default_na=False,
+            # 只把契約欄位的空欄當缺值。NA 國別碼與 NULL 識別碼可合法存在。
+            na_values={column: [""] for column in REQUIRED_COLUMNS},
+            dtype={
+                "order_id": "string",
+                "customer_id": "string",
+                "country": "string",
+                "created_at": "string",
+                "amount": "float64",
+            },
+        )
     missing = REQUIRED_COLUMNS - set(orders.columns)
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")

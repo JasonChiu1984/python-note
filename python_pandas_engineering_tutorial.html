@@ -678,10 +678,13 @@ if __name__ == "__main__":
     raise SystemExit(main())
 </code></pre></details>
 <details class="example-file"><summary><code>src/pandas_etl_report/pipeline.py</code></summary>
-<p>此專案一筆資料代表一張訂單，訂單 ID 不得重複，時間戳須有 UTC 偏移。驗證訊息中的「資料筆次」從 1 開始，不是 CSV 文字的實體行號。</p>
+<p>此專案一筆資料代表一張訂單，訂單 ID 不得重複，時間戳須有 UTC 偏移。驗證訊息中的「資料筆次」從 1 開始，不是 CSV 文字的實體行號。另在 Pandas 推斷欄位前檢查原始表頭；同名欄位直接拒絕，不讓第二個 <code>amount</code> 被改名後無聲略過。</p>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/pandas_etl_report/src/pandas_etl_report/pipeline.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+from collections import Counter
+import csv
+from itertools import dropwhile
 import json
 import re
 from pathlib import Path
@@ -700,19 +703,26 @@ def _record_numbers(mask: pd.Series) -&gt; list[int]:
 
 
 def load_orders(csv_path: Path) -&gt; pd.DataFrame:
-    orders = pd.read_csv(
-        csv_path,
-        keep_default_na=False,
-        # 只把契約欄位的空欄當缺值。NA 國別碼與 NULL 識別碼可合法存在。
-        na_values={column: [""] for column in REQUIRED_COLUMNS},
-        dtype={
-            "order_id": "string",
-            "customer_id": "string",
-            "country": "string",
-            "created_at": "string",
-            "amount": "float64",
-        },
-    )
+    # Validate original names before pandas can rename duplicates (amount.1).
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        header = next(csv.reader(dropwhile(lambda line: not line.strip(), stream)), [])
+        duplicates = sorted(name for name, count in Counter(header).items() if count &gt; 1)
+        if duplicates:
+            raise ValueError(f"duplicate CSV header names: {duplicates}")
+        stream.seek(0)
+        orders = pd.read_csv(
+            stream,
+            keep_default_na=False,
+            # 只把契約欄位的空欄當缺值。NA 國別碼與 NULL 識別碼可合法存在。
+            na_values={column: [""] for column in REQUIRED_COLUMNS},
+            dtype={
+                "order_id": "string",
+                "customer_id": "string",
+                "country": "string",
+                "created_at": "string",
+                "amount": "float64",
+            },
+        )
     missing = REQUIRED_COLUMNS - set(orders.columns)
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")
@@ -911,6 +921,36 @@ def test_preserves_nonblank_key_text_and_parses_mixed_offsets(tmp_path):
     assert orders["created_at"].iloc[0] == orders["created_at"].iloc[1]
     assert build_report(orders)["revenue"] == [
         {"country": "NA", "month": "2026-05", "revenue": 3.0, "orders": 2}
+    ]
+
+
+@pytest.mark.parametrize("name,value", [("amount", "40"), ("extra", "second")])
+def test_rejects_duplicate_raw_headers_before_output(tmp_path, name, value):
+    csv_path = tmp_path / "orders.csv"
+    first = ",extra" if name == "extra" else ""
+    row_first = ",first" if name == "extra" else ""
+    csv_path.write_text(
+        'order_id,customer_id,country,created_at,amount' + first + f',"{name}"\n'
+        + 'o1,c1,TW,2026-05-01T00:00:00Z,20' + row_first + f',{value}\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "export" / "report.json"
+    with pytest.raises(ValueError, match=f"duplicate CSV header names:.*{name}"):
+        write_report(csv_path, out)
+    assert not out.parent.exists()
+
+
+def test_preserves_unique_extra_headers_with_bom_and_quoted_newlines(tmp_path):
+    csv_path = tmp_path / "orders.csv"
+    csv_path.write_text(
+        '\n  \norder_id,customer_id,country,created_at,amount,"memo, extra"\n'
+        'o1,c1,TW,2026-05-01T00:00:00Z,20,"first\nsecond"\n',
+        encoding="utf-8-sig",
+    )
+    orders = load_orders(csv_path)
+    assert orders["memo, extra"].tolist() == ["first\nsecond"]
+    assert build_report(orders)["revenue"] == [
+        {"country": "TW", "month": "2026-05", "revenue": 20.0, "orders": 1},
     ]
 </code></pre></details>
 <!-- /example-source -->
