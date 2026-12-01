@@ -46,17 +46,18 @@ def summarize_matrix(matrix: np.ndarray) -> dict[str, object]:
         "columns": list(FEATURE_COLUMNS),
         "shape": list(matrix.shape),
         "dtype": str(matrix.dtype),
-        "mean": np.round(matrix.mean(axis=0), 4).tolist(),
-        "std": np.round(matrix.std(axis=0), 4).tolist(),
+        "mean": np.round(matrix.mean(axis=0, dtype=np.float64), 4).tolist(),
+        "std": np.round(matrix.std(axis=0, dtype=np.float64, ddof=0), 4).tolist(),
     }
 
 
 def write_feature_outputs(csv_path: Path, out_dir: Path) -> FeatureOutput:
     matrix = build_feature_matrix(csv_path)
+    stats_json = json.dumps(summarize_matrix(matrix), ensure_ascii=False, indent=2, allow_nan=False)
     out_dir.mkdir(parents=True, exist_ok=True)
     matrix_path = out_dir / "features.npy"
     stats_path = out_dir / "stats.json"
 
     np.save(matrix_path, matrix)
-    stats_path.write_text(json.dumps(summarize_matrix(matrix), ensure_ascii=False, indent=2), encoding="utf-8")
+    stats_path.write_text(stats_json, encoding="utf-8")
     return FeatureOutput(matrix_path=matrix_path, stats_path=stats_path, shape=matrix.shape)

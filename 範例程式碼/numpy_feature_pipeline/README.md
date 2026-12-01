@@ -30,5 +30,6 @@ wrote /tmp/numpy-feature-demo/stats.json
 
 - CSV 欄位順序不可只靠人工記憶，必須由 `FEATURE_COLUMNS` 與測試固定。
 - 輸出矩陣 dtype 固定為 `float32`，避免平台或預設推斷造成模型輸入漂移。
+- 矩陣仍以 `float32` 儲存；平均與母體標準差（`ddof=0`）以 `float64` 累加，避免有限輸入在加總或平方時溢位。統計先用 `allow_nan=False` 序列化，再開始寫出檔案。
 - 缺值與非有限數值需 fail fast，不允許靜默寫入 `.npy`。
 - wheel / PyInstaller 驗收時使用同一份 `samples/features.csv`。

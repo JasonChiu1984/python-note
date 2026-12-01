@@ -625,6 +625,7 @@
             <span class="eyebrow">範例專案 · NumPy Feature Pipeline</span>
             <h2>從 ndarray 教材走到可驗收程式碼</h2>
             <p>對照 <code>範例程式碼/numpy_feature_pipeline/</code>：固定 CSV schema，轉成 <code>float32</code> 特徵矩陣，輸出 <code>.npy</code> cache 與 JSON 統計，並以測試保護 shape、dtype、NaN policy 與 CLI 邊界。</p>
+            <p>儲存與統計精度分開：<code>features.npy</code> 仍用 <code>float32</code>，平均與母體標準差（<code>ddof=0</code>）用 <code>float64</code> 累加，避免有限值的加總或平方溢位。加寬累加不會恢復轉成 <code>float32</code> 時已捨去的精度。<code>stats.json</code> 先以 <code>allow_nan=False</code> 序列化，拒絕非標準 JSON 數字，再寫輸出檔。參考 <a href="https://numpy.org/doc/stable/reference/generated/numpy.mean.html">NumPy mean</a> 與 <a href="https://numpy.org/doc/stable/reference/generated/numpy.std.html">NumPy std</a>。</p>
           </div>
         </div>
         <div class="matrix">
@@ -722,19 +723,20 @@ def summarize_matrix(matrix: np.ndarray) -&gt; dict[str, object]:
         "columns": list(FEATURE_COLUMNS),
         "shape": list(matrix.shape),
         "dtype": str(matrix.dtype),
-        "mean": np.round(matrix.mean(axis=0), 4).tolist(),
-        "std": np.round(matrix.std(axis=0), 4).tolist(),
+        "mean": np.round(matrix.mean(axis=0, dtype=np.float64), 4).tolist(),
+        "std": np.round(matrix.std(axis=0, dtype=np.float64, ddof=0), 4).tolist(),
     }
 
 
 def write_feature_outputs(csv_path: Path, out_dir: Path) -&gt; FeatureOutput:
     matrix = build_feature_matrix(csv_path)
+    stats_json = json.dumps(summarize_matrix(matrix), ensure_ascii=False, indent=2, allow_nan=False)
     out_dir.mkdir(parents=True, exist_ok=True)
     matrix_path = out_dir / "features.npy"
     stats_path = out_dir / "stats.json"
 
     np.save(matrix_path, matrix)
-    stats_path.write_text(json.dumps(summarize_matrix(matrix), ensure_ascii=False, indent=2), encoding="utf-8")
+    stats_path.write_text(stats_json, encoding="utf-8")
     return FeatureOutput(matrix_path=matrix_path, stats_path=stats_path, shape=matrix.shape)
 </code></pre></details>
 <details class="example-file"><summary><code>src/numpy_feature_pipeline/__init__.py</code></summary>
@@ -788,6 +790,34 @@ def test_write_feature_outputs(tmp_path):
     assert result.matrix_path.exists()
     assert stats["shape"] == [2, 3]
     assert stats["columns"] == ["temperature", "humidity", "pressure"]
+
+
+def test_finite_float32_inputs_produce_finite_standard_json(tmp_path):
+    csv_path = tmp_path / "extremes.csv"
+    csv_path.write_text(
+        "temperature,humidity,pressure\n3e38,-1e20,1012\n3e38,1e20,1012\n",
+        encoding="utf-8",
+    )
+
+    def reject_constant(token):
+        raise ValueError(f"non-JSON number: {token}")
+
+    result = write_feature_outputs(csv_path, tmp_path / "out")
+    stats = json.loads(result.stats_path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+    matrix = np.load(result.matrix_path, allow_pickle=False)
+    assert matrix.dtype == np.float32
+    np.testing.assert_allclose(stats["mean"], [float(matrix[0, 0]), 0, 1012], rtol=1e-12)
+    np.testing.assert_allclose(stats["std"], [0, float(matrix[1, 1]), 0], rtol=1e-12)
+
+
+def test_nonfinite_summary_fails_before_writing_outputs(tmp_path, monkeypatch):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text("temperature,humidity,pressure\n21,63,1012\n", encoding="utf-8")
+    monkeypatch.setattr("numpy_feature_pipeline.pipeline.summarize_matrix", lambda _: {"mean": [float("inf")]})
+    destination = tmp_path / "out"
+    with pytest.raises(ValueError):
+        write_feature_outputs(csv_path, destination)
+    assert not destination.exists()
 </code></pre></details>
 <!-- /example-source -->
 </div>

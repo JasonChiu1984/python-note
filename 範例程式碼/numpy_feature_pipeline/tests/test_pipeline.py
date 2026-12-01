@@ -39,3 +39,31 @@ def test_write_feature_outputs(tmp_path):
     assert result.matrix_path.exists()
     assert stats["shape"] == [2, 3]
     assert stats["columns"] == ["temperature", "humidity", "pressure"]
+
+
+def test_finite_float32_inputs_produce_finite_standard_json(tmp_path):
+    csv_path = tmp_path / "extremes.csv"
+    csv_path.write_text(
+        "temperature,humidity,pressure\n3e38,-1e20,1012\n3e38,1e20,1012\n",
+        encoding="utf-8",
+    )
+
+    def reject_constant(token):
+        raise ValueError(f"non-JSON number: {token}")
+
+    result = write_feature_outputs(csv_path, tmp_path / "out")
+    stats = json.loads(result.stats_path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+    matrix = np.load(result.matrix_path, allow_pickle=False)
+    assert matrix.dtype == np.float32
+    np.testing.assert_allclose(stats["mean"], [float(matrix[0, 0]), 0, 1012], rtol=1e-12)
+    np.testing.assert_allclose(stats["std"], [0, float(matrix[1, 1]), 0], rtol=1e-12)
+
+
+def test_nonfinite_summary_fails_before_writing_outputs(tmp_path, monkeypatch):
+    csv_path = tmp_path / "features.csv"
+    csv_path.write_text("temperature,humidity,pressure\n21,63,1012\n", encoding="utf-8")
+    monkeypatch.setattr("numpy_feature_pipeline.pipeline.summarize_matrix", lambda _: {"mean": [float("inf")]})
+    destination = tmp_path / "out"
+    with pytest.raises(ValueError):
+        write_feature_outputs(csv_path, destination)
+    assert not destination.exists()
