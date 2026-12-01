@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,10 +30,16 @@ def build_feature_matrix(csv_path: Path) -> np.ndarray:
         rows = []
         for row_number, row in enumerate(reader, start=2):
             try:
-                rows.append([float(row[column]) for column in FEATURE_COLUMNS])
+                values = [float(row[column]) for column in FEATURE_COLUMNS]
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"invalid numeric value at row {row_number}") from exc
+            # float() 接受 "nan"、"inf" 字串；在這裡擋下才能指出是哪一列。
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError(f"non-finite value at row {row_number}")
+            rows.append(values)
 
+    if not rows:
+        raise ValueError("CSV has no data rows")
     matrix = np.asarray(rows, dtype=np.float32)
     if matrix.ndim != 2 or matrix.shape[1] != len(FEATURE_COLUMNS):
         raise ValueError(f"expected matrix shape (*, {len(FEATURE_COLUMNS)}), got {matrix.shape}")
@@ -46,8 +53,10 @@ def summarize_matrix(matrix: np.ndarray) -> dict[str, object]:
         "columns": list(FEATURE_COLUMNS),
         "shape": list(matrix.shape),
         "dtype": str(matrix.dtype),
-        "mean": np.round(matrix.mean(axis=0), 4).tolist(),
-        "std": np.round(matrix.std(axis=0), 4).tolist(),
+        # 統計以 float64 累加與四捨五入；若在 float32 上 round，
+        # tolist() 仍會把 21.85 寫成 21.850000381469727。
+        "mean": np.round(matrix.mean(axis=0, dtype=np.float64), 4).tolist(),
+        "std": np.round(matrix.std(axis=0, dtype=np.float64), 4).tolist(),
     }
 
 
