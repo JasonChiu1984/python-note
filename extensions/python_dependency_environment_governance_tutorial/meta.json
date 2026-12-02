@@ -3,16 +3,16 @@
  "checked": "2026-11-29",
  "intro": "本頁說明依賴與環境治理。本節提供一個 requirements 檔稽核工具：找出未固定版本、未附雜湊、名稱大小寫不同但實際重複的宣告，以及無法重現的 VCS 相依。",
  "example_title": "requirements 稽核",
- "example_desc": "套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式專案建議改用 uv lock 或 pip-tools 產生鎖定檔，再用本工具檢查手寫的需求檔。 這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。",
+ "example_desc": "套件名稱先依 PEP 503 正規化（大小寫、底線、點號視為相同），所以 requests 與 Requests 會被判定重複。雜湊值為示意。正式部署用 uv 或 pip-tools 管理鎖定檔；本工具只用來檢查手寫需求檔的簡單形式。這個標準函式庫範例只讀常見的單行格式，支援 extras（例如 pandas[excel]）及基本的單一版本條件。範圍、萬用碼、任意相等或無法辨識的語法不視為已固定。環境標記、拆分指令及直接 URL 交由實際安裝工具處理；只看到 --hash 不代表已驗證雜湊或套件檔。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "同一份 requirements，在兩台閘道器裝出不同版本",
   "paragraphs": [
-   "某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外檔案裡同時有 requests 與 Requests 兩行，實際安裝的是哪個版本取決於解析順序。",
-   "固定版本加上雜湊（pip install --require-hashes）後，任何一台機器裝出的套件都相同，下載內容被替換也會被擋下。VCS 相依則應改成發布到內部套件庫的版本。"
+   "某專案的 requirements.txt 寫 requests>=2.31 與 pandas（無版本）。半年後新閘道器部署時裝到新版 pandas，日期解析行為改變，報表時間全部錯位；舊閘道器仍是舊版，兩邊結果不一致。另外，requests 與 Requests 是同一個正規化套件名稱。現行 pip 會一起求解兩行條件；若各指定不同且互斥的版本，解析會失敗，交換行順序也不會讓其中一行勝出。",
+   "針對同一 Python 版本、作業系統與架構，鎖定直接及傳遞相依，並用 pip install --require-hashes 驗證允許的檔案雜湊。不同平台可能需要不同 wheel，也可能因環境標記安裝不同套件；雜湊不會讓跨平台安裝結果相同。若要求同一目標環境使用相同成品，應備妥該環境驗證過的 wheelhouse。VCS 相依可改成發布到內部套件庫的版本。"
   ],
   "steps": [
-   "以 uv lock 或 pip-compile 產生含雜湊的鎖定檔，部署一律從鎖定檔安裝。",
+   "用 uv lock 產生 uv.lock，再用 uv sync --locked；若走 pip，則用 pip-compile --generate-hashes 產生部署用 requirements.lock，再用 pip install --require-hashes -r requirements.lock。",
    "手寫的需求檔只寫直接相依與允許範圍，交由工具解出完整鎖定。",
    "CI 執行本稽核工具與 pip-audit 之類的弱點掃描。",
    "定期（例如每月）更新鎖定檔並跑完整測試，不要讓版本長期停滯。"
@@ -42,6 +42,18 @@
     {
      "title": "pip 需求檔格式",
      "url": "https://pip.pypa.io/en/stable/reference/requirements-file-format/"
+    },
+    {
+     "title": "pip：處理相依衝突",
+     "url": "https://pip.pypa.io/en/stable/topics/dependency-resolution/#dealing-with-dependency-conflicts"
+    },
+    {
+     "title": "pip：可重現安裝與 wheelhouse",
+     "url": "https://pip.pypa.io/en/stable/topics/repeatable-installs/"
+    },
+    {
+     "title": "uv：鎖定與同步",
+     "url": "https://docs.astral.sh/uv/concepts/projects/sync/"
     }
    ]
   }
