@@ -26,6 +26,7 @@ const document = {
   getElementById(id) {
     if (!elements.has(id)) elements.set(id, {
       value: '', textContent: '', innerHTML: '', events: {},
+      style: {setProperty() {}},
       addEventListener(name, listener) { this.events[name] = listener; },
     });
     return elements.get(id);
@@ -44,14 +45,20 @@ click('asyncResetBtn');
 click('asyncStepBtn');
 assert.match(svg(), /Bounded Queue \(38 \/ 40\)/);
 assert.deepEqual(bar(), [240, 228]);
+assert.equal(el('asyncReadableQueue').textContent, '38 / 40');
+assert.equal(el('asyncReadableFill').value, 0.95);
 el('labQueue').value = '2';
 el('labQueue').events.input();
 assert.match(svg(), /Bounded Queue \(38 \/ 2\)/);
 assert.deepEqual(bar(), [240, 240]);
+assert.equal(el('asyncReadableQueue').textContent, '38 / 2');
+assert.equal(el('asyncReadableFill').value, 1);
 assert.match(diag(), /38 筆，超過新上限 2/);
 click('asyncStepBtn');
 assert.match(svg(), /Bounded Queue \(36 \/ 2\)/);
 assert.match(svg(), /背壓擋下：80</);
+assert.equal(el('asyncReadableQueue').textContent, '36 / 2');
+assert.match(el('asyncReadableFailures').textContent, /背壓擋下：80/);
 assert.match(diag(), /36 筆，超過新上限 2/);
 """
     result = subprocess.run(

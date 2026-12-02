@@ -47,6 +47,31 @@
     .button.green { background: var(--green); color: white; border-color: #217255; }
     .surface { border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,0.86); box-shadow: var(--shadow); overflow: hidden; }
     .surface svg { width: 100%; height: auto; display: block; }
+    .async-diagram { container-type: inline-size; }
+    .async-diagram .async-readable { display: none; margin: 0; padding: .75rem; }
+    .async-readable ol { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 0; margin: .5rem 0; list-style: none; }
+    .async-readable li { position: relative; min-width: 0; padding: .45rem .65rem; border: 1px solid var(--diagram-line, #0f8794); border-radius: 8px; background: var(--diagram-bg, #e1f6f8); text-align: center; overflow-wrap: anywhere; }
+    .async-readable li:nth-child(2) { --diagram-bg: #e7f0fb; --diagram-line: #2f6fbb; }
+    .async-readable li:nth-child(3) { --diagram-bg: #e6f5ef; --diagram-line: #2d8a69; }
+    .async-readable li:nth-child(4) { --diagram-bg: #fff4cf; --diagram-line: #b7791f; }
+    .async-readable li:nth-child(5) { --diagram-bg: #eee9f8; --diagram-line: #7257a8; }
+    .async-readable li:not(:last-child)::after { content: '↓'; position: absolute; left: 50%; top: 100%; transform: translateX(-50%); color: var(--teal); font-size: 1rem; line-height: 1rem; }
+    .async-readable strong, .async-readable span { display: block; }
+    .async-readable figcaption, .async-readable p { font-size: .875rem; overflow-wrap: anywhere; }
+    .async-readable progress { display: block; width: 100%; height: .8rem; margin-top: .25rem; accent-color: var(--fill-color, #2d8a69); }
+    @container (width < 620px) {
+      .async-hero-diagram > svg { display: none; }
+      .async-hero-diagram > .async-readable { display: block; }
+    }
+    @container (width < 880px) {
+      .async-lab-diagram > svg { display: none; }
+      .async-lab-diagram > .async-readable { display: block; }
+    }
+    @supports not (container-type: inline-size) {
+      .async-diagram > svg { display: none; }
+      .async-diagram > .async-readable { display: block; }
+    }
+
     .section-block { padding: 2rem clamp(1rem, 5vw, 4.8rem); scroll-margin-top: 1rem; }
     .section-head { display: flex; justify-content: space-between; gap: 1rem; align-items: end; margin-bottom: 1rem; }
     .section-head h2 { margin: 0; font-size: clamp(1.8rem, 4vw, 3.2rem); line-height: 1.1; }
@@ -116,7 +141,7 @@
           <div class="status-strip"><span>v2.3.0</span><span>28 張互動卡</span><span>standard library sample</span><span>queue + timeout + retry + metrics</span></div>
           <div class="hero-actions"><a class="button primary" href="#worker-lifecycle">開始非同步工程</a><a class="button green" href="#sample">看範例專案</a><a class="button" href="index.html">回教材入口</a></div>
         </div>
-        <div class="surface">
+        <div class="surface async-diagram async-hero-diagram">
           <svg viewBox="0 0 760 430" role="img" aria-label="Python 非同步並發工程閉環">
             <defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="7.8" refY="4.5" orient="auto"><path d="M1.2 1.2l6.6 3.3-6.6 3.3z" fill="#0f8794"></path></marker></defs>
             <rect x="34" y="42" width="692" height="330" rx="18" fill="#f8fbfe" stroke="#d8e2ec"></rect>
@@ -134,6 +159,11 @@
             </g>
             <text x="380" y="386" text-anchor="middle" font-size="18" font-weight="900" fill="#5d6b7d">非同步系統必須同時管理流量、失敗、取消與證據</text>
           </svg>
+          <figure class="async-readable">
+            <figcaption>非同步工程閉環：同時管理流量、失敗、取消與證據</figcaption>
+            <ol><li>Producer</li><li>Queue</li><li>Workers</li><li>Timeout</li><li>Metrics / Tests</li></ol>
+            <p>監控與測試結果回饋 Producer，調整下一輪的輸入。</p>
+          </figure>
         </div>
       </section>
       <div class="tool-panel">
@@ -799,8 +829,19 @@ if __name__ == "__main__":
             <label style="display:grid;gap:0.25rem"><span><strong>單次 Timeout 上限：</strong><code id="labTimeoutVal">300 ms</code></span><input id="labTimeout" type="range" min="100" max="600" step="10" value="300"></label>
             <label style="display:grid;gap:0.25rem"><span><strong>慢設備異常比例：</strong><code id="labSlowVal">5%</code></span><input id="labSlow" type="range" min="0" max="40" step="1" value="5"></label>
           </div>
-          <div class="surface" style="margin-bottom:1rem">
+          <div class="surface async-diagram async-lab-diagram" style="margin-bottom:1rem">
             <svg id="asyncLabSvg" viewBox="0 0 880 230" role="img" aria-label="非同步佇列背壓與 Worker 狀態視覺化"></svg>
+            <figure class="async-readable" aria-label="非同步佇列背壓與 Worker 狀態">
+              <figcaption id="asyncReadableHeading"></figcaption>
+              <ol>
+                <li><strong>Producer</strong><span id="asyncReadableRate"></span></li>
+                <li><strong>Bounded Queue</strong><span id="asyncReadableQueue"></span><progress id="asyncReadableFill" aria-label="佇列使用率"></progress></li>
+                <li><strong>Workers</strong><span id="asyncReadableWorkers"></span></li>
+                <li><strong>累計結果</strong><span id="asyncReadableSuccess"></span><span id="asyncReadableFailures"></span></li>
+              </ol>
+              <p>滿載時限制入列，避免佇列無上限膨脹。</p>
+              <p id="asyncReadableParams"></p>
+            </figure>
           </div>
           <div id="asyncLabDiagnosis" class="worker-note" aria-live="polite"></div>
         </div>
@@ -993,6 +1034,18 @@ if __name__ == &quot;__main__&quot;:
         const fillRatio = p.queueMax > 0 ? state.queued / p.queueMax : 0;
         const fillColor = fillRatio >= 0.85 ? "#c34848" : fillRatio >= 0.5 ? "#b7791f" : "#2d8a69";
         const fillW = Math.round(Math.min(1, fillRatio) * 240);
+        const put = (id, value) => { document.getElementById("asyncReadable" + id).textContent = value; };
+        put("Heading", `模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s`);
+        put("Rate", `${p.rate} req/s`);
+        put("Queue", `${state.queued} / ${p.queueMax}`);
+        put("Workers", `併發 ${p.workers} 個`);
+        put("Success", `成功：${state.succeeded}`);
+        put("Failures", `逾時：${state.timedOut} ｜ 背壓擋下：${state.blocked}`);
+        put("Params", `worker_count=${p.workers}, max_queue_size=${p.queueMax}, per_item_timeout=${(p.timeoutMs / 1000).toFixed(2)}s`);
+        const progress = document.getElementById("asyncReadableFill");
+        progress.value = Math.min(1, fillRatio);
+        progress.style.setProperty("--fill-color", fillColor);
+
 
         svg.innerHTML = `<rect width="880" height="230" fill="#f8fbfe"></rect>
           <text x="24" y="30" font-size="15" font-weight="900" fill="#172033">模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s</text>
