@@ -155,6 +155,34 @@ class LabTests(unittest.TestCase):
         self.assertEqual(status, HTTPStatus.OK)
         self.assertIn(b"/api/v1/telemetry", body)
 
+    def test_chapter_navigation_follows_document_order(self):
+        from html.parser import HTMLParser
+
+        class ChapterParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.links = []
+                self.sections = []
+                self.in_chapter_nav = False
+
+            def handle_starttag(self, tag, attributes):
+                attrs = dict(attributes)
+                if tag == "nav":
+                    self.in_chapter_nav = attrs.get("aria-label") == "教材章節"
+                if tag == "a" and self.in_chapter_nav and attrs.get("href", "").startswith("#"):
+                    self.links.append(attrs["href"][1:])
+                if tag == "section" and "id" in attrs:
+                    self.sections.append(attrs["id"])
+
+            def handle_endtag(self, tag):
+                if tag == "nav":
+                    self.in_chapter_nav = False
+
+        parser = ChapterParser()
+        parser.feed(PAGE.read_text(encoding="utf-8"))
+        self.assertIn("realtime", parser.links)
+        self.assertEqual(parser.links, [part for part in parser.sections if part != "extension"])
+
     def test_telemetry_and_filter(self):
         status, body = self.get("/api/v1/telemetry?device=AHU-02")
         self.assertEqual(status, 200)
