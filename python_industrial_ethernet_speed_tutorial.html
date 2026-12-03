@@ -108,7 +108,7 @@ def main() -&gt; None:
 if __name__ == &quot;__main__&quot;:
     main()</code></pre></details><h3>原始規格與實務文件</h3><ul><li><a href="https://standards.ieee.org/ieee/802.3/12400/">IEEE 802.3 Ethernet</a> · <a href="https://www.ieee802.org/3/cg/public/Nov2018/xu_3cg_01b_1118.pdf">IEEE 802.3 工作小組：frame/preamble/IPG 示意</a> · <a href="https://www.juniper.net/documentation/us/en/software/junos/interfaces-security-devices/topics/topic-map/security-interface-configuring-ethernet-interfaces.html">Juniper：frame 長度</a></li><li><a href="https://www.cisco.com/c/en/us/support/docs/switches/catalyst-9600-series-switches/217413-understand-why-fcs-errors-input-errors.html">Cisco：FCS、IFG 與實體介面注意事項</a> · <a href="https://www.modbus.org/file/secure/messagingimplementationguide.pdf">Modbus Organization：TCP/IP 實作指南</a></li><li><a href="https://www.rfc-editor.org/rfc/rfc791">IPv4 RFC 791</a> · <a href="https://www.rfc-editor.org/rfc/rfc9293">TCP RFC 9293</a> · <a href="https://www.rfc-editor.org/rfc/rfc768">UDP RFC 768</a></li></ul></section><footer><a href="#top">回頁首</a> · <a href="python_industrial_protocol_comparison_tutorial.html">回工業通訊比較教材</a></footer><!-- extension:start --><style>.ext-section .ext-diagram{margin:1rem 0;padding:.75rem;border:1px solid rgba(127,127,127,.3);border-radius:10px;background:transparent;color:inherit;overflow-x:auto;--dg-blue:#3b82f6;--dg-green:#2f9e5b;--dg-orange:#e07b1f;--dg-red:#d64545}.ext-diagram svg{display:block;width:100%;min-width:34rem;height:auto}.ext-section .ext-diagram figcaption{margin-top:.5rem;font-size:.95em;font-weight:400;color:inherit;line-height:1.65}.ext-diagram .dg-box{fill:rgba(127,127,127,.08)}.ext-diagram .dg-blue{stroke:var(--dg-blue);fill:rgba(59,130,246,.12)}.ext-diagram .dg-green{stroke:var(--dg-green);fill:rgba(47,158,91,.13)}.ext-diagram .dg-orange{stroke:var(--dg-orange);fill:rgba(224,123,31,.13)}.ext-diagram .dg-red{stroke:var(--dg-red);fill:rgba(214,69,69,.12)}.ext-diagram .dg-line-red{stroke:var(--dg-red)}.ext-diagram .dg-line-green{stroke:var(--dg-green)}.ext-diagram .dg-dash{stroke-dasharray:6 4}</style><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>前面計算了幀在線上的序列化時間。本節把它放回一次完整的 Modbus TCP 交易：當設備本身要幾毫秒才回應時，100 Mbps 換成 1 Gbps 能省下多少？</p><h3>架構圖與流程圖</h3><!-- diagram:start --><figure class="ext-diagram" id="diagram-1" data-kind="sequence"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 560" role="img" aria-labelledby="dg-ems-title dg-ems-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-ems-title">一次 Modbus TCP 讀取交易的時間預算序列圖</title>
-  <desc id="dg-ems-desc">對應延伸範例的 frame_bytes() 與 serialization_us()。Python 輪詢程式經過交換器 A、交換器 B 讀取電表。請求是 FC03 讀 10 個暫存器，乙太網路幀 70 位元組，線上另加前導碼與幀間隙 20 位元組；每台交換器轉送延遲假設 100 Mbps 為 5 微秒、1 Gbps 為 1 微秒，來回共經過 4 次。電表處理假設 4,000 微秒。回應幀 87 位元組。100 Mbps 時線上 15.76 微秒加交換器 20.0 微秒加設備 4,000 微秒，共 4.036 毫秒，線上時間只占 0.39%；1 Gbps 時線上 1.58 微秒加交換器 4.0 微秒加設備，共 4.006 毫秒，只快約 0.03 毫秒。60 台電表、每台 5 次交易，預算約 1.21 秒；現場量到 3 秒代表每筆約 10 毫秒，多出的時間在輪詢排程與設備，不在線路速率。</desc>
+  <desc id="dg-ems-desc">三段 store-and-forward 鏈路，去回各三段；每段從前導碼到 FCS，不把後續 IFG 計入。FC03 讀 10 個暫存器，MAC 請求與回應為 70、87 bytes。100M 三段序列化 41.52 微秒，加交換器處理 20 微秒及設備 4000 微秒，共 4.062 毫秒；1G 為 4.152、4、4000 微秒，共 4.008 毫秒。300 次依序約 1.22 秒。若一輪觀測為 3 秒，差額原因待以量測確認。</desc>
   <defs>
     <marker id="dg-ems-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -129,8 +129,12 @@ if __name__ == &quot;__main__&quot;:
   </g>
   <rect class="dg-orange" x="652" y="130" width="26" height="106" rx="3" stroke="#e07b1f" stroke-width="1.5" fill="none"/>
   <g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#dg-ems-arrow)">
-    <line x1="95" y1="118" x2="650" y2="118"/>
-    <line x1="652" y1="262" x2="97" y2="262"/>
+    <line x1="95" y1="118" x2="290" y2="118"/>
+    <line x1="290" y1="118" x2="480" y2="118"/>
+    <line x1="480" y1="118" x2="665" y2="118"/>
+    <line x1="665" y1="262" x2="480" y2="262"/>
+    <line x1="480" y1="262" x2="290" y2="262"/>
+    <line x1="290" y1="262" x2="95" y2="262"/>
   </g>
   <g stroke-width="1.5" fill="none">
     <rect class="dg-blue" x="20" y="320" width="350" height="100" rx="6" stroke="#3b82f6"/>
@@ -146,30 +150,30 @@ if __name__ == &quot;__main__&quot;:
     <text x="480" y="51" font-size="12">store-and-forward</text>
     <text x="665" y="33" font-weight="700">電表</text>
     <text x="665" y="51" font-size="12">Modbus TCP 伺服端</text>
-    <text x="372" y="106">FC03 讀 10 個暫存器：請求幀 70 B（線上 90 B）</text>
-    <text x="372" y="140" font-size="12">每台交換器轉送：100M 假設 5 µs、1G 假設 1 µs，來回共 4 次</text>
-    <text x="372" y="250">回應幀 87 B（線上 107 B）</text>
+    <text x="372" y="106">FC03 讀 10 個暫存器：請求幀 70 B（加前導碼／SFD 78 B）</text>
+    <text x="372" y="140" font-size="12">去回各三段；交換器額外處理共四次（不含序列化）</text>
+    <text x="372" y="250">回應幀 87 B（加前導碼／SFD 95 B）</text>
     <text x="372" y="284" font-size="12">MBAP 7 ＋ PDU 22 ＋ TCP 20 ＋ IP 20 ＋ 乙太網路標頭與 FCS 18</text>
     <text x="195" y="344" font-weight="700">100 Mbps</text>
-    <text x="195" y="368" font-size="12">線上 15.76 µs ＋ 交換器 20.0 µs ＋ 設備 4,000 µs</text>
-    <text x="195" y="390">＝ 4.036 ms</text>
-    <text x="195" y="410" font-size="12">線上時間只占 0.39%</text>
+    <text x="195" y="368" font-size="12">41.520 µs ＋ 20 µs ＋ 4,000 µs</text>
+    <text x="195" y="390">＝ 4.062 ms</text>
+    <text x="195" y="410" font-size="12">序列化時間占約 1.02%</text>
     <text x="565" y="344" font-weight="700">1 Gbps</text>
-    <text x="565" y="368" font-size="12">線上 1.58 µs ＋ 交換器 4.0 µs ＋ 設備 4,000 µs</text>
-    <text x="565" y="390">＝ 4.006 ms</text>
-    <text x="565" y="410" font-size="12">只快約 0.03 ms（0.75%）</text>
-    <text x="380" y="466" font-weight="700">放大到一輪：60 台 × 每台 5 次交易 × 4.03 ms ≈ 1.21 s</text>
-    <text x="380" y="492" font-size="12">現場量到 3 s，等於每筆約 10 ms；多出的 6 ms 來自輪詢排程、重建連線或閘道排隊</text>
-    <text x="380" y="514" font-size="12">換 Gigabit 只改變線上那幾微秒；要縮短一輪，先減少交易數，再平行連線</text>
-    <text x="380" y="534" font-size="12">交換器延遲與設備處理時間都是假設值，現場以封包時間戳或閘道日誌量測</text>
+    <text x="565" y="368" font-size="12">4.152 µs ＋ 4 µs ＋ 4,000 µs</text>
+    <text x="565" y="390">＝ 4.008 ms</text>
+    <text x="565" y="410" font-size="12">省約 0.053 ms（1.31%）</text>
+    <text x="380" y="466" font-weight="700">60 台 × 5 次 × 4.062 ms ≈ 1.22 s</text>
+    <text x="380" y="492" font-size="12">若一輪觀測為 3 s，平均 10 ms；約 5.94 ms 差額待定位</text>
+    <text x="380" y="514" font-size="12">先量測設備回應、固定等待、連線建立與閘道排隊</text>
+    <text x="380" y="534" font-size="12">單幀傳畢不計後續 IFG；排隊、傳播、重送未納入</text>
   </g>
   <g fill="currentColor" text-anchor="end" font-size="12">
     <text x="644" y="178" font-weight="700">設備處理 4,000 µs</text>
-    <text x="644" y="198">（假設值，占整筆 99% 以上）</text>
+    <text x="644" y="198">（假設值）</text>
   </g>
-</svg><figcaption><strong>序列圖｜一次 Modbus TCP 讀取交易的時間預算</strong>：對應延伸範例的 frame_bytes() 與 serialization_us()：請求與回應幀大小拆解、交換器轉送與設備處理三段時間，以及 100 Mbps 與 1 Gbps 的總時間對照。交換器延遲與設備處理時間是範例的假設值。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 640" role="img" aria-labelledby="dg-epf-title dg-epf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
+</svg><figcaption><strong>序列圖｜一次 Modbus TCP 讀取交易的時間預算</strong>：對應延伸範例的 frame_bytes() 與 serialization_us()：請求與回應幀大小拆解、額外交換器處理與設備回應時間，以及 100 Mbps 與 1 Gbps 的總時間對照。交換器延遲與設備處理時間是範例的假設值。</figcaption></figure><!-- diagram:end --><!-- diagram:start --><figure class="ext-diagram" id="diagram-2" data-kind="flow"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 640" role="img" aria-labelledby="dg-epf-title dg-epf-desc" font-family="system-ui, 'Noto Sans TC', sans-serif" font-size="13">
   <title id="dg-epf-title">Modbus TCP 輪詢太慢時的排查流程圖</title>
-  <desc id="dg-epf-desc">對應延伸章節的現場案例與 Modbus TCP 交易預算。先量測一輪實際時間與交易數：60 台電表、每台 5 個區塊共 300 次交易，一輪 3 秒。每筆實際時間等於一輪除以交易數，3 秒除以 300 是 10 毫秒，而交易預算只有 4.03 毫秒。若實際遠大於預算，先查輪詢程式與閘道：交易之間的固定等待、每次重建 TCP 連線、閘道排隊，修正後再往下。接著依點位表合併相鄰位址，單次 FC03 最多 125 個暫存器，每台 5 次交易降為 1 到 2 次。再判斷後端是否為 TCP 轉 RS-485 閘道：若是，序列匯流排一次只能處理一筆，平行連線無效，要改成分迴路或減少點數。否則依設備允許的連線數平行輪詢，例如每筆仍約 10 毫秒時，120 次交易分 2 組並行約 0.6 秒。最後把點位分成快慢群組，需量相關點每秒更新，電能累計與諧波改慢速群組，並重新量測驗收。換成 Gigabit 交換器不在這條路徑上。</desc>
+  <desc id="dg-epf-desc">對應延伸章節的現場案例與 Modbus TCP 交易預算。先量測一輪實際時間與交易數：60 台電表、每台 5 個區塊共 300 次交易，一輪 3 秒。每筆實際時間等於一輪除以交易數，3 秒除以 300 是 10 毫秒，而交易預算只有 約 4.062 毫秒。若實際遠大於預算，先查輪詢程式與閘道：交易之間的固定等待、每次重建 TCP 連線、閘道排隊，修正後再往下。接著依點位表合併相鄰位址，單次 FC03 最多 125 個暫存器，每台 5 次交易降為 1 到 2 次。再判斷後端是否為 TCP 轉 RS-485 閘道：若是，序列匯流排一次只能處理一筆，同一串列線路仍須排隊，要改成分迴路或減少點數。否則依設備允許的連線數平行輪詢，例如每筆仍約 10 毫秒時，120 次交易分 2 組並行約 0.6 秒。最後把點位分成快慢群組，需量相關點每秒更新，電能累計與諧波改慢速群組，並重新量測驗收。換速率前先用量測定位瓶頸。</desc>
   <defs>
     <marker id="dg-epf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
@@ -202,7 +206,7 @@ if __name__ == &quot;__main__&quot;:
     <text x="220" y="33" font-weight="700">量測一輪實際時間與交易數</text>
     <text x="220" y="52" font-size="12">例：60 台 × 5 區塊 = 300 次交易，一輪 3 s</text>
     <text x="220" y="108" font-weight="700">每筆實際時間 = 一輪 ÷ 交易數</text>
-    <text x="220" y="127" font-size="12">3 s ÷ 300 = 10 ms；交易預算只有 4.03 ms</text>
+    <text x="220" y="127" font-size="12">3 s ÷ 300 = 10 ms；模型約 4.062 ms</text>
     <text x="220" y="201">實際遠大於預算？</text>
     <text x="220" y="276" font-weight="700">依點位表合併相鄰位址</text>
     <text x="220" y="295" font-size="12">單次 FC03 最多 125 個暫存器；每台 5 次 → 1～2 次</text>
@@ -212,12 +216,12 @@ if __name__ == &quot;__main__&quot;:
     <text x="220" y="480" font-size="12">分 2 組並行 → 約 0.6 s</text>
     <text x="220" y="535" font-weight="700">快慢分組，重新量測驗收</text>
     <text x="220" y="554" font-size="12">需量相關點每秒更新；電能累計、諧波改慢速群組</text>
-    <text x="220" y="570" font-size="12">換 Gigabit 交換器不在這條路徑上</text>
+    <text x="220" y="570" font-size="12">換速率前先驗證瓶頸</text>
     <text x="602" y="174" font-weight="700">先查輪詢程式與閘道</text>
     <text x="602" y="196" font-size="12">交易之間的固定等待</text>
     <text x="602" y="214" font-size="12">每次輪詢都重建 TCP 連線、閘道排隊</text>
     <text x="602" y="232" font-size="12">修正後再往下</text>
-    <text x="602" y="350" font-weight="700">平行連線無效</text>
+    <text x="602" y="350" font-weight="700">同一串列線路仍須排隊</text>
     <text x="602" y="372" font-size="12">序列匯流排一次只能處理一筆</text>
     <text x="602" y="390" font-size="12">改分 RS-485 迴路，或減少點數</text>
   </g>
@@ -228,51 +232,46 @@ if __name__ == &quot;__main__&quot;:
     <text x="228" y="414">否</text>
   </g>
   <text x="380" y="616" fill="currentColor" text-anchor="middle" font-size="12">交易預算、10 ms 與 0.6 s 皆由範例常數與案例數字推算；現場以封包時間戳或閘道日誌為準。</text>
-</svg><figcaption><strong>流程圖｜輪詢太慢時的排查順序</strong>：對應延伸章節的現場案例：先用一輪時間 ÷ 交易數找出每筆實際時間，再依序處理排程等待、合併讀取、平行連線與快慢分組；TCP→RS-485 閘道後端是序列匯流排，平行連線無效。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：Modbus TCP 交易時間預算</h3><p>依 Modbus TCP 的 MBAP、TCP/IP 與乙太網路開銷計算請求與回應幀大小，再分別計算 100 Mbps 與 1 Gbps 的序列化時間，加上交換器轉送與設備回應時間（皆為假設值），觀察各段所占比例。</p><p><a class="button" download href="extensions/python_industrial_ethernet_speed_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;Modbus TCP 輪詢時間預算：100 Mbps 與 1 Gbps 的差異在哪裡（標準函式庫）。
-
-一次交易 = 請求在線上的序列化時間 + 交換器轉送 + 設備處理時間 + 回應序列化時間。
-乙太網路每幀還有前導碼／SFD 8 bytes 與幀間隙 12 bytes，最小幀 64 bytes（含 FCS）。
-&quot;&quot;&quot;
-ETH_OVERHEAD = 14 + 4            # MAC 標頭＋FCS
-WIRE_EXTRA = 8 + 12              # 前導碼/SFD＋幀間隙
-IP_TCP = 20 + 20
+</svg><figcaption><strong>流程圖｜輪詢太慢時的排查順序</strong>：對應延伸章節的現場案例：先用一輪時間 ÷ 交易數找出每筆實際時間，再依序處理排程等待、合併讀取、平行連線與快慢分組；TCP→RS-485 閘道後端是序列匯流排，同一後端匯流排的交易仍須序列化。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：Modbus TCP 交易時間預算</h3><p>依 Modbus TCP 的 MBAP、TCP/IP 與乙太網路開銷計算請求與回應幀大小，對三段鏈路分別計算 100 Mbps 與 1 Gbps 的來回序列化，再加交換器額外處理與設備回應時間（皆為假設值），觀察各段所占比例。</p><p><a class="button" download href="extensions/python_industrial_ethernet_speed_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;三段 store-and-forward 鏈路的 Modbus TCP 交易預算；純離線算例。&quot;&quot;&quot;
+ETH_OVERHEAD = 14 + 4  # MAC 標頭與 FCS
+PREAMBLE_SFD = 8       # 單幀傳畢時間不計後續 IFG
+IP_TCP = 20 + 20       # IPv4、TCP 皆無選項
 MBAP = 7
 
 
 def frame_bytes(pdu_len):
-    payload = IP_TCP + MBAP + pdu_len
-    frame = max(64, payload + ETH_OVERHEAD)
-    return frame, frame + WIRE_EXTRA
+    return max(64, ETH_OVERHEAD + IP_TCP + MBAP + pdu_len)
 
 
-def serialization_us(wire_bytes, mbps):
-    return wire_bytes * 8 / mbps
+def serialization_us(frame, mbps):
+    return (frame + PREAMBLE_SFD) * 8 / mbps
+
+
+def transaction_us(registers, mbps, *, device_us=4000.0):
+    request = frame_bytes(5)  # FC03：功能碼 1＋起始位址 2＋數量 2
+    response = frame_bytes(2 + registers * 2)
+    # PLC/輪詢端—交換器 A—交換器 B—電表：去回各三段。
+    wire = 3 * (serialization_us(request, mbps) + serialization_us(response, mbps))
+    # 只計收完該幀至開始轉送的額外處理，避免重複計入鏈路序列化。
+    switch = 2 * 2 * {100: 5.0, 1000: 1.0}[mbps]
+    return wire, switch, wire + switch + device_us
 
 
 if __name__ == &quot;__main__&quot;:
-    req_pdu = 5                                  # FC03：功能碼 1＋起始位址 2＋數量 2
     for regs in (10, 125):
-        resp_pdu = 2 + regs * 2                  # 功能碼＋位元組數＋資料
-        rq, rq_wire = frame_bytes(req_pdu)
-        rs, rs_wire = frame_bytes(resp_pdu)
-        print(f&quot;讀 {regs} 個暫存器：請求幀 {rq} B，回應幀 {rs} B（線上另加 20 B）&quot;)
+        print(f&quot;讀 {regs} 個暫存器：請求幀 {frame_bytes(5)} B，回應幀 {frame_bytes(2 + 2 * regs)} B&quot;)
         for mbps in (100, 1000):
-            wire = serialization_us(rq_wire, mbps) + serialization_us(rs_wire, mbps)
-            switch = 2 * 2 * 5.0 if mbps == 100 else 2 * 2 * 1.0   # 兩台交換器、來回，假設轉送延遲
-            device = 4000.0                       # 假設設備回應 4 ms
-            total = wire + switch + device
-            print(f&quot;  {mbps:&gt;4} Mbps：線上 {wire:6.2f} µs＋交換器 {switch:4.1f} µs＋設備 {device:.0f} µs&quot;
-                  f&quot; = {total / 1000:.3f} ms（線上時間占 {wire / total:.2%}）&quot;)
-    devices, per_tx_ms = 60, 4.03
-    print(f&quot;\n{devices} 台電表依序輪詢、每台一次交易約 {per_tx_ms} ms：一輪 {devices * per_tx_ms / 1000:.2f} s&quot;)
-    print(&quot;升級 1 Gbps 幾乎不改變這個數字；要縮短輪詢週期，應合併讀取範圍、平行連線或減少點數。&quot;)
-</code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>讀 10 個暫存器：請求幀 70 B，回應幀 87 B（線上另加 20 B）
-   100 Mbps：線上  15.76 µs＋交換器 20.0 µs＋設備 4000 µs = 4.036 ms（線上時間占 0.39%）
-  1000 Mbps：線上   1.58 µs＋交換器  4.0 µs＋設備 4000 µs = 4.006 ms（線上時間占 0.04%）
-讀 125 個暫存器：請求幀 70 B，回應幀 317 B（線上另加 20 B）
-   100 Mbps：線上  34.16 µs＋交換器 20.0 µs＋設備 4000 µs = 4.054 ms（線上時間占 0.84%）
-  1000 Mbps：線上   3.42 µs＋交換器  4.0 µs＋設備 4000 µs = 4.007 ms（線上時間占 0.09%）
-
-60 台電表依序輪詢、每台一次交易約 4.03 ms：一輪 0.24 s
-升級 1 Gbps 幾乎不改變這個數字；要縮短輪詢週期，應合併讀取範圍、平行連線或減少點數。</code></pre><h3>工程現場案例：電表輪詢一輪要 3 秒，升級 Gigabit 交換器沒有改善</h3><p>某大樓 60 台多功能電表以 Modbus TCP 輪詢，每台讀 5 個區塊，一輪約 3 秒，無法滿足 1 秒更新的需量控制。業主把交換器全換成 Gigabit，結果幾乎沒變。範例顯示，設備回應 4 ms 時線上時間只占 0.4%，交換器速度不是瓶頸。</p><p>實際改善方式是：把分散的 5 個區塊依點位表重新排列成 1～2 次連續讀取（單次最多 125 個暫存器）、對不同電表開平行連線，並把不需要每秒更新的點（電能累計、諧波）改成較慢的輪詢群組。調整後一輪降到 0.6 秒。</p><ol><li>用封包擷取或閘道器日誌量測每台設備的實際回應時間，而不是假設。</li><li>統計每台設備每輪的交易數，合併相鄰位址的讀取。</li><li>確認設備允許的同時連線數，再決定平行輪詢的程度。</li><li>依控制需求把點位分成快速與慢速群組，各自設定輪詢週期。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>現場層可留意 IEEE 802.3cg 定義的 10BASE-T1L 單對線乙太網路：10 Mbps、單對雙絞線、最長約 1,000 m，可同時供電，並有本質安全版本（Ethernet-APL）。它用來取代 4–20 mA 或 RS-485 到現場儀表的最後一段，而不是追求高頻寬。 <a href="https://standards.ieee.org/ieee/802.3cg/7308/">來源：IEEE 802.3cg-2019</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>讀 10 個暫存器的回應幀為什麼是 87 bytes？請拆解。</p><details><summary>看解答</summary><p>PDU：功能碼 1＋位元組數 1＋資料 20 = 22；MBAP 7；TCP 20；IP 20；乙太網路標頭 14；FCS 4。合計 22 + 7 + 20 + 20 + 14 + 4 = 87 bytes。</p></details></li><li><p>若設備回應時間是 50 µs（例如高速 I/O 模組），1 Gbps 相對 100 Mbps 能省多少比例？</p><details><summary>看解答</summary><p>把 device 改成 50 後重新計算：100 Mbps 約 15.8 + 20 + 50 = 85.8 µs，1 Gbps 約 1.6 + 4 + 50 = 55.6 µs，縮短約 35%。設備越快，網路速度的影響越明顯。</p></details></li><li><p>請求幀計算出 70 bytes，為什麼程式裡還有 max(64, …)？</p><details><summary>看解答</summary><p>乙太網路規定最小幀長為 64 bytes（含 FCS），不足時要補零。Modbus TCP 請求剛好超過，但像 ARP 或很短的封包就會被補到 64 bytes。</p></details></li><li><p>把 60 台電表改成每台開一條連線、同時輪詢 10 台，一輪時間大約是多少？</p><details><summary>看解答</summary><p>理想情況下 60 ÷ 10 = 6 批，每批約 4.03 ms，一輪約 24 ms 加上排程開銷。實際上會受閘道器處理能力、設備同時連線上限與 RS-485 後端（若是 TCP 轉 RTU 閘道器，後端仍是序列匯流排）限制。</p></details></li><li><p>案例中一輪量到約 3 秒，但依範例的交易預算，60 台 × 每台 5 次 × 4.03 ms 只有 1.21 s。每筆交易實際花多少時間？合併成每台 2 次、再分 2 組並行後，一輪大約多久？</p><details><summary>看解答</summary><p>3 s ÷ 300 次 = 10 ms／筆，比預算多約 6 ms。這段多出來的時間不在線路上（1 Gbps 只省 0.03 ms），常見來源是輪詢程式在交易之間的固定等待、每次輪詢都重建 TCP 連線，或閘道內部排隊；要用封包時間戳或閘道日誌確認。</p><p>若每筆仍約 10 ms：60 × 2 = 120 次 × 10 ms = 1.2 s，分 2 組並行約 0.6 s，正好對應案例調整後的結果。若先把每筆時間壓回 4.03 ms，同樣 120 次依序輪詢只要約 0.48 s，連平行都不需要；排程問題沒解決前，平行連線只是在掩蓋它。</p></details></li></ol></section><!-- extension:end -->
+            wire, switch, total = transaction_us(regs, mbps)
+            print(f&quot;  {mbps:&gt;4} Mbps：三段來回序列化 {wire:6.3f} µs＋交換器 {switch:4.1f} µs＋設備 4000 µs&quot;
+                  f&quot; = {total / 1000:.3f} ms（序列化占 {wire / total:.2%}）&quot;)
+    print(f&quot;60 台 × 5 次依序交易：100M 的模型預算約 {60 * 5 * transaction_us(10, 100)[2] / 1e6:.2f} s&quot;)
+    print(&quot;不含排隊、傳播、重送及額外 TCP 流量；現場用相同邊界的時間戳驗證。&quot;)
+</code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>讀 10 個暫存器：請求幀 70 B，回應幀 87 B
+   100 Mbps：三段來回序列化 41.520 µs＋交換器 20.0 µs＋設備 4000 µs = 4.062 ms（序列化占 1.02%）
+  1000 Mbps：三段來回序列化  4.152 µs＋交換器  4.0 µs＋設備 4000 µs = 4.008 ms（序列化占 0.10%）
+讀 125 個暫存器：請求幀 70 B，回應幀 317 B
+   100 Mbps：三段來回序列化 96.720 µs＋交換器 20.0 µs＋設備 4000 µs = 4.117 ms（序列化占 2.35%）
+  1000 Mbps：三段來回序列化  9.672 µs＋交換器  4.0 µs＋設備 4000 µs = 4.014 ms（序列化占 0.24%）
+60 台 × 5 次依序交易：100M 的模型預算約 1.22 s
+不含排隊、傳播、重送及額外 TCP 流量；現場用相同邊界的時間戳驗證。</code></pre><h3>工程現場案例：合成案例：電表輪詢一輪要 3 秒，先定位延遲</h3><p>某大樓 60 台多功能電表以 Modbus TCP 輪詢，每台讀 5 個區塊，一輪約 3 秒，無法滿足 1 秒更新的需量控制。把 3 秒當作情境輸入，並非實測紀錄。設備回應假設為 4 ms 時，升級三段鏈路與交換器在模型中只省約 0.053 ms／筆。模型與觀測的差額還要量測才能歸因。</p><p>可先嘗試：把分散的 5 個區塊依點位表重新排列成 1～2 次連續讀取（單次最多 125 個暫存器）、對不同電表開平行連線，並把不需要每秒更新的點（電能累計、諧波）改成較慢的輪詢群組。理想並行模型估算約 0.6 秒，不能當作現場結果。</p><ol><li>用封包擷取或閘道器日誌量測每台設備的實際回應時間，而不是假設。</li><li>統計每台設備每輪的交易數，合併相鄰位址的讀取。</li><li>確認設備允許的同時連線數，再決定平行輪詢的程度。</li><li>依控制需求把點位分成快速與慢速群組，各自設定輪詢週期。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>現場層可留意 IEEE 802.3cg 定義的 10BASE-T1L 單對線乙太網路：10 Mbps、單對雙絞線、最長約 1,000 m，可同時供電，並有本質安全版本（Ethernet-APL）。它用來取代 4–20 mA 或 RS-485 到現場儀表的最後一段，而不是追求高頻寬。 <a href="https://standards.ieee.org/ieee/802.3cg/7308/">來源：IEEE 802.3cg-2019</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>讀 10 個暫存器的回應幀為什麼是 87 bytes？請拆解。</p><details><summary>看解答</summary><p>PDU：功能碼 1＋位元組數 1＋資料 20 = 22；MBAP 7；TCP 20；IP 20；乙太網路標頭 14；FCS 4。合計 22 + 7 + 20 + 20 + 14 + 4 = 87 bytes。</p></details></li><li><p>若設備回應時間是 50 µs（例如高速 I/O 模組），1 Gbps 相對 100 Mbps 能省多少比例？</p><details><summary>看解答</summary><p>用 transaction_us 的 device_us=50 重新計算：100 Mbps 約 41.52 + 20 + 50 = 111.52 µs，1 Gbps 約 4.152 + 4 + 50 = 58.152 µs，縮短約 47.86%。設備越快，網路速度的影響越明顯。</p></details></li><li><p>請求幀計算出 70 bytes，為什麼程式裡還有 max(64, …)？</p><details><summary>看解答</summary><p>乙太網路規定最小幀長為 64 bytes（含 FCS），不足時要補零。Modbus TCP 請求剛好超過，但像 ARP 或很短的封包就會被補到 64 bytes。</p></details></li><li><p>把 60 台電表改成每台開一條連線、同時輪詢 10 台，一輪時間大約是多少？</p><details><summary>看解答</summary><p>理想情況下 60 ÷ 10 = 6 批，每批約 4.062 ms，一輪約 24 ms 加上排程開銷。實際上會受閘道器處理能力、設備同時連線上限與 RS-485 後端（若是 TCP 轉 RTU 閘道器，後端仍是序列匯流排）限制。</p></details></li><li><p>案例中一輪量到約 3 秒，但依範例的交易預算，60 台 × 每台 5 次 × 4.062 ms 只有 1.22 s。每筆交易實際花多少時間？合併成每台 2 次、再分 2 組並行後，一輪大約多久？</p><details><summary>看解答</summary><p>3 s ÷ 300 次 = 10 ms／筆，比預算多約 5.94 ms。不能從總時間反推原因；需排查輪詢程式在交易之間的固定等待、每次輪詢都重建 TCP 連線，或閘道內部排隊；要用封包時間戳或閘道日誌確認。</p><p>若每筆仍約 10 ms：60 × 2 = 120 次 × 10 ms = 1.2 s，分 2 組並行約 0.6 s，是假設能充分並行的估算。若先把每筆時間壓回 4.062 ms，同樣 120 次依序輪詢約 0.49 s，連平行都不需要；排程問題沒解決前，平行連線只是在掩蓋它。</p></details></li></ol></section><!-- extension:end -->
 </main></body></html>

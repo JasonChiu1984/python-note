@@ -147,3 +147,24 @@ def test_interactive_lab_extensions_remain_retired():
         assert 'id="extension"' not in page, name
         assert "<!-- extension:start -->" not in page, name
         assert "<!-- extension:end -->" not in page, name
+
+
+def test_modbus_budget_uses_three_links_and_no_trailing_ifg():
+    from math import isclose
+    from runpy import run_path
+    from xml.etree import ElementTree
+
+    folder = ROOT / "extensions" / "python_industrial_ethernet_speed_tutorial"
+    budget = run_path(str(folder / "example.py"))
+    assert budget["frame_bytes"](5) == 70
+    assert budget["frame_bytes"](22) == 87
+    assert budget["serialization_us"](70, 100) == 6.24
+    for speed, expected in [(100, (41.52, 20, 4061.52)), (1000, (4.152, 4, 4008.152))]:
+        assert all(isclose(a, b) for a, b in zip(budget["transaction_us"](10, speed), expected))
+    svg = ElementTree.parse(folder / "diagram-modbus-sequence.svg")
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    lines = svg.findall(".//s:g[@marker-end]/s:line", ns)
+    assert [(n.get("x1"), n.get("x2")) for n in lines] == [
+        ("95", "290"), ("290", "480"), ("480", "665"),
+        ("665", "480"), ("480", "290"), ("290", "95"),
+    ]
