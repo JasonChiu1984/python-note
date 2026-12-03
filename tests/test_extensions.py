@@ -168,3 +168,29 @@ def test_modbus_budget_uses_three_links_and_no_trailing_ifg():
         ("95", "290"), ("290", "480"), ("480", "665"),
         ("665", "480"), ("480", "290"), ("290", "95"),
     ]
+
+
+def test_flowmeter_conversion_rejects_invalid_signal_and_span():
+    import runpy
+
+    m = runpy.run_path(str(ROOT / "extensions/python_flowmeter_calculation_tutorial/example.py"))
+    for name in ("ma_to_flow_linear", "ma_to_flow_dp"):
+        convert = m[name]
+        for ma in (float("nan"), float("inf"), -float("inf")):
+            try:
+                convert(ma, 100)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{name}: accepted invalid current {ma}")
+        for span in (float("nan"), float("inf"), -float("inf"), 0, -100):
+            try:
+                convert(12, span)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"{name}: accepted invalid span {span}")
+    assert m["ma_to_flow_linear"](4, 100) == 0
+    assert m["ma_to_flow_linear"](8, 100) == 25
+    assert m["ma_to_flow_dp"](4.04, 100) == 0
+    assert m["ma_to_flow_dp"](8, 100) == 50

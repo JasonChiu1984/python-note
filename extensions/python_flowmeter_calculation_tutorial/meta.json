@@ -1,10 +1,10 @@
 {
  "lang": "zh",
  "python": "3.13",
- "checked": "2026-11-28",
+ "checked": "2026-12-03",
  "intro": "本節補上三個現場最常踩的雷：4–20 mA 斷線與飽和怎麼判斷、差壓式流量計為什麼要設小流量切除，以及 16 位元脈衝累計器溢位時怎麼算增量。",
  "example_title": "mA 訊號判讀、開方切除與脈衝溢位",
- "example_desc": "check_ma() 依 NAMUR NE43 把電流分成正常、超出量測範圍與故障三類；ma_to_flow_dp() 示範差壓訊號開方後零點附近被放大的現象，並在開方前做包含等號的小流量切除；pulse_delta() 處理 65535 → 0 的計數器回捲。",
+ "example_desc": "check_ma() 先拒絕 NaN 與無限值，再依此範例的 NAMUR NE43 門檻判讀；兩種計算法都要求滿量程是有限正數，缺值不要用 0 代替。ma_to_flow_dp() 示範差壓訊號開方後零點附近被放大的現象，並在開方前做包含等號的小流量切除；pulse_delta() 處理 65535 → 0 的計數器回捲。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "夜間無流量，冰水流量卻顯示 5 m³/h",
@@ -20,6 +20,10 @@
   ]
  },
  "updates": [
+  {
+   "text": "資料品質檢查和設備回報的故障電流不同。NaN 不是實測值；不先檢查就直接做 max(0, 比例)，本例會把 NaN 誤判為 0。無效資料應保留暫缺／品質不良的狀態，不得拿去積分或當作無流量。",
+   "sources": [{"title": "Python：math.isfinite()", "url": "https://docs.python.org/3/library/math.html#math.isfinite"}]
+  },
   {
    "text": "NAMUR NE43 的電流分區是業界通用建議：3.8–20.5 mA 為量測資訊（其中 3.8–4 mA 與 20–20.5 mA 代表飽和），≤3.6 mA 或 ≥21.0 mA 為故障資訊。實際切換點以變送器手冊為準，部分廠牌可設定故障時輸出高或低電流。",
    "sources": [
@@ -70,7 +74,7 @@
    "kind": "flow",
    "title": "4–20 mA 判讀、差壓開方與小流量切除",
    "file": "diagram-ma-flow.svg",
-   "caption": "對應延伸範例的 check_ma()、ma_to_flow_linear() 與 ma_to_flow_dp()：先判斷故障與飽和，再依點位表決定是否開方；切除在開方前以差壓比較，等於或低於 5% 流量（0.25% 差壓）回傳 0。圖中數字都是範例實際輸出。"
+   "caption": "對應延伸範例的 check_ma()、ma_to_flow_linear() 與 ma_to_flow_dp()：先確認電流與量程有效，再判斷現場電流狀態、依點位表決定是否開方；切除在開方前以差壓比較，等於或低於 5% 流量（0.25% 差壓）回傳 0。圖中數字都是範例實際輸出。"
   },
   {
    "kind": "architecture",

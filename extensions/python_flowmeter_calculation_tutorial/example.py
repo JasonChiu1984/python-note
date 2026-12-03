@@ -5,6 +5,8 @@ from fractions import Fraction
 
 def check_ma(ma):
     """NAMUR NE43：3.8–20.5 mA 為量測範圍；≤3.6 或 ≥21 mA 為故障訊號；其間為超出量測範圍。"""
+    if not math.isfinite(ma):
+        raise ValueError("電流須為有限值；遺失或無效讀值不得當作零流量")
     if ma <= 3.6 or ma >= 21.0:
         raise ValueError(f"{ma} mA 為故障訊號（斷線、短路或變送器自診斷告警）")
     if ma < 3.8 or ma > 20.5:
@@ -13,15 +15,20 @@ def check_ma(ma):
 
 def ma_to_flow_linear(ma, span):
     check_ma(ma)
+    check_span(span)
     pct = max(0.0, (ma - 4) / 16)
     return pct * span
+
+
+def check_span(span):
+    if not math.isfinite(span) or span <= 0:
+        raise ValueError("滿量程須為有限值且大於零")
 
 
 def ma_to_flow_dp(ma, span, cutoff_pct=0.05):
     """差壓式未線性化：流量 ∝ √差壓。等於或低於切除點時歸零，避免零點雜訊被開方放大。"""
     check_ma(ma)
-    if not math.isfinite(ma) or not math.isfinite(span) or span <= 0:
-        raise ValueError("電流與滿量程須為有限值，且滿量程須大於零")
+    check_span(span)
     if not 0 <= cutoff_pct <= 1:
         raise ValueError("切除比例須介於 0 與 1（含端點）")
     # Compare decimal readings exactly in the DP domain, before taking sqrt.
