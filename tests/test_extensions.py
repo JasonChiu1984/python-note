@@ -194,3 +194,15 @@ def test_flowmeter_conversion_rejects_invalid_signal_and_span():
     assert m["ma_to_flow_linear"](8, 100) == 25
     assert m["ma_to_flow_dp"](4.04, 100) == 0
     assert m["ma_to_flow_dp"](8, 100) == 50
+
+
+def test_chiller_cube_law_diagram_does_not_imply_a_power_limit():
+    from xml.etree import ElementTree
+
+    source = ROOT / "extensions/python_chiller_efficiency_tutorial"
+    figure = ElementTree.parse(source / "diagram-boundary-architecture.svg")
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    labels = [node.text or "" for node in figure.findall(".//svg:text", ns)]
+    pump_label = next(label for label in labels if "流量 70.7 L/s" in label)
+    assert "冰水泵約 71.8 kW" in pump_label
+    assert "≤" not in pump_label and "上限" not in pump_label
