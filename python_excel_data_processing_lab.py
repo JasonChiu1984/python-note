@@ -2,7 +2,6 @@
 from argparse import ArgumentParser
 from collections import defaultdict
 from datetime import datetime
-from math import isfinite
 from statistics import mean
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -26,7 +25,8 @@ def summarize(rows):
     rejected = 0
     for _, equipment, value, measured_at in rows:
         key = equipment.strip().upper() if isinstance(equipment, str) else ""
-        if (not key or type(value) not in (int, float) or not isfinite(value)
+        # 直接比範圍：不把大整數轉成 float，NaN 與無限大也無法通過。
+        if (not key or type(value) not in (int, float)
                 or not -40 <= value <= 100 or not isinstance(measured_at, datetime)):
             rejected += 1
             continue
@@ -125,10 +125,13 @@ def read_and_check(path: Path) -> list[tuple]:
         assert analysis.tables["HvAcSummary"].ref == "A1:E4"
         assert analysis["C2"].number_format == "0.00"
         dirty = (("004", " ahu-01 ", 24.5, ROWS[0][3]),
-                 ("005", "AHU-01", "25.5", ROWS[0][3]))
+                 ("005", "AHU-01", "25.5", ROWS[0][3]),
+                 ("006", "AHU-01", 10**400, ROWS[0][3]),
+                 ("007", "AHU-01", float("nan"), ROWS[0][3]),
+                 ("008", "AHU-01", float("inf"), ROWS[0][3]))
         dirty_summary, dirty_count = summarize((*ROWS, *dirty))
         assert dirty_summary[0] == ("AHU-01", 2, 23.5, 24.5, 1)
-        assert dirty_count == 1
+        assert dirty_count == 4
         return actual
     finally:
         wb.close()
