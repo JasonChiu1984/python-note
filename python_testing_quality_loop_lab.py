@@ -20,11 +20,12 @@ class Reading:
 
 def exceeds(reading: Reading, threshold: float) -> bool:
     """Only finite, valid readings can trigger; equality raises an alert."""
-    return (
-        reading.quality == "good"
-        and math.isfinite(reading.celsius)
-        and reading.celsius >= threshold
-    )
+    if reading.quality != "good" or type(reading.celsius) not in (int, float):
+        return False
+    try:
+        return math.isfinite(reading.celsius) and reading.celsius >= threshold
+    except OverflowError:
+        return False  # A huge int is not a representable sensor reading.
 
 
 def process(reading, threshold, publish):
@@ -37,7 +38,18 @@ def process(reading, threshold, publish):
 
 def from_file(source, threshold, publish):
     raw = json.loads(source.read_text(encoding="utf-8"))
-    return process(Reading(**raw), threshold, publish)
+    reading = Reading(**raw)
+    if not isinstance(reading.sensor, str) or not reading.sensor.strip():
+        raise ValueError("sensor must be a non-blank string")
+    if not isinstance(reading.quality, str):
+        raise ValueError("quality must be a string")
+    if type(reading.celsius) not in (int, float):
+        raise ValueError("celsius must be a JSON number, not a boolean or string")
+    try:
+        float(reading.celsius)  # Validate representability without rounding the stored value.
+    except OverflowError as exc:
+        raise ValueError("celsius exceeds the supported numeric range") from exc
+    return process(reading, threshold, publish)
 
 
 def cli():
@@ -61,6 +73,7 @@ class QualityLoopTests(unittest.TestCase):
             ("above", 30.01, "good", True),
             ("stale", 90.0, "stale", False),
             ("not-finite", float("nan"), "good", False),
+            ("huge-integer", 10**400, "good", False),
         ]
         for name, value, quality, expected in cases:
             with self.subTest(name=name):
@@ -76,6 +89,7 @@ class QualityLoopTests(unittest.TestCase):
     def test_invalid_input_never_publishes(self):
         publish = Mock()
         self.assertFalse(process(Reading("T10", 99.0, "stale"), 30.0, publish))
+        self.assertFalse(process(Reading("T10", True), 0.0, publish))
         publish.assert_not_called()
 
     def test_utf8_integration(self):
@@ -99,6 +113,27 @@ class QualityLoopTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertEqual(result.stdout, "")
             self.assertIn("input error:", result.stderr)
+
+    def test_cli_rejects_malformed_readings(self):
+        cases = [
+            {"sensor": "T10", "celsius": True},
+            {"sensor": "T10", "celsius": "31"},
+            {"sensor": "T10", "celsius": 10**400},
+            {"sensor": None, "celsius": 31},
+            {"sensor": "   ", "celsius": 31},
+            {"sensor": "T10", "celsius": 31, "quality": True},
+        ]
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "reading.json"
+            command = [sys.executable, str(Path(__file__).resolve()), str(source), "--threshold", "0"]
+            for index, payload in enumerate(cases):
+                with self.subTest(case=index):
+                    source.write_text(json.dumps(payload), encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("input error:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
     def test_mutant_demonstrates_missing_assertion(self):
         # The wrong '>' would still cover the equality line, but gives the wrong result.
