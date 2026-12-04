@@ -121,6 +121,8 @@ class IndustrialGateway:
     def _read_point(self, point: GatewayPoint) -> PointReading:
         if point.function_code != 3 or point.register_type != "holding":
             raise GatewayError("sample supports FC03 holding register reads")
+        if point.data_type not in ("float32", "bool", "uint16"):
+            raise GatewayError(f"Unsupported Modbus data_type: {point.data_type!r}")
         count = 2 if point.data_type == "float32" else 1
         words = self.device.read_holding_registers(point.modbus_register, count, self.timeout_seconds)
         value: float | int | bool
@@ -130,7 +132,7 @@ class IndustrialGateway:
                 raise GatewayError("invalid float reading")
         elif point.data_type == "bool":
             value = bool(words[0])
-        else:
+        else:  # Explicit uint16; preserve the sample's integer scaling rule.
             value = int(words[0] * point.scale)
         # FC03 returns a value, not the timestamp when the PLC measured it.
         return PointReading(point.point_id, value, point.unit, "GOOD", None)

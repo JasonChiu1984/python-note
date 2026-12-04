@@ -39,6 +39,29 @@ class IndustrialGatewayTests(unittest.TestCase):
                 self.assertEqual(alarms[0].severity, "critical")
                 self.assertIn("word_order", alarms[0].message)
 
+    def test_unknown_data_type_fails_before_reading(self) -> None:
+        for invalid in ("flota32", "int16", "uint32", ""):
+            with self.subTest(data_type=invalid):
+                point = replace(default_points()[0], data_type=invalid, scale=1.0)
+                device = Mock(spec=MockModbusDevice)
+                device.read_holding_registers.return_value = [0x41D0]
+                readings, alarms = IndustrialGateway([point], device).poll_once()
+                device.read_holding_registers.assert_not_called()
+                self.assertEqual(readings[0].quality, "FAIL_SAFE")
+                self.assertEqual(readings[0].value, point.fail_safe_value)
+                self.assertIn("data_type", alarms[0].message)
+
+    def test_explicit_uint16_keeps_integer_reading(self) -> None:
+        point = replace(default_points()[0], data_type="uint16", scale=0.5)
+        device = Mock(spec=MockModbusDevice)
+        device.read_holding_registers.return_value = [120]
+        readings, alarms = IndustrialGateway([point], device).poll_once()
+        device.read_holding_registers.assert_called_once_with(point.modbus_register, 1, 2.0)
+        self.assertEqual(readings[0].quality, "GOOD")
+        self.assertIs(type(readings[0].value), int)
+        self.assertEqual(readings[0].value, 60)
+        self.assertEqual(alarms, [])
+
     def test_poll_once_builds_good_readings(self) -> None:
         high, low = encode_float32_words(42.5)
         gateway = IndustrialGateway(default_points(), MockModbusDevice({1: high, 2: low, 11: 1}))

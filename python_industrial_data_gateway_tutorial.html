@@ -348,6 +348,8 @@ mokutil --sb-state</code></pre>
 <h3>RTU 和 TCP 的封裝不同，PDU 的功能碼相同</h3>
 <ul><li><strong>RTU：</strong>裝置位址＋PDU＋CRC；現場常見兩線 RS-485，總線拓樸、末端終端和鮑率／同位元須一致。同一半雙工區段由單一採集發起端序列化請求。</li><li><strong>TCP：</strong>MBAP 的 Transaction ID、Protocol ID、Length、Unit ID ＋ PDU；TCP 不帶 RTU CRC。TCP 串流到貨邊界不等於訊框邊界，使用支援完整封裝的 client；RTU 橋接器上的 Unit ID 對應下游站號，直連設備則查原廠。</li><li><strong>只讀試算：</strong>若點表規定 Holding Register 標籤 40001 對應線上位址 0，以 FC03 讀；Input Register 則用 FC04。用設備手冊核對，不要把畫面上的 40001 原封不動當線上位址。原始 <code>0x00F3</code>（243）乘 0.1 得 24.3 °C；點表若是 signed int16，<code>0xFF9C</code>＝−100，再乘 0.1 得 −10.0 °C。</li><li><strong>多字資料：</strong>一個暫存器兩個 byte 的傳輸順序和多暫存器的 word order 是兩件事；浮點格式與高低 word 依設備點表，以兩組已知正／負值驗證。不要跨設備假定字序。</li></ul>
 <p>容量用<strong>線上傳輸＋站間空檔＋設備回應＋重試</strong>估。合成例：20 站、一次成功讀取含空檔平均 40 ms，一輪約 0.80 s；若一站首、次嘗試各佔 300 ms，一輪至少 19×40＋2×300＝1,360 ms，還沒加入 backoff。因此「1 秒全掃」要按實測與失效情境驗收。TCP 轉 RTU 並不讓同一總線同時處理多筆。</p>
+<p><strong>範例型別：</strong>只接受 <code>float32</code>、<code>bool</code> 和 <code>uint16</code>；上面的 signed int16 是協定換算說明，不是這支範例可選的型別。40011 的回授從單一暫存器轉成 <code>bool</code>。若型別拼錯，跳過該點的讀取並標記 <code>FAIL_SAFE</code>，不把第一個字當整數發布。</p>
+<p><strong>字序驗收：</strong>同一組合成原始字 <code>0x41D0／0x4230</code>，以高字在前解得 26.03 °C，以低字在前解得 44.06 °C；兩個數值都可能合理。請用設備手冊的已知向量或同時量測的參考值核對，不靠溫度範圍猜字序。</p>
 <p><a href="https://www.modbus.org/modbus-specifications">Modbus Organization：應用、串列與 TCP 官方規格</a></p>
 </div>
 <div class="cards"></div></section>
@@ -708,6 +710,8 @@ class IndustrialGateway:
     def _read_point(self, point: GatewayPoint) -&gt; PointReading:
         if point.function_code != 3 or point.register_type != "holding":
             raise GatewayError("sample supports FC03 holding register reads")
+        if point.data_type not in ("float32", "bool", "uint16"):
+            raise GatewayError(f"Unsupported Modbus data_type: {point.data_type!r}")
         count = 2 if point.data_type == "float32" else 1
         words = self.device.read_holding_registers(point.modbus_register, count, self.timeout_seconds)
         value: float | int | bool
@@ -717,7 +721,7 @@ class IndustrialGateway:
                 raise GatewayError("invalid float reading")
         elif point.data_type == "bool":
             value = bool(words[0])
-        else:
+        else:  # Explicit uint16; preserve the sample's integer scaling rule.
             value = int(words[0] * point.scale)
         # FC03 returns a value, not the timestamp when the PLC measured it.
         return PointReading(point.point_id, value, point.unit, "GOOD", None)
@@ -885,6 +889,29 @@ class IndustrialGatewayTests(unittest.TestCase):
                 self.assertEqual(readings[0].value, point.fail_safe_value)
                 self.assertEqual(alarms[0].severity, "critical")
                 self.assertIn("word_order", alarms[0].message)
+
+    def test_unknown_data_type_fails_before_reading(self) -&gt; None:
+        for invalid in ("flota32", "int16", "uint32", ""):
+            with self.subTest(data_type=invalid):
+                point = replace(default_points()[0], data_type=invalid, scale=1.0)
+                device = Mock(spec=MockModbusDevice)
+                device.read_holding_registers.return_value = [0x41D0]
+                readings, alarms = IndustrialGateway([point], device).poll_once()
+                device.read_holding_registers.assert_not_called()
+                self.assertEqual(readings[0].quality, "FAIL_SAFE")
+                self.assertEqual(readings[0].value, point.fail_safe_value)
+                self.assertIn("data_type", alarms[0].message)
+
+    def test_explicit_uint16_keeps_integer_reading(self) -&gt; None:
+        point = replace(default_points()[0], data_type="uint16", scale=0.5)
+        device = Mock(spec=MockModbusDevice)
+        device.read_holding_registers.return_value = [120]
+        readings, alarms = IndustrialGateway([point], device).poll_once()
+        device.read_holding_registers.assert_called_once_with(point.modbus_register, 1, 2.0)
+        self.assertEqual(readings[0].quality, "GOOD")
+        self.assertIs(type(readings[0].value), int)
+        self.assertEqual(readings[0].value, 60)
+        self.assertEqual(alarms, [])
 
     def test_poll_once_builds_good_readings(self) -&gt; None:
         high, low = encode_float32_words(42.5)

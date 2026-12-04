@@ -16,10 +16,12 @@ MockModbusDevice
 
 ## 範例點位
 
-| 點位 | Modbus | 資料型別 | Word Order | OPC UA NodeId | BACnet Object |
+| 點位 | Modbus | 線上格式 → 程式 data_type | Word Order | OPC UA NodeId | BACnet Object |
 |---|---|---|---|---|---|
 | `boiler_supply_temp` | 40001 / FC03 | float32 | big | `ns=2;s=Boiler.SupplyTemperature` | `analog-input,1` |
-| `pump_run_feedback` | 40011 / FC03 | uint16 | n/a | `ns=2;s=Pump.RunFeedback` | `binary-input,2` |
+| `pump_run_feedback` | 40011 / FC03 | 16-bit 暫存器 → `bool` | n/a | `ns=2;s=Pump.RunFeedback` | `binary-input,2` |
+
+範例程式只接受 `float32`、`bool`、`uint16`。泵回授是單個暫存器映射為布林，不是把整數直接發布；明確選用 `uint16` 時保留範例的整數倍率換算。不支援的型別不讀取該點，報表標為 `FAIL_SAFE`；不代表輸出物理安全命令。
 
 ## 執行
 
