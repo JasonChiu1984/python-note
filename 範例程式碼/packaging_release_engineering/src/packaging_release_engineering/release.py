@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -65,7 +66,8 @@ def validate_release_metadata(project_root: Path) -> ProjectMetadata:
     if not metadata.changelog.exists():
         raise ReleaseGateError(f"Missing changelog: {metadata.changelog}")
     changelog_text = metadata.changelog.read_text(encoding="utf-8")
-    if f"## v{metadata.version}" not in changelog_text:
+    heading = rf"^##[ \t]+v{re.escape(metadata.version)}(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*$"
+    if not re.search(heading, changelog_text, re.MULTILINE):
         raise ReleaseGateError(f"Missing changelog entry for v{metadata.version}")
     return metadata
 
@@ -88,10 +90,15 @@ def build_source_archive(project_root: Path, dist_dir: Path | None = None) -> Pa
     archive_path = target_dir / metadata.archive_name
     prefix = f"{metadata.name}-{metadata.version}"
 
-    with tarfile.open(archive_path, "w:gz") as archive:
+    # The gzip header has its own timestamp, separate from the tar members.
+    with (
+        archive_path.open("wb") as target,
+        gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w|") as archive,
+    ):
         for path in iter_release_files(project_root):
             relative = path.relative_to(project_root)
-            tar_info = archive.gettarinfo(str(path), arcname=str(Path(prefix) / relative))
+            tar_info = archive.gettarinfo(str(path), arcname=(Path(prefix) / relative).as_posix())
             tar_info.uid = tar_info.gid = 0
             tar_info.uname = tar_info.gname = ""
             tar_info.mtime = 0

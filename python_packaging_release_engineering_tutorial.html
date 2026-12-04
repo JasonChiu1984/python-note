@@ -573,7 +573,7 @@ if __name__ == &quot;__main__&quot;:
 <h3>規格與原廠文件</h3><ul><li><a href="https://build.pypa.io/en/stable/">PyPA build</a> · <a href="https://packaging.python.org/en/latest/specifications/pyproject-toml/">pyproject.toml</a></li><li><a href="https://packaging.python.org/en/latest/discussions/package-formats/">PyPA 套件格式</a> · <a href="https://packaging.python.org/en/latest/specifications/recording-installed-packages/">安裝檔案與 RECORD</a></li><li><a href="https://docs.python.org/3/library/venv.html">Python venv</a> · <a href="https://docs.python.org/3/library/importlib.resources.html">importlib.resources</a></li><li><a href="https://docs.pypi.org/attestations/">PyPI Attestations</a> · <a href="https://docs.pypi.org/trusted-publishers/">PyPI Trusted Publishing</a></li></ul></div><details class="legacy"><summary>原有複習卡（保留學習進度）</summary><div class="cards"></div></details>
 <div class="course-example" id="example-packaging-release-engineering">
 <h3>範例程式碼 · Python 套件發布</h3>
-<p>追蹤 metadata、原始碼封存與校驗碼如何匯入發布清單。</p>
+<p>追蹤 metadata、原始碼封存與校驗碼如何匯入發布清單。此自訂 tar.gz 範例固定了 tar 成員及 gzip 外層的時間欄；同一工具鏈、相同來源內容與權限下可比對成品位元組。另行記錄生成時間的 manifest 不必逐位元組相同；這也不是上方 setuptools sdist 的測試結果。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/packaging_release_engineering
 PYTHONPATH=src python3 scripts/run_release_smoke.py</code></pre>
 <!-- example-source: packaging_release_engineering -->
@@ -653,6 +653,7 @@ if __name__ == "__main__":
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/packaging_release_engineering/src/packaging_release_engineering/release.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -718,7 +719,8 @@ def validate_release_metadata(project_root: Path) -&gt; ProjectMetadata:
     if not metadata.changelog.exists():
         raise ReleaseGateError(f"Missing changelog: {metadata.changelog}")
     changelog_text = metadata.changelog.read_text(encoding="utf-8")
-    if f"## v{metadata.version}" not in changelog_text:
+    heading = rf"^##[ \t]+v{re.escape(metadata.version)}(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*$"
+    if not re.search(heading, changelog_text, re.MULTILINE):
         raise ReleaseGateError(f"Missing changelog entry for v{metadata.version}")
     return metadata
 
@@ -741,10 +743,15 @@ def build_source_archive(project_root: Path, dist_dir: Path | None = None) -&gt;
     archive_path = target_dir / metadata.archive_name
     prefix = f"{metadata.name}-{metadata.version}"
 
-    with tarfile.open(archive_path, "w:gz") as archive:
+    # The gzip header has its own timestamp, separate from the tar members.
+    with (
+        archive_path.open("wb") as target,
+        gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w|") as archive,
+    ):
         for path in iter_release_files(project_root):
             relative = path.relative_to(project_root)
-            tar_info = archive.gettarinfo(str(path), arcname=str(Path(prefix) / relative))
+            tar_info = archive.gettarinfo(str(path), arcname=(Path(prefix) / relative).as_posix())
             tar_info.uid = tar_info.gid = 0
             tar_info.uname = tar_info.gname = ""
             tar_info.mtime = 0
@@ -793,12 +800,14 @@ __version__ = "0.1.0"
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/packaging_release_engineering/tests/test_release_engineering.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from packaging_release_engineering.release import (
     ReleaseGateError,
@@ -842,6 +851,30 @@ class ReleaseEngineeringTests(unittest.TestCase):
             self.assertFalse(any("__pycache__" in name for name in names))
             self.assertFalse(any(name.endswith(".pyc") for name in names))
             self.assertFalse(any("/dist/" in name for name in names))
+
+    def test_archive_bytes_repeat_when_wall_clock_changes(self) -&gt; None:
+        with tempfile.TemporaryDirectory(prefix="release-rebuild-") as tmp:
+            dist = Path(tmp)
+            with patch("gzip.time.time", return_value=123):
+                first = build_source_archive(PROJECT_ROOT, dist / "first").read_bytes()
+            with patch("gzip.time.time", return_value=456):
+                second = build_source_archive(PROJECT_ROOT, dist / "second").read_bytes()
+            self.assertEqual(first[4:8], b"\x00" * 4)
+            self.assertEqual(hashlib.sha256(first).digest(), hashlib.sha256(second).digest())
+            self.assertEqual(first, second)
+
+    def test_changelog_requires_the_exact_version_heading(self) -&gt; None:
+        with tempfile.TemporaryDirectory(prefix="release-heading-") as tmp:
+            copied = Path(tmp) / "project"
+            shutil.copytree(PROJECT_ROOT, copied, ignore=shutil.ignore_patterns("__pycache__", "dist"))
+            changelog = copied / "CHANGELOG.md"
+            for misleading in ("## v0.1.01 - newer", "## v0.1.0rc1", "當前版本提及 ## v0.1.0"):
+                with self.subTest(heading=misleading):
+                    changelog.write_text(misleading + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ReleaseGateError, "Missing changelog entry"):
+                        validate_release_metadata(copied)
+            changelog.write_text("## v0.1.0 - 2026-05-13\n", encoding="utf-8")
+            self.assertEqual(validate_release_metadata(copied).version, "0.1.0")
 
     def test_run_release_gate_writes_manifest(self) -&gt; None:
         with tempfile.TemporaryDirectory(prefix="release-manifest-") as tmp:
@@ -1212,7 +1245,7 @@ d3d5861e9ea6cbf19696b47dd712a900fbb326192e16813e3e2114bb8117e6ec  bmsgateway-2.5
       artifact: [
         ["artifact-sdist", "Artifact", "sdist 是源碼交付證據", "source archive 應包含 pyproject、README、changelog、src 與必要資料檔。", "python -m build --sdist", "source release can be rebuilt."],
         ["artifact-wheel", "Artifact", "wheel 是安裝速度與二進位邊界", "純 Python wheel 風險低；native wheel 要加平台矩陣與 ABI 策略。", "python -m build --wheel", "install artifact is explicit."],
-        ["artifact-deterministic", "Artifact", "deterministic archive 方便比對", "固定檔案排序、mtime、owner，可降低同內容多次建置的差異。", "tar_info.mtime = 0", "artifact diff is meaningful."],
+        ["artifact-deterministic", "Artifact", "deterministic archive 方便比對", "固定檔案順序、tar 成員時間及擁有者，另固定 gzip 外層的時間並省略原始檔名。", "gzip.GzipFile(filename='', mtime=0, ...)", "artifact diff is meaningful."],
         ["artifact-exclude", "Artifact", "不要把產物打包回產物", "dist、__pycache__、.pyc、coverage output、local env 都應排除。", "exclude = [\"dist\", \"__pycache__\"]", "archive stays clean."]
       ],
       evidence: [

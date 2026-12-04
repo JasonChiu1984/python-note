@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from packaging_release_engineering.release import (
     ReleaseGateError,
@@ -49,6 +51,30 @@ class ReleaseEngineeringTests(unittest.TestCase):
             self.assertFalse(any("__pycache__" in name for name in names))
             self.assertFalse(any(name.endswith(".pyc") for name in names))
             self.assertFalse(any("/dist/" in name for name in names))
+
+    def test_archive_bytes_repeat_when_wall_clock_changes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="release-rebuild-") as tmp:
+            dist = Path(tmp)
+            with patch("gzip.time.time", return_value=123):
+                first = build_source_archive(PROJECT_ROOT, dist / "first").read_bytes()
+            with patch("gzip.time.time", return_value=456):
+                second = build_source_archive(PROJECT_ROOT, dist / "second").read_bytes()
+            self.assertEqual(first[4:8], b"\x00" * 4)
+            self.assertEqual(hashlib.sha256(first).digest(), hashlib.sha256(second).digest())
+            self.assertEqual(first, second)
+
+    def test_changelog_requires_the_exact_version_heading(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="release-heading-") as tmp:
+            copied = Path(tmp) / "project"
+            shutil.copytree(PROJECT_ROOT, copied, ignore=shutil.ignore_patterns("__pycache__", "dist"))
+            changelog = copied / "CHANGELOG.md"
+            for misleading in ("## v0.1.01 - newer", "## v0.1.0rc1", "當前版本提及 ## v0.1.0"):
+                with self.subTest(heading=misleading):
+                    changelog.write_text(misleading + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ReleaseGateError, "Missing changelog entry"):
+                        validate_release_metadata(copied)
+            changelog.write_text("## v0.1.0 - 2026-05-13\n", encoding="utf-8")
+            self.assertEqual(validate_release_metadata(copied).version, "0.1.0")
 
     def test_run_release_gate_writes_manifest(self) -> None:
         with tempfile.TemporaryDirectory(prefix="release-manifest-") as tmp:
