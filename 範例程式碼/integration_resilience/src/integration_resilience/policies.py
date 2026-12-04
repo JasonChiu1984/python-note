@@ -66,7 +66,8 @@ def validate_response(response: IntegrationResponse) -> None:
     data = response.data
     if not isinstance(data, dict):
         raise ResponseValidationError("response data must be a dict")
-    if data.get("status") not in {"ok", "accepted", "degraded"}:
+    status = data.get("status")
+    if not isinstance(status, str) or status not in {"ok", "accepted", "degraded"}:
         raise ResponseValidationError("response status must be ok, accepted, or degraded")
     if not isinstance(data.get("payload"), dict):
         raise ResponseValidationError("response payload must be a dict")

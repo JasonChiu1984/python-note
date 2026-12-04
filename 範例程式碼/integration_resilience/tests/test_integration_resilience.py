@@ -141,10 +141,20 @@ class IntegrationResilienceTests(unittest.TestCase):
         self.assertEqual(client.call(request, now_epoch=1).status_code, 200)
 
     def test_response_schema_validation_blocks_bad_payload(self) -> None:
-        client = make_client([IntegrationResponse(status_code=200, data={"status": "ok"}, attempt_count=1)], max_attempts=1)
-        with self.assertRaises(ResponseValidationError):
-            client.call(IntegrationRequest(method=Method.GET, path="/api/status"), now_epoch=1778677200)
-        self.assertEqual(client.metrics.schema_errors, 1)
+        for body in (
+            {"status": "ok"},
+            {"status": [], "payload": {}},
+            {"status": {}, "payload": {}},
+            {"status": "unknown", "payload": {}},
+        ):
+            with self.subTest(body=body):
+                client = make_client([IntegrationResponse(200, body, 1)], max_attempts=1)
+                with self.assertRaises(ResponseValidationError):
+                    client.call(IntegrationRequest(Method.GET, "/api/status"), now_epoch=1778677200)
+                self.assertEqual(client.metrics.schema_errors, 1)
+                self.assertEqual(client.circuit_breaker.failure_count, 1)
+                self.assertEqual(client.metrics.events, ["schema_error"])
+
 
     def test_integration_report_is_written_as_json(self) -> None:
         metrics = make_client(
