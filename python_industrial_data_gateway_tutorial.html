@@ -637,6 +637,8 @@ class AlarmEvent:
 
 
 def decode_float32_words(high_word: int, low_word: int, word_order: str = "big") -&gt; float:
+    if word_order not in ("big", "little"):
+        raise GatewayError("word_order must be 'big' or 'little'")
     if not 0 &lt;= high_word &lt;= 0xFFFF or not 0 &lt;= low_word &lt;= 0xFFFF:
         raise GatewayError("Modbus words must be 16-bit unsigned values")
     words = (high_word, low_word) if word_order == "big" else (low_word, high_word)
@@ -645,6 +647,8 @@ def decode_float32_words(high_word: int, low_word: int, word_order: str = "big")
 
 
 def encode_float32_words(value: float, word_order: str = "big") -&gt; tuple[int, int]:
+    if word_order not in ("big", "little"):
+        raise GatewayError("word_order must be 'big' or 'little'")
     raw = struct.pack("&gt;f", float(value))
     high_word, low_word = struct.unpack("&gt;HH", raw)
     return (high_word, low_word) if word_order == "big" else (low_word, high_word)
@@ -862,6 +866,25 @@ class IndustrialGatewayTests(unittest.TestCase):
     def test_float32_big_word_order_conversion(self) -&gt; None:
         high, low = encode_float32_words(42.5, word_order="big")
         self.assertAlmostEqual(decode_float32_words(high, low, word_order="big"), 42.5)
+
+    def test_float32_word_order_contract(self) -&gt; None:
+        # Use a known IEEE 754 pattern, not just a symmetric encode/decode round trip.
+        self.assertEqual(decode_float32_words(0x422A, 0x0000, "big"), 42.5)
+        self.assertEqual(decode_float32_words(0x0000, 0x422A, "little"), 42.5)
+        self.assertEqual(encode_float32_words(42.5, "little"), (0x0000, 0x422A))
+        for invalid in ("littel", "ABCD", ""):
+            with self.subTest(word_order=invalid):
+                with self.assertRaisesRegex(GatewayError, "word_order"):
+                    decode_float32_words(0x422A, 0x0000, invalid)
+                with self.assertRaisesRegex(GatewayError, "word_order"):
+                    encode_float32_words(42.5, invalid)
+                point = replace(default_points()[0], word_order=invalid)
+                gateway = IndustrialGateway([point], MockModbusDevice({1: 0x422A, 2: 0x0000}))
+                readings, alarms = gateway.poll_once()
+                self.assertEqual(readings[0].quality, "FAIL_SAFE")
+                self.assertEqual(readings[0].value, point.fail_safe_value)
+                self.assertEqual(alarms[0].severity, "critical")
+                self.assertIn("word_order", alarms[0].message)
 
     def test_poll_once_builds_good_readings(self) -&gt; None:
         high, low = encode_float32_words(42.5)
@@ -1184,7 +1207,7 @@ if __name__ == &quot;__main__&quot;:
       modbus: [
         ["modbus-fc03", "Modbus", "FC03 讀 Holding Register", "40001 是手冊參考號；若是該設備第一個 holding register，線上零起始位址通常為 0，依手冊驗證。", "40001 Holding Register / FC03", "read contract is unambiguous."],
         ["modbus-fc16", "Modbus", "FC16 寫 Multiple Registers", "用於寫入，不屬唯讀採集的授權範圍。這張卡辨認功能碼，不要求實際寫入。", "FC16 = Write Multiple Registers（唯讀 Gateway 不使用）", "write operation has guardrails."],
-        ["modbus-float", "Modbus", "float32 需要兩個 16-bit register", "必須標註 word order，例如 big word 或 little word，否則現場值會錯。", "words 0x422A 0x0000 -> 42.5", "float conversion is deterministic."],
+        ["modbus-float", "Modbus", "float32 需要兩個 16-bit register", "每個 register 內仍按高位元組在前；跨兩個 register 的字序看設備手冊。此範例只接受 big（高字在前）或 little（低字在前）；未知設定會使該點標為 FAIL_SAFE，不會猜成 little。", "words 0x422A 0x0000 -> 42.5", "float conversion is deterministic."],
         ["modbus-multidevice", "Modbus", "多設備 polling 要限制並發", "同一 RS-485 segment 不可無限制並發，Modbus TCP 也要限制 socket 與重試。", "max_inflight_per_segment=1", "polling does not overload devices."]
       ],
       opcua: [

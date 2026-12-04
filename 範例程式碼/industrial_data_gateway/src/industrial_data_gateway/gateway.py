@@ -50,6 +50,8 @@ class AlarmEvent:
 
 
 def decode_float32_words(high_word: int, low_word: int, word_order: str = "big") -> float:
+    if word_order not in ("big", "little"):
+        raise GatewayError("word_order must be 'big' or 'little'")
     if not 0 <= high_word <= 0xFFFF or not 0 <= low_word <= 0xFFFF:
         raise GatewayError("Modbus words must be 16-bit unsigned values")
     words = (high_word, low_word) if word_order == "big" else (low_word, high_word)
@@ -58,6 +60,8 @@ def decode_float32_words(high_word: int, low_word: int, word_order: str = "big")
 
 
 def encode_float32_words(value: float, word_order: str = "big") -> tuple[int, int]:
+    if word_order not in ("big", "little"):
+        raise GatewayError("word_order must be 'big' or 'little'")
     raw = struct.pack(">f", float(value))
     high_word, low_word = struct.unpack(">HH", raw)
     return (high_word, low_word) if word_order == "big" else (low_word, high_word)

@@ -20,6 +20,25 @@ class IndustrialGatewayTests(unittest.TestCase):
         high, low = encode_float32_words(42.5, word_order="big")
         self.assertAlmostEqual(decode_float32_words(high, low, word_order="big"), 42.5)
 
+    def test_float32_word_order_contract(self) -> None:
+        # Use a known IEEE 754 pattern, not just a symmetric encode/decode round trip.
+        self.assertEqual(decode_float32_words(0x422A, 0x0000, "big"), 42.5)
+        self.assertEqual(decode_float32_words(0x0000, 0x422A, "little"), 42.5)
+        self.assertEqual(encode_float32_words(42.5, "little"), (0x0000, 0x422A))
+        for invalid in ("littel", "ABCD", ""):
+            with self.subTest(word_order=invalid):
+                with self.assertRaisesRegex(GatewayError, "word_order"):
+                    decode_float32_words(0x422A, 0x0000, invalid)
+                with self.assertRaisesRegex(GatewayError, "word_order"):
+                    encode_float32_words(42.5, invalid)
+                point = replace(default_points()[0], word_order=invalid)
+                gateway = IndustrialGateway([point], MockModbusDevice({1: 0x422A, 2: 0x0000}))
+                readings, alarms = gateway.poll_once()
+                self.assertEqual(readings[0].quality, "FAIL_SAFE")
+                self.assertEqual(readings[0].value, point.fail_safe_value)
+                self.assertEqual(alarms[0].severity, "critical")
+                self.assertIn("word_order", alarms[0].message)
+
     def test_poll_once_builds_good_readings(self) -> None:
         high, low = encode_float32_words(42.5)
         gateway = IndustrialGateway(default_points(), MockModbusDevice({1: high, 2: low, 11: 1}))
