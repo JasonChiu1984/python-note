@@ -8,10 +8,10 @@ import unittest
 
 DDL = """
 CREATE TABLE meter (
-    meter_id TEXT PRIMARY KEY
+    meter_id TEXT PRIMARY KEY NOT NULL
 );
 CREATE TABLE event (
-    event_id TEXT PRIMARY KEY,
+    event_id TEXT PRIMARY KEY NOT NULL,
     meter_id TEXT NOT NULL REFERENCES meter(meter_id),
     occurred_at TEXT NOT NULL,
     amount_wh INTEGER NOT NULL CHECK (typeof(amount_wh) = 'integer' AND amount_wh >= 0)
@@ -94,6 +94,17 @@ class Tests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 save_batch(conn, [ROWS[0], ("C", "未知表", AT, 3)])
             self.assertEqual(meter_totals(conn), [("M-01", 0), ("M-02", 0)])
+            self.assertFalse(conn.in_transaction)
+
+    def test_database_rejects_null_primary_keys_and_rolls_back(self):
+        event_sql = "INSERT INTO event VALUES (?, ?, ?, ?)"
+        with database() as conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO meter VALUES (?)", (None,))
+            with self.assertRaises(sqlite3.IntegrityError), transaction(conn):
+                conn.execute(event_sql, ("valid", "M-01", AT.isoformat(), 1))
+                conn.execute(event_sql, (None, "M-01", AT.isoformat(), 1))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM event").fetchone(), (0,))
             self.assertFalse(conn.in_transaction)
 
     def test_database_rejects_noninteger_storage_and_rolls_back(self):
