@@ -1,4 +1,5 @@
 import runpy
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -27,3 +28,32 @@ def test_formula_without_saved_result(value_element):
 def test_inline_address_preserves_leading_zeros():
     example = runpy.run_path(str(EXAMPLE))
     assert ("B2", "字串", "001") in list(example["read_cells"](example["make_xlsx"]()))
+
+
+def test_excel_contents_cover_sections_in_reading_order():
+    class Outline(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.in_contents = False
+            self.menu = []
+            self.sections = []
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "nav":
+                self.in_contents = attrs.get("aria-label") == "章節導覽"
+            if tag == "a" and self.in_contents and attrs.get("href", "").startswith("#"):
+                self.menu.append(attrs["href"][1:])
+            if tag == "section" and attrs.get("id"):
+                self.sections.append(attrs["id"])
+
+        def handle_endtag(self, tag):
+            if tag == "nav":
+                self.in_contents = False
+
+    outline = Outline()
+    page = EXAMPLE.parents[2] / "python_excel_data_processing_tutorial.html"
+    outline.feed(page.read_text(encoding="utf-8"))
+    assert "extension" in outline.sections
+    assert len(outline.sections) == len(set(outline.sections))
+    assert outline.menu == outline.sections
