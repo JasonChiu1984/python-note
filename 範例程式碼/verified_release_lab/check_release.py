@@ -63,8 +63,9 @@ def main() -> None:
     args = parser.parse_args()
     dist = args.dist.resolve()
     if args.mode == "write":
+        manifest = manifest_bytes(dist)
         with (dist / MANIFEST).open("xb") as target:
-            target.write(manifest_bytes(dist))
+            target.write(manifest)
     else:
         verify(dist)
         print("SHA-256 PASS")

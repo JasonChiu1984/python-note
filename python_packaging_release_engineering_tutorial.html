@@ -475,7 +475,7 @@ PY=&quot;$TOOLS/venv/bin/python&quot;
 PYTHONPATH=src &quot;$PY&quot; -m unittest discover -s tests -v
 export SOURCE_DATE_EPOCH=1700000000 TZ=UTC
 &quot;$PY&quot; -m build --no-isolation --outdir &quot;$DIST&quot;</code></pre>
-<p><code>--no-isolation</code> 不建立第二層建置環境；此處已有獨立、指定版本的建置環境。正式專案仍需鎖定間接依賴與環境映像；這兩個直接 pin 不構成完整的供應鏈鎖定。</p><h3>B. 寫入摘要，然後在乾淨 venv 驗證</h3><pre tabindex="0"><code># 建置工作只寫一次。驗收工作只跑 verify/smoke，不重寫摘要。
+<p><code>--no-isolation</code> 不建立第二層建置環境；此處已有獨立、指定版本的建置環境。正式專案仍需鎖定間接依賴與環境映像；這兩個直接 pin 不構成完整的供應鏈鎖定。</p><h3>B. 寫入摘要，然後在乾淨 venv 驗證</h3><p>先核對並讀完兩份成品，才建立 <code>SHA256SUMS</code>。若成品未集齊，補齊後可重試；既有摘要不會覆蓋。</p><pre tabindex="0"><code># 建置工作只寫一次。驗收工作只跑 verify/smoke，不重寫摘要。
 &quot;$PY&quot; check_release.py &quot;$DIST&quot; write
 &quot;$PY&quot; check_release.py &quot;$DIST&quot; smoke
 # 預期 SHA-256 PASS / No broken requirements found.
@@ -559,8 +559,9 @@ def main() -&gt; None:
     args = parser.parse_args()
     dist = args.dist.resolve()
     if args.mode == &quot;write&quot;:
+        manifest = manifest_bytes(dist)
         with (dist / MANIFEST).open(&quot;xb&quot;) as target:
-            target.write(manifest_bytes(dist))
+            target.write(manifest)
     else:
         verify(dist)
         print(&quot;SHA-256 PASS&quot;)
@@ -1034,8 +1035,9 @@ def main() -&gt; None:
     args = parser.parse_args()
     dist = args.dist.resolve()
     if args.mode == "write":
+        manifest = manifest_bytes(dist)
         with (dist / MANIFEST).open("xb") as target:
-            target.write(manifest_bytes(dist))
+            target.write(manifest)
     else:
         verify(dist)
         print("SHA-256 PASS")
