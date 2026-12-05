@@ -89,21 +89,28 @@ def summarize(rows: Iterable[Window], expected_start: datetime, periods: int) ->
            type(x.good_a) is not int or type(x.good_b) is not int or
            x.good_a < 0 or x.good_b < 0 for x in data):
         raise ValueError("kWh 或良品數不合法")
-    e = math.fsum(x.energy_kwh for x in data)
     a, b = sum(x.good_a for x in data), sum(x.good_b for x in data)
-    peak = max(x.energy_kwh for x in data) / HOURS
-    mean = e / (HOURS * periods)
-    # 合成、事先固定的基準：每 15 分鐘固定負荷 25 kWh；
-    # A 每件 0.25 kWh、B 每件 0.50 kWh。不是用本批報告資料回歸。
-    baseline = 25 * periods + 0.25 * a + 0.50 * b
+    try:
+        e = math.fsum(x.energy_kwh for x in data)
+        demand = [x.energy_kwh / HOURS for x in data]
+        peak = max(demand)
+        mean = e / (HOURS * periods)
+        # 合成、事先固定的基準：每 15 分鐘固定負荷 25 kWh；
+        # A 每件 0.25 kWh、B 每件 0.50 kWh。不是用本批報告資料回歸。
+        baseline = 25 * periods + 0.25 * a + 0.50 * b
+        sec = e / (a + b) if a + b else None
+    except OverflowError as exc:
+        raise ValueError("計算結果超出數值範圍，無法發布 KPI") from exc
+    if not all(map(math.isfinite, (e, peak, mean, baseline))):
+        raise ValueError("計算結果超出數值範圍，無法發布 KPI")
     return {
         "start": expected_start.isoformat(), "interval_minutes": 15, "periods": periods,
         "energy_kwh": e, "good_a": a, "good_b": b, "good_total": a + b,
-        "sec_kwh_per_good": e / (a + b) if a + b else None,
+        "sec_kwh_per_good": sec,
         "peak_interval_kw": peak, "mean_kw": mean, "load_factor": mean / peak if peak else None,
         "baseline_kwh_same_mix": baseline, "difference_kwh": baseline - e,
         "difference_ratio": (baseline - e) / baseline,
-        "demand_kw": [x.energy_kwh / HOURS for x in data],
+        "demand_kw": demand,
     }
 
 
@@ -173,6 +180,18 @@ class LabTests(unittest.TestCase):
         for energy in (-1, math.inf, math.nan):
             with self.assertRaises(ValueError):
                 summarize([Window(start, energy, 3, 5)], start, 1)
+
+
+    def test_reject_kpi_overflow_from_finite_inputs(self):
+        start, _ = demo()
+        for rows in (
+            [Window(start, 1e308, 1, 1)],  # 轉為區間需量時溢位。
+            [Window(start + i * INTERVAL, 1e308, 1, 1) for i in range(2)],
+            [Window(start, 1.0, 10**400, 0)],
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaisesRegex(ValueError, "超出數值範圍"):
+                    summarize(rows, start, len(rows))
 
 
 def main():
