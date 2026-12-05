@@ -20,6 +20,23 @@ def test_extension_sections_are_current():
     assert "checked 84 examples; 168 runs; 92 diagram(s)" in proc.stdout
 
 
+
+def test_alarm_example_reports_failure_to_command_line(tmp_path):
+    source = ROOT / "extensions" / "python_testing_engineering_tutorial" / "example.py"
+    passing = subprocess.run([sys.executable, str(source)], cwd=tmp_path,
+                             capture_output=True, text=True, timeout=5)
+    assert passing.returncode == 0, passing.stdout + passing.stderr
+    original = source.read_text(encoding="utf-8")
+    condition = "if v <= self.limit:"
+    assert original.count(condition) == 1
+    mutant = tmp_path / "mutated_example.py"
+    mutant.write_text(original.replace(condition, "if v < self.limit:"), encoding="utf-8")
+    failing = subprocess.run([sys.executable, str(mutant)], cwd=tmp_path,
+                             capture_output=True, text=True, timeout=5)
+    assert failing.returncode == 1, failing.stdout + failing.stderr
+    assert "test_exactly_at_limit_is_normal → FAIL" in failing.stdout
+
+
 def fixture(tmp_path):
     (tmp_path / "scripts").mkdir()
     shutil.copyfile(ROOT / "scripts" / "build_extensions.py", tmp_path / "scripts" / "build_extensions.py")

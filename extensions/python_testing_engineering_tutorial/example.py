@@ -77,3 +77,4 @@ if __name__ == "__main__":
         if line.endswith(("ok", "FAIL", "ERROR")):
             print(line.split(" (")[0], "→", line.rsplit(" ", 1)[-1])
     print(f"共 {result.testsRun} 個測試，失敗 {len(result.failures)}，錯誤 {len(result.errors)}")
+    raise SystemExit(0 if result.wasSuccessful() else 1)
