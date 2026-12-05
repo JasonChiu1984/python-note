@@ -33,6 +33,8 @@ class ExecutionReport:
 
 def load_manifest(path: Path) -> list[ManifestItem]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("manifest must be a JSON object")
     items = payload.get("items")
     if not isinstance(items, list):
         raise ValueError("manifest items must be a list")
@@ -43,13 +45,16 @@ def load_manifest(path: Path) -> list[ManifestItem]:
         missing = [field for field in REQUIRED_FIELDS if not raw.get(field)]
         if missing:
             raise ValueError(f"manifest item missing fields: {', '.join(missing)}")
+        enabled = raw.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("manifest item enabled must be a JSON boolean")
         manifest.append(
             ManifestItem(
                 id=str(raw["id"]),
                 action=str(raw["action"]),
                 target=str(raw["target"]),
                 owner=str(raw["owner"]),
-                enabled=bool(raw.get("enabled", True)),
+                enabled=enabled,
             )
         )
     return manifest

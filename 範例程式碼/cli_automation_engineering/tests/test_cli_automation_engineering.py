@@ -50,6 +50,29 @@ class CliAutomationEngineeringTest(unittest.TestCase):
         self.assertEqual(code, EXIT_VALIDATION)
         self.assertFalse(self.report.exists())
 
+    def test_invalid_manifest_type_preserves_output(self) -> None:
+        item = {"id": "job-1", "action": "sync", "target": "fixture", "owner": "ops"}
+        self.report.write_text("original report", encoding="utf-8")
+        invalid = [[], None, False] + [
+            {"items": [item, dict(item, enabled=value)]} for value in ("false", "true", 0, 1, None, [])
+        ]
+        for payload in invalid:
+            for command in ("plan", "apply"):
+                with self.subTest(payload=payload, command=command):
+                    self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+                    code = run([command, "--manifest", str(self.manifest), "--output", str(self.report)])
+                    self.assertEqual(code, EXIT_VALIDATION)
+                    self.assertEqual(self.report.read_text(encoding="utf-8"), "original report")
+
+    def test_explicit_boolean_and_default_in_apply(self) -> None:
+        item = {"id": "job-1", "action": "sync", "target": "fixture", "owner": "ops"}
+        self.write_manifest([item, dict(item, id="job-2", enabled=True), dict(item, id="job-3", enabled=False)])
+        code = run(["apply", "--manifest", str(self.manifest), "--output", str(self.report)])
+        self.assertEqual(code, EXIT_PARTIAL)
+        payload = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertEqual(payload["executed"], 2)
+        self.assertEqual([item["result"] for item in payload["items"]], ["executed", "executed", "blocked"])
+
     def test_report_command_reads_existing_report(self) -> None:
         self.report.write_text(
             json.dumps(
