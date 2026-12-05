@@ -189,6 +189,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <div class="course-example" id="example-batch-scheduler-engineering">
 <h3>範例程式碼 · 批次排程與續跑</h3>
 <p>從 runner.py 對照工作租約與 checkpoint，辨認中斷後從哪一筆繼續。</p>
+<p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/batch_scheduler_engineering
 PYTHONPATH=src python3 scripts/run_batch_scheduler_smoke.py</code></pre>
 <!-- example-source: batch_scheduler_engineering -->
@@ -300,6 +301,12 @@ class BatchJobRunner:
         *,
         backfill_from: int | None = None,
     ) -&gt; dict[str, object]:
+        # Validate the entire batch before a handler can write anything.
+        ordered_items = tuple(items)
+        if any(type(item) is not int or item &lt; 0 for item in ordered_items):
+            raise ValueError("item IDs must be non-negative integers")
+        if any(a &gt;= b for a, b in zip(ordered_items, ordered_items[1:])):
+            raise ValueError("item IDs must be strictly increasing")
         self.acquire_lease(job, worker_id)
         report = SchedulerReport(
             job_name=job.name,
@@ -311,7 +318,7 @@ class BatchJobRunner:
         )
         start_from = backfill_from if backfill_from is not None else self.get_checkpoint(job) + 1
         try:
-            for item in items:
+            for item in ordered_items:
                 if item &lt; start_from:
                     continue
                 self._handle_item(job, item, handler, report)
@@ -445,6 +452,37 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         seen: list[int] = []
         self.runner.run_job(self.job, [0, 1, 2, 3, 4, 5, 6], "normal", seen.append)
         self.assertEqual(seen, [5, 6])
+
+    def test_invalid_batch_is_rejected_before_side_effects(self) -&gt; None:
+        self.runner.run_job(self.job, [0], "normal", lambda _: None)
+        for items, error in (
+            ([1, 3, 2], "strictly increasing"),
+            ([1, 2, 2], "strictly increasing"),
+            ([-1, 1], "non-negative integers"),
+            ([1, True], "non-negative integers"),
+            ([1, 2.0], "non-negative integers"),
+        ):
+            for backfill in (None, 0):
+                with self.subTest(items=items, backfill=backfill):
+                    seen: list[int] = []
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.runner.run_job(self.job, items, "review", seen.append, backfill_from=backfill)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 0)
+                    self.assertEqual(self.runner.dead_letters(), [])
+
+    def test_sparse_batch_and_input_snapshot(self) -&gt; None:
+        items = [0, 2, 5]
+        seen: list[int] = []
+
+        def handler(item: int) -&gt; None:
+            seen.append(item)
+            if item == 0:
+                items.append(7)
+
+        report = self.runner.run_job(self.job, items, "normal", handler)
+        self.assertEqual(seen, [0, 2, 5])
+        self.assertEqual(report["last_checkpoint"], 5)
 </code></pre></details>
 <!-- /example-source -->
 </div>

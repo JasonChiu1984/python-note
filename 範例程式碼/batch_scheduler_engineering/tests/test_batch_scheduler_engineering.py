@@ -81,3 +81,34 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         seen: list[int] = []
         self.runner.run_job(self.job, [0, 1, 2, 3, 4, 5, 6], "normal", seen.append)
         self.assertEqual(seen, [5, 6])
+
+    def test_invalid_batch_is_rejected_before_side_effects(self) -> None:
+        self.runner.run_job(self.job, [0], "normal", lambda _: None)
+        for items, error in (
+            ([1, 3, 2], "strictly increasing"),
+            ([1, 2, 2], "strictly increasing"),
+            ([-1, 1], "non-negative integers"),
+            ([1, True], "non-negative integers"),
+            ([1, 2.0], "non-negative integers"),
+        ):
+            for backfill in (None, 0):
+                with self.subTest(items=items, backfill=backfill):
+                    seen: list[int] = []
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.runner.run_job(self.job, items, "review", seen.append, backfill_from=backfill)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 0)
+                    self.assertEqual(self.runner.dead_letters(), [])
+
+    def test_sparse_batch_and_input_snapshot(self) -> None:
+        items = [0, 2, 5]
+        seen: list[int] = []
+
+        def handler(item: int) -> None:
+            seen.append(item)
+            if item == 0:
+                items.append(7)
+
+        report = self.runner.run_job(self.job, items, "normal", handler)
+        self.assertEqual(seen, [0, 2, 5])
+        self.assertEqual(report["last_checkpoint"], 5)

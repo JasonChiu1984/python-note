@@ -65,6 +65,12 @@ class BatchJobRunner:
         *,
         backfill_from: int | None = None,
     ) -> dict[str, object]:
+        # Validate the entire batch before a handler can write anything.
+        ordered_items = tuple(items)
+        if any(type(item) is not int or item < 0 for item in ordered_items):
+            raise ValueError("item IDs must be non-negative integers")
+        if any(a >= b for a, b in zip(ordered_items, ordered_items[1:])):
+            raise ValueError("item IDs must be strictly increasing")
         self.acquire_lease(job, worker_id)
         report = SchedulerReport(
             job_name=job.name,
@@ -76,7 +82,7 @@ class BatchJobRunner:
         )
         start_from = backfill_from if backfill_from is not None else self.get_checkpoint(job) + 1
         try:
-            for item in items:
+            for item in ordered_items:
                 if item < start_from:
                     continue
                 self._handle_item(job, item, handler, report)
