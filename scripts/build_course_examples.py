@@ -1,4 +1,8 @@
-"""Refresh source listings embedded in the HTML lessons. Use --check in CI."""
+"""Refresh source listings embedded in the HTML lessons. Use --check in CI.
+
+The example-source markers enclose generated code listings only. Place tutorial
+explanations outside the markers so refreshes do not replace them.
+"""
 import argparse
 from html import escape
 from pathlib import Path
@@ -12,6 +16,8 @@ BLOCK = re.compile(
     r"(<!-- example-source: ([a-z0-9_]+) -->).*?(<!-- /example-source -->)", re.S
 )
 REPOSITORY = "https://github.com/JasonChiu1984/python-note"
+# Readers run the Cython demo before moving on to boundary diagnostics.
+START_HERE = {"cython_so_example": "demo.py"}
 
 
 def source_block(match: re.Match) -> str:
@@ -28,7 +34,8 @@ def source_block(match: re.Match) -> str:
     rows = [start, f'<p class="example-repo"><a href="{REPOSITORY}/tree/main/{encoded_project}">在 GitHub 開啟專案資料夾</a></p>']
     def reading_order(path: Path) -> tuple:
         relative = path.relative_to(folder)
-        return (relative.parts[0] == "tests" or path.name.startswith("test_"),
+        return (relative.as_posix() != START_HERE.get(project),
+                relative.parts[0] == "tests" or path.name.startswith("test_"),
                 path.name == "__init__.py", relative.as_posix())
     for path in sorted(files, key=reading_order):
         name = path.relative_to(folder).as_posix()
