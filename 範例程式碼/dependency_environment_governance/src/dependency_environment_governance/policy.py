@@ -59,6 +59,20 @@ def _ensure_pinned(lines: Iterable[str]) -> None:
             raise GovernanceError(f"Dependency is not pinned: {line}")
 
 
+def _pin_map(lines: Iterable[str], filename: str) -> dict[str, str]:
+    """Compare literal pin strings for this policy, not full PEP 440 resolution."""
+    pins: dict[str, str] = {}
+    for line in lines:
+        if line.startswith("-r "):
+            continue
+        name, version = line.split("==", 1)
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        previous = pins.setdefault(key, version)
+        if version != previous:
+            raise GovernanceError(f"{filename} has conflicting pins for {key}: {previous} vs {version}")
+    return pins
+
+
 def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_RUNTIME_POLICY) -> dict:
     requirements = _read_lines(base_dir / "requirements.txt")
     requirements_dev = _read_lines(base_dir / "requirements-dev.txt")
@@ -73,13 +87,23 @@ def evaluate_governance(base_dir: Path, runtime_policy: RuntimePolicy = DEFAULT_
 
     prod_names = _parse_requirement_names(requirements)
     dev_names = _parse_requirement_names(requirements_dev)
-    constraint_names = set(_parse_requirement_names(constraints))
+    prod_pins = _pin_map(requirements, "requirements.txt")
+    dev_pins = _pin_map(requirements_dev, "requirements-dev.txt")
+    constraint_pins = _pin_map(constraints, "constraints.txt")
 
-    missing_constraints = sorted((set(prod_names) | set(dev_names)) - constraint_names)
+    missing_constraints = sorted((prod_pins.keys() | dev_pins.keys()) - constraint_pins.keys())
     if missing_constraints:
         raise GovernanceError(
             f"constraints.txt is missing pinned packages: {', '.join(missing_constraints)}"
         )
+
+    for filename, pins in (("requirements.txt", prod_pins), ("requirements-dev.txt", dev_pins)):
+        for name, version in pins.items():
+            required = constraint_pins[name]
+            if version != required:
+                raise GovernanceError(
+                    f"{filename} pins {name}=={version}; constraints.txt pins {name}=={required}"
+                )
 
     python_runtime = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     runtime_ok = (sys.version_info.major, sys.version_info.minor) >= runtime_policy.minimum_python
