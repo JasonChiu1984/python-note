@@ -65,6 +65,8 @@ class BatchJobRunner:
         *,
         backfill_from: int | None = None,
     ) -> dict[str, object]:
+        if type(job.max_attempts) is not int or job.max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
         # Validate the entire batch before a handler can write anything.
         ordered_items = tuple(items)
         if any(type(item) is not int or item < 0 for item in ordered_items):

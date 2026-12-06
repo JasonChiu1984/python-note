@@ -301,6 +301,8 @@ class BatchJobRunner:
         *,
         backfill_from: int | None = None,
     ) -&gt; dict[str, object]:
+        if type(job.max_attempts) is not int or job.max_attempts &lt; 1:
+            raise ValueError("max_attempts must be a positive integer")
         # Validate the entire batch before a handler can write anything.
         ordered_items = tuple(items)
         if any(type(item) is not int or item &lt; 0 for item in ordered_items):
@@ -372,6 +374,7 @@ __all__ = [
 <pre tabindex="0"><code>from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from batch_scheduler_engineering.runner import BatchJobRunner, JobConfig, LeaseConflictError, SchedulerExecutionError
 
@@ -471,6 +474,34 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
                     self.assertEqual(self.runner.get_checkpoint(self.job), 0)
                     self.assertEqual(self.runner.dead_letters(), [])
 
+    def test_invalid_attempt_budget_rejects_normal_and_backfill_without_work(self) -&gt; None:
+        self.runner.run_job(self.job, [0], "normal", lambda _: None)
+        for budget in (0, -1, True, 1.5, "2", float("inf"), float("nan")):
+            for backfill in (None, 1):
+                with self.subTest(budget=budget, backfill=backfill):
+                    seen: list[int] = []
+                    job = replace(self.job, max_attempts=budget)
+                    with self.assertRaisesRegex(ValueError, "max_attempts must be a positive integer"):
+                        self.runner.run_job(job, [1], "review", seen.append, backfill_from=backfill)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 0)
+                    self.assertEqual(self.runner.dead_letters(), [])
+
+    def test_one_attempt_means_one_call_and_no_retry(self) -&gt; None:
+        seen: list[int] = []
+
+        def fails_once_or_more(item: int) -&gt; None:
+            seen.append(item)
+            raise SchedulerExecutionError("transient")
+
+        report = self.runner.run_job(
+            replace(self.job, max_attempts=1), [0], "normal", fails_once_or_more
+        )
+        self.assertEqual(seen, [0])
+        self.assertEqual(report["retries"], 0)
+        self.assertEqual(report["processed"], 0)
+        self.assertEqual(report["dead_letters"][0]["attempts"], 1)
+
     def test_sparse_batch_and_input_snapshot(self) -&gt; None:
         items = [0, 2, 5]
         seen: list[int] = []
@@ -553,7 +584,7 @@ site-a/daily-kwh/2026-11-01 已完成，略過（冪等）
       ],
       configuration: [
         ["config-owner", "Configuration", "job contract 要有 owner", "沒有 owner 的批次工作，故障時只會互相推責。", "\"owner\": \"team-ops\"", "responsibility is explicit."],
-        ["config-retry", "Configuration", "retry budget 不可無限", "無限重試只會掩蓋壞資料與浪費資源。", "max_attempts = 3", "retry policy is bounded."],
+        ["config-retry", "Configuration", "retry budget 不可無限", "max_attempts 是含首次執行的總次數：1 代表不重試，3 代表最多重試 2 次。例行與回補遇到非正整數（含布林值）會在取得租約及呼叫 handler 前拋出 ValueError。", "max_attempts = 3", "retry policy is bounded."],
         ["config-backfill", "Configuration", "backfill 要帶 reason 與 window", "回補不是臨時重跑，要能說明從哪裡開始、為何重跑。", "backfill_from=1200", "rerun scope is explicit."]
       ],
       example: [

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from batch_scheduler_engineering.runner import BatchJobRunner, JobConfig, LeaseConflictError, SchedulerExecutionError
 
@@ -99,6 +100,34 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
                     self.assertEqual(seen, [])
                     self.assertEqual(self.runner.get_checkpoint(self.job), 0)
                     self.assertEqual(self.runner.dead_letters(), [])
+
+    def test_invalid_attempt_budget_rejects_normal_and_backfill_without_work(self) -> None:
+        self.runner.run_job(self.job, [0], "normal", lambda _: None)
+        for budget in (0, -1, True, 1.5, "2", float("inf"), float("nan")):
+            for backfill in (None, 1):
+                with self.subTest(budget=budget, backfill=backfill):
+                    seen: list[int] = []
+                    job = replace(self.job, max_attempts=budget)
+                    with self.assertRaisesRegex(ValueError, "max_attempts must be a positive integer"):
+                        self.runner.run_job(job, [1], "review", seen.append, backfill_from=backfill)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 0)
+                    self.assertEqual(self.runner.dead_letters(), [])
+
+    def test_one_attempt_means_one_call_and_no_retry(self) -> None:
+        seen: list[int] = []
+
+        def fails_once_or_more(item: int) -> None:
+            seen.append(item)
+            raise SchedulerExecutionError("transient")
+
+        report = self.runner.run_job(
+            replace(self.job, max_attempts=1), [0], "normal", fails_once_or_more
+        )
+        self.assertEqual(seen, [0])
+        self.assertEqual(report["retries"], 0)
+        self.assertEqual(report["processed"], 0)
+        self.assertEqual(report["dead_letters"][0]["attempts"], 1)
 
     def test_sparse_batch_and_input_snapshot(self) -> None:
         items = [0, 2, 5]
