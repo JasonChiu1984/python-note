@@ -374,8 +374,14 @@ class AsyncWorkerPipeline:
         retry_delay: float = 0.02,
         drain_timeout: float = 5.0,
     ) -&gt; None:
-        if min(worker_count, max_queue_size, max_attempts) &lt; 1:
-            raise ValueError("worker count, queue size and attempts must be positive")
+        limits = (
+            ("worker_count", worker_count),
+            ("max_queue_size", max_queue_size),
+            ("max_attempts", max_attempts),
+        )
+        for name, value in limits:
+            if type(value) is not int or value &lt; 1:
+                raise ValueError(f"{name} must be a positive integer")
         budgets = (per_item_timeout, admission_timeout, job_timeout, drain_timeout)
         if not all(math.isfinite(x) and x &gt; 0 for x in budgets):
             raise ValueError("time budgets must be finite and positive")
@@ -584,6 +590,16 @@ from async_concurrency_engineering import AsyncWorkerPipeline, PermanentJobError
 
 
 class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def test_discrete_limits_require_positive_integers(self) -&gt; None:
+        async def handler(item: WorkItem) -&gt; int:
+            return item.payload
+
+        for name in ("worker_count", "max_queue_size", "max_attempts"):
+            for bad in (0, -1, True, 1.5, float("nan"), float("inf"), "2"):
+                with self.subTest(name=name, value=bad):
+                    with self.assertRaisesRegex(ValueError, f"{name} must be a positive integer"):
+                        AsyncWorkerPipeline(handler, **{name: bad})
+
     async def test_processes_items_with_bounded_workers(self) -&gt; None:
         async def handler(item: WorkItem) -&gt; int:
             await asyncio.sleep(0)
@@ -919,7 +935,7 @@ if __name__ == &quot;__main__&quot;:
       ],
       delivery: [
         ["delivery-metrics", "Metrics", "worker 要輸出核心 metrics", "submitted、succeeded、failed、timed_out、retried、cancelled 是基本營運訊號。", "metrics.timed_out += 1", "operations can see behavior."],
-        ["delivery-config", "Config", "queue size 與 timeout 應可設定", "不同環境容量不同，不應把所有設定寫死在程式內。", "WORKER_COUNT=4 QUEUE_SIZE=100", "deployment can tune safely."],
+        ["delivery-config", "Config", "queue size 與 timeout 應可設定", "worker_count、max_queue_size、max_attempts 只接受正整數；不接受布林值或浮點數。佇列容量只計等待中的工作，不含已由 worker 取走的項目。", "WORKER_COUNT=4 QUEUE_SIZE=100", "deployment can tune safely."],
         ["delivery-smoke", "Smoke", "release smoke 要跑完整 pipeline", "smoke 應驗證至少一個成功、一個 retry 與 metrics。", "python3 scripts/run_async_smoke.py", "release evidence is reproducible."],
         ["delivery-boundary", "Boundary", "CPU-bound 要切出 process 或 native path", "async 不會讓 CPU 計算變平行；需要 ProcessPool、Cython 或外部服務。", "result = await loop.run_in_executor(process_pool, fn)", "event loop remains responsive."]
       ],

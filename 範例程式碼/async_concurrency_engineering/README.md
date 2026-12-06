@@ -1,5 +1,7 @@
 # Async Concurrency Engineering Sample
 
+容量與次數設定：`worker_count`、`max_queue_size` 與 `max_attempts` 只接受大於等於 1 的整數，不接受布林值、浮點數或數字字串；無效值在建立佇列或啟動 worker 前就拋出 `ValueError`。`max_queue_size` 只計等待中的項目，不含正在執行的工作；`max_attempts` 含首次嘗試。參考 [Python asyncio.Queue](https://docs.python.org/3/library/asyncio-queue.html#asyncio.Queue)。
+
 這個範例示範 Python 標準庫 `asyncio` 在 Python 3.11 以上的離線 worker 管線。佇列及結果在記憶體，只用於有限批次；沒有持久化或接收端去重。
 
 ## Architecture

@@ -7,6 +7,16 @@ from async_concurrency_engineering import AsyncWorkerPipeline, PermanentJobError
 
 
 class AsyncWorkerPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def test_discrete_limits_require_positive_integers(self) -> None:
+        async def handler(item: WorkItem) -> int:
+            return item.payload
+
+        for name in ("worker_count", "max_queue_size", "max_attempts"):
+            for bad in (0, -1, True, 1.5, float("nan"), float("inf"), "2"):
+                with self.subTest(name=name, value=bad):
+                    with self.assertRaisesRegex(ValueError, f"{name} must be a positive integer"):
+                        AsyncWorkerPipeline(handler, **{name: bad})
+
     async def test_processes_items_with_bounded_workers(self) -> None:
         async def handler(item: WorkItem) -> int:
             await asyncio.sleep(0)

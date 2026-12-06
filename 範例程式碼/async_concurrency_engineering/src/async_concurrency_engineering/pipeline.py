@@ -72,8 +72,14 @@ class AsyncWorkerPipeline:
         retry_delay: float = 0.02,
         drain_timeout: float = 5.0,
     ) -> None:
-        if min(worker_count, max_queue_size, max_attempts) < 1:
-            raise ValueError("worker count, queue size and attempts must be positive")
+        limits = (
+            ("worker_count", worker_count),
+            ("max_queue_size", max_queue_size),
+            ("max_attempts", max_attempts),
+        )
+        for name, value in limits:
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         budgets = (per_item_timeout, admission_timeout, job_timeout, drain_timeout)
         if not all(math.isfinite(x) and x > 0 for x in budgets):
             raise ValueError("time budgets must be finite and positive")
