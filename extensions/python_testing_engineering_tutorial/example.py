@@ -1,5 +1,6 @@
 """用 unittest 測試設備邏輯：以假時鐘與假通訊取代真實設備，涵蓋正常、逾時與邊界（標準函式庫）。"""
 import io
+import math
 import unittest
 
 
@@ -27,7 +28,7 @@ class FakeModbus:
 
 
 class HighTempAlarm:
-    """連續高於門檻達 delay 秒才告警；通訊失敗時回報 'comm_fail'，不誤報高溫。"""
+    """有效讀值持續高於門檻才告警；逾時或無效讀值都中斷計時。"""
 
     def __init__(self, dev, clock, limit=28.0, delay=60):
         self.dev, self.clock, self.limit, self.delay, self.since = dev, clock, limit, delay, None
@@ -38,6 +39,14 @@ class HighTempAlarm:
         except TimeoutError:
             self.since = None
             return "comm_fail"
+        # NaN 的比較結果不是正常低溫；先驗證資料，再判斷門檻。
+        try:
+            valid = type(v) in (int, float) and math.isfinite(v)
+        except OverflowError:
+            valid = False
+        if not valid:
+            self.since = None
+            return "invalid"
         if v <= self.limit:
             self.since = None
             return "normal"
@@ -67,6 +76,22 @@ class TestHighTempAlarm(unittest.TestCase):
     def test_timeout_resets_and_is_not_alarm(self):
         self.assertEqual(self.run_sequence([29, TimeoutError(), 29, 29]),
                          ["pending", "comm_fail", "pending", "pending"])
+
+    def test_nonfinite_values_are_never_high(self):
+        for reading in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(reading=reading):
+                self.assertEqual(self.run_sequence([reading] * 3), ["invalid"] * 3)
+
+    def test_invalid_types_and_out_of_range_integers(self):
+        for reading in (None, "29", True, 10**400):
+            with self.subTest(reading=reading):
+                self.assertEqual(self.run_sequence([reading]), ["invalid"])
+
+    def test_invalid_reading_resets_delay_before_valid_recovery(self):
+        self.assertEqual(
+            self.run_sequence([29, 29, float("nan"), 29, 29, 29]),
+            ["pending", "pending", "invalid", "pending", "pending", "alarm"],
+        )
 
 
 if __name__ == "__main__":

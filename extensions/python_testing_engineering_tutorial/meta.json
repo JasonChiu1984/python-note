@@ -1,9 +1,9 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-12-07",
  "intro": "本頁說明測試策略。本節示範設備邏輯最難測的兩個部分：時間與通訊。用假時鐘與假通訊取代真實設備，就能在毫秒內測完「連續高溫 60 秒才告警」與「通訊逾時不應誤報高溫」。",
  "example_title": "假時鐘與假通訊測試告警延遲",
- "example_desc": "HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。四個測試涵蓋延遲告警、短暫尖峰、剛好等於門檻，以及逾時重置。範例以 unittest 執行並整理輸出。",
+ "example_desc": "HighTempAlarm 透過注入的 clock 與 dev 取得時間與讀值，測試時換成 FakeClock 與 FakeModbus。溫度須嚴格大於門檻；逾時回報 comm_fail，NaN、無限值或其他無效讀值回報 invalid，兩者都中斷計時。七項 unittest 涵蓋門檻、尖峰、逾時、無效讀值與正常恢復。",
  "run_note": "只需 Python 3.10 以上；也可用 pytest example.py 執行",
  "case": {
   "title": "高溫告警的測試要等一分鐘，所以沒人寫",
@@ -14,7 +14,7 @@
   "steps": [
    "找出邏輯中直接呼叫的時間、亂數、網路與檔案存取，改成可注入的參數。",
    "為每個門檻寫邊界測試：低於、等於、高於。",
-   "通訊失敗要有專門的測試，確認不會被當成正常值或告警值。",
+   "分開測通訊逾時、無效資料、正常值及高溫；缺少有效讀值不等於低溫，也不能延續告警計時。",
    "假物件只模擬介面，真正的設備相容性另外用整合測試驗證。"
   ]
  },
@@ -29,6 +29,15 @@
     {
      "title": "Python 文件：unittest",
      "url": "https://docs.python.org/3/library/unittest.html"
+    }
+   ]
+  },
+  {
+   "text": "先用 math.isfinite() 判斷 NaN 與無限值，再比較門檻。此離線範例假設讀值是原生 int 或 float，不接受布林值；不取代現場設備保護。",
+   "sources": [
+    {
+     "title": "Python 文件：math.isfinite",
+     "url": "https://docs.python.org/3/library/math.html#math.isfinite"
     }
    ]
   }
