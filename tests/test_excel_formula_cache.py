@@ -57,3 +57,17 @@ def test_excel_contents_cover_sections_in_reading_order():
     assert "extension" in outline.sections
     assert len(outline.sections) == len(set(outline.sections))
     assert outline.menu == outline.sections
+
+
+def test_xlsx_architecture_does_not_draw_content_types_as_relationship_source():
+    source = EXAMPLE.with_name("diagram-xlsx-package-architecture.svg").read_text(encoding="utf-8")
+    root = ElementTree.fromstring(source)
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    arrows = [line for group in root.findall("svg:g", ns)
+              if "marker-end" in group.attrib
+              for line in group.findall("svg:line", ns)]
+    assert not any(line.get("x1") == "165" and line.get("y1") == "98" for line in arrows)
+    assert any(line.get("x1") == "165" and line.get("y1") == "182"
+               and line.get("y2") == "210" for line in arrows)
+    page = EXAMPLE.parents[2] / "python_excel_data_processing_tutorial.html"
+    assert source.strip() in page.read_text(encoding="utf-8")
