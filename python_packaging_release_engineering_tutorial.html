@@ -694,7 +694,14 @@ def load_project_metadata(project_root: Path) -&gt; ProjectMetadata:
     name = project.get("name")
     version = project.get("version")
     package = tool.get("package") or str(name).replace("-", "_")
-    changelog = project_root / tool.get("changelog", "CHANGELOG.md")
+    changelog_setting = tool.get("changelog", "CHANGELOG.md")
+    if not isinstance(changelog_setting, str) or not changelog_setting:
+        raise ReleaseGateError("release_gate.changelog must be a relative file path")
+    changelog_path = Path(changelog_setting)
+    changelog = project_root / changelog_path
+    if (changelog_path.is_absolute() or ".." in changelog_path.parts
+            or changelog.is_symlink() or not changelog.resolve().is_relative_to(project_root.resolve())):
+        raise ReleaseGateError("release_gate.changelog must be a regular file in the project")
     dist_dir = project_root / tool.get("dist_dir", "dist")
 
     if not name or not version:
@@ -717,7 +724,7 @@ def validate_release_metadata(project_root: Path) -&gt; ProjectMetadata:
     package_version = read_package_version(project_root, metadata.package)
     if package_version != metadata.version:
         raise ReleaseGateError(f"Version mismatch: pyproject={metadata.version}, package={package_version}")
-    if not metadata.changelog.exists():
+    if not metadata.changelog.is_file():
         raise ReleaseGateError(f"Missing changelog: {metadata.changelog}")
     changelog_text = metadata.changelog.read_text(encoding="utf-8")
     heading = rf"^##[ \t]+v{re.escape(metadata.version)}(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*$"
@@ -726,15 +733,20 @@ def validate_release_metadata(project_root: Path) -&gt; ProjectMetadata:
     return metadata
 
 
-def iter_release_files(project_root: Path) -&gt; Iterable[Path]:
-    include_roots = [project_root / "pyproject.toml", project_root / "README.md", project_root / "CHANGELOG.md", project_root / "src"]
+def iter_release_files(project_root: Path, *, changelog: Path | None = None) -&gt; Iterable[Path]:
+    if changelog is None:
+        changelog = load_project_metadata(project_root).changelog
+    include_roots = (project_root / "pyproject.toml", project_root / "README.md", changelog, project_root / "src")
+    seen: set[Path] = set()
     for root in include_roots:
-        if root.is_file():
-            yield root
-        elif root.is_dir():
-            for path in sorted(root.rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-                    yield path
+        files = (root,) if root.is_file() else (
+            path for path in sorted(root.rglob("*"))
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+        )
+        for path in files:
+            if path not in seen:
+                seen.add(path)
+                yield path
 
 
 def build_source_archive(project_root: Path, dist_dir: Path | None = None) -&gt; Path:
@@ -750,7 +762,7 @@ def build_source_archive(project_root: Path, dist_dir: Path | None = None) -&gt;
         gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
         tarfile.open(fileobj=compressed, mode="w|") as archive,
     ):
-        for path in iter_release_files(project_root):
+        for path in iter_release_files(project_root, changelog=metadata.changelog):
             relative = path.relative_to(project_root)
             tar_info = archive.gettarinfo(str(path), arcname=(Path(prefix) / relative).as_posix())
             tar_info.uid = tar_info.gid = 0
@@ -778,7 +790,7 @@ def write_release_manifest(project_root: Path, archive_path: Path) -&gt; Path:
         "artifact": archive_path.name,
         "sha256": sha256_file(archive_path),
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "files": [str(path.relative_to(project_root)) for path in iter_release_files(project_root)],
+        "files": [path.relative_to(project_root).as_posix() for path in iter_release_files(project_root, changelog=metadata.changelog)],
         "gates": ["metadata", "version", "changelog", "archive", "checksum"],
     }
     manifest_path = archive_path.with_name("release-manifest.json")
@@ -876,6 +888,30 @@ class ReleaseEngineeringTests(unittest.TestCase):
                         validate_release_metadata(copied)
             changelog.write_text("## v0.1.0 - 2026-05-13\n", encoding="utf-8")
             self.assertEqual(validate_release_metadata(copied).version, "0.1.0")
+
+    def test_configured_changelog_is_archived_exactly_once(self) -&gt; None:
+        for relative in ("docs/ReleaseNotes.md", "src/packaging_release_engineering/ReleaseNotes.md"):
+            with self.subTest(changelog=relative), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "project"
+                shutil.copytree(PROJECT_ROOT, copy, ignore=shutil.ignore_patterns("__pycache__", "dist"))
+                config = copy / "pyproject.toml"
+                config.write_text(config.read_text(encoding="utf-8").replace(
+                    'changelog = "CHANGELOG.md"', f'changelog = "{relative}"'
+                ), encoding="utf-8")
+                notes = copy / relative
+                notes.parent.mkdir(parents=True, exist_ok=True)
+                payload = b"## v0.1.0 - 2026-05-13\nActual release notes.\n"
+                notes.write_bytes(payload)
+                (copy / "CHANGELOG.md").unlink()
+                archive_path, manifest_path = run_release_gate(copy, dist_dir=Path(tmp) / "out")
+                member = f"packaging-release-engineering-0.1.0/{relative}"
+                with tarfile.open(archive_path, "r:gz") as archive:
+                    self.assertEqual(archive.getnames().count(member), 1)
+                    with archive.extractfile(member) as f:
+                        self.assertEqual(f.read(), payload)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["files"].count(relative), 1)
+                self.assertNotIn("CHANGELOG.md", manifest["files"])
 
     def test_run_release_gate_writes_manifest(self) -&gt; None:
         with tempfile.TemporaryDirectory(prefix="release-manifest-") as tmp:
@@ -1270,7 +1306,7 @@ d3d5861e9ea6cbf19696b47dd712a900fbb326192e16813e3e2114bb8117e6ec  bmsgateway-2.5
       ],
       sample: [
         ["sample-metadata", "Sample", "範例驗證 pyproject 與 __version__", "release gate 會讀取 metadata 並檢查 package 版本一致。", "validate_release_metadata(project_root)", "metadata gate passes."],
-        ["sample-archive", "Sample", "範例建立 deterministic source archive", "tar.gz 只包含必要 source 與文件，排除 generated output。", "build_source_archive(project_root)", "clean archive is created."],
+        ["sample-archive", "Sample", "範例建立 deterministic source archive", "tar.gz 與 manifest 使用設定的 changelog（例如 docs/ReleaseNotes.md），並排除重複項。預設為 CHANGELOG.md。", "build_source_archive(project_root)", "clean archive is created."],
         ["sample-manifest", "Sample", "範例寫出 release manifest", "manifest 記錄 artifact、SHA-256、files 與 gates。", "write_release_manifest(project_root, archive)", "machine-readable evidence exists."],
         ["sample-smoke", "Sample", "smoke script 串起交付驗收", "run_release_smoke.py 驗證 metadata、archive、checksum 與 manifest。", "python3 scripts/run_release_smoke.py", "release smoke passed."]
       ]

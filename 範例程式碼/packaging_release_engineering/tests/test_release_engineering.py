@@ -76,6 +76,30 @@ class ReleaseEngineeringTests(unittest.TestCase):
             changelog.write_text("## v0.1.0 - 2026-05-13\n", encoding="utf-8")
             self.assertEqual(validate_release_metadata(copied).version, "0.1.0")
 
+    def test_configured_changelog_is_archived_exactly_once(self) -> None:
+        for relative in ("docs/ReleaseNotes.md", "src/packaging_release_engineering/ReleaseNotes.md"):
+            with self.subTest(changelog=relative), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "project"
+                shutil.copytree(PROJECT_ROOT, copy, ignore=shutil.ignore_patterns("__pycache__", "dist"))
+                config = copy / "pyproject.toml"
+                config.write_text(config.read_text(encoding="utf-8").replace(
+                    'changelog = "CHANGELOG.md"', f'changelog = "{relative}"'
+                ), encoding="utf-8")
+                notes = copy / relative
+                notes.parent.mkdir(parents=True, exist_ok=True)
+                payload = b"## v0.1.0 - 2026-05-13\nActual release notes.\n"
+                notes.write_bytes(payload)
+                (copy / "CHANGELOG.md").unlink()
+                archive_path, manifest_path = run_release_gate(copy, dist_dir=Path(tmp) / "out")
+                member = f"packaging-release-engineering-0.1.0/{relative}"
+                with tarfile.open(archive_path, "r:gz") as archive:
+                    self.assertEqual(archive.getnames().count(member), 1)
+                    with archive.extractfile(member) as f:
+                        self.assertEqual(f.read(), payload)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["files"].count(relative), 1)
+                self.assertNotIn("CHANGELOG.md", manifest["files"])
+
     def test_run_release_gate_writes_manifest(self) -> None:
         with tempfile.TemporaryDirectory(prefix="release-manifest-") as tmp:
             archive_path, manifest_path = run_release_gate(PROJECT_ROOT, dist_dir=Path(tmp))

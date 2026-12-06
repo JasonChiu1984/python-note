@@ -40,7 +40,14 @@ def load_project_metadata(project_root: Path) -> ProjectMetadata:
     name = project.get("name")
     version = project.get("version")
     package = tool.get("package") or str(name).replace("-", "_")
-    changelog = project_root / tool.get("changelog", "CHANGELOG.md")
+    changelog_setting = tool.get("changelog", "CHANGELOG.md")
+    if not isinstance(changelog_setting, str) or not changelog_setting:
+        raise ReleaseGateError("release_gate.changelog must be a relative file path")
+    changelog_path = Path(changelog_setting)
+    changelog = project_root / changelog_path
+    if (changelog_path.is_absolute() or ".." in changelog_path.parts
+            or changelog.is_symlink() or not changelog.resolve().is_relative_to(project_root.resolve())):
+        raise ReleaseGateError("release_gate.changelog must be a regular file in the project")
     dist_dir = project_root / tool.get("dist_dir", "dist")
 
     if not name or not version:
@@ -63,7 +70,7 @@ def validate_release_metadata(project_root: Path) -> ProjectMetadata:
     package_version = read_package_version(project_root, metadata.package)
     if package_version != metadata.version:
         raise ReleaseGateError(f"Version mismatch: pyproject={metadata.version}, package={package_version}")
-    if not metadata.changelog.exists():
+    if not metadata.changelog.is_file():
         raise ReleaseGateError(f"Missing changelog: {metadata.changelog}")
     changelog_text = metadata.changelog.read_text(encoding="utf-8")
     heading = rf"^##[ \t]+v{re.escape(metadata.version)}(?:[ \t]+-[ \t]+[^\r\n]+)?[ \t]*$"
@@ -72,15 +79,20 @@ def validate_release_metadata(project_root: Path) -> ProjectMetadata:
     return metadata
 
 
-def iter_release_files(project_root: Path) -> Iterable[Path]:
-    include_roots = [project_root / "pyproject.toml", project_root / "README.md", project_root / "CHANGELOG.md", project_root / "src"]
+def iter_release_files(project_root: Path, *, changelog: Path | None = None) -> Iterable[Path]:
+    if changelog is None:
+        changelog = load_project_metadata(project_root).changelog
+    include_roots = (project_root / "pyproject.toml", project_root / "README.md", changelog, project_root / "src")
+    seen: set[Path] = set()
     for root in include_roots:
-        if root.is_file():
-            yield root
-        elif root.is_dir():
-            for path in sorted(root.rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-                    yield path
+        files = (root,) if root.is_file() else (
+            path for path in sorted(root.rglob("*"))
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+        )
+        for path in files:
+            if path not in seen:
+                seen.add(path)
+                yield path
 
 
 def build_source_archive(project_root: Path, dist_dir: Path | None = None) -> Path:
@@ -96,7 +108,7 @@ def build_source_archive(project_root: Path, dist_dir: Path | None = None) -> Pa
         gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as compressed,
         tarfile.open(fileobj=compressed, mode="w|") as archive,
     ):
-        for path in iter_release_files(project_root):
+        for path in iter_release_files(project_root, changelog=metadata.changelog):
             relative = path.relative_to(project_root)
             tar_info = archive.gettarinfo(str(path), arcname=(Path(prefix) / relative).as_posix())
             tar_info.uid = tar_info.gid = 0
@@ -124,7 +136,7 @@ def write_release_manifest(project_root: Path, archive_path: Path) -> Path:
         "artifact": archive_path.name,
         "sha256": sha256_file(archive_path),
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "files": [str(path.relative_to(project_root)) for path in iter_release_files(project_root)],
+        "files": [path.relative_to(project_root).as_posix() for path in iter_release_files(project_root, changelog=metadata.changelog)],
         "gates": ["metadata", "version", "changelog", "archive", "checksum"],
     }
     manifest_path = archive_path.with_name("release-manifest.json")

@@ -36,7 +36,7 @@ python3 scripts/run_release_smoke.py
 
 - `pyproject.toml` 專案名稱與版本存在
 - package `__version__` 與 project version 一致
-- `CHANGELOG.md` 有對應 `v<version>` 條目
+- 依 `[tool.release_gate].changelog` 檢查對應的 `v<version>` 條目。預設 `CHANGELOG.md`，可改成專案內的相對檔案路徑（例如 `docs/ReleaseNotes.md`）；同一檔案必須在 tar.gz 和 manifest 各出現一次。
 - source archive 不包含 `dist/`、`__pycache__`、`.pyc`
 - 同一工具鏈、相同來源內容及檔案權限下，tar 成員與 gzip 外層的時間欄固定，重跑的 tar.gz 可逐位元組比對。不同 Python／zlib 版本不保證相同。帶有生成時間的 manifest 不在此保證範圍內。
 - manifest 會記錄 artifact、checksum、檔案清單與 gate 狀態
