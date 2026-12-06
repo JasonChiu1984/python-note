@@ -417,6 +417,7 @@ if __name__ == &#x27;__main__&#x27;:
 <p>從 migration.py 對照舊資料讀取、回填與重新執行時的狀態。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/data_evolution_governance
 PYTHONPATH=src python3 scripts/run_data_evolution_smoke.py</code></pre>
+<p>本範例的 <code>rollback_validated</code> 只代表：本次輸出至少有一筆 v2、未發現漂移，且 v2 可經 <code>LegacyReader</code> 轉成對應的 v1 欄位與值。空批次、只有 v1、格式漂移或值不符均不算通過。這是範例轉接器的讀取驗證，不代表已還原資料庫或用實際舊版服務驗證。</p>
 <!-- example-source: data_evolution_governance -->
 <p class="example-repo"><a href="https://github.com/JasonChiu1984/python-note/tree/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/data_evolution_governance">在 GitHub 開啟專案資料夾</a></p>
 <details class="example-file"><summary><code>scripts/run_data_evolution_smoke.py</code></summary>
@@ -462,7 +463,7 @@ if __name__ == "__main__":
 
 from dataclasses import dataclass
 
-from .models import DataEvolutionError, LegacyReader, read_record
+from .models import LegacyReader, read_record
 
 
 @dataclass(frozen=True)
@@ -506,6 +507,33 @@ def apply_expand(payload: dict[str, object]) -&gt; dict[str, object]:
     return expanded
 
 
+def _rollback_read_validated(items: list[dict[str, object]]) -&gt; bool:
+    reader = LegacyReader()
+    checked = 0
+    for item in items:
+        try:
+            version = int(item.get("schema_version", 1))
+            if version == 1:
+                continue
+            if version != 2:
+                return False
+            record = read_record(item)
+            legacy = reader.read(item)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if legacy != {
+            "record_id": record.record_id,
+            "device_id": record.device_id,
+            "timestamp": record.timestamp,
+            "value": record.value,
+            "level": record.severity,
+            "schema_version": 1,
+        }:
+            return False
+        checked += 1
+    return checked &gt; 0
+
+
 def backfill_records(
     records: list[dict[str, object]],
     *,
@@ -526,7 +554,7 @@ def backfill_records(
             continue
         try:
             expanded = apply_expand(payload)
-        except (KeyError, TypeError, ValueError, DataEvolutionError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             drifted += 1
             output.append(payload)
             continue
@@ -536,7 +564,7 @@ def backfill_records(
         processed_in_run += 1
         if stop_after is not None and processed_in_run &gt;= stop_after:
             break
-    rollback_validated = all("level" in LegacyReader().read(item) for item in output if int(item.get("schema_version", 1)) == 2)
+    rollback_validated = drifted == 0 and _rollback_read_validated(output)
     return output, MigrationSummary(
         upgraded=upgraded,
         skipped=skipped,
@@ -728,6 +756,35 @@ class DataEvolutionGovernanceTests(unittest.TestCase):
         legacy = LegacyReader().read(upgraded[0])
         self.assertEqual(legacy["level"], "warning")
         self.assertEqual(legacy["schema_version"], 1)
+
+    def test_no_v2_evidence_is_not_rollback_validated(self) -&gt; None:
+        _, empty = backfill_records([])
+        self.assertFalse(empty.rollback_validated)
+        _, skipped = backfill_records([sample_records()[0]], checkpoint=Checkpoint(1))
+        self.assertEqual(skipped.skipped, 1)
+        self.assertFalse(skipped.rollback_validated)
+
+    def test_drift_is_preserved_and_disqualifies_rollback_evidence(self) -&gt; None:
+        for bad in (
+            dict(sample_records()[0], record_id=99, schema_version="invalid"),
+            dict(sample_records()[0], record_id=99, schema_version=2),
+            dict(drift_record(), schema_version=2, severity="warning"),
+            dict(sample_records()[0], record_id=99, schema_version=float("inf")),
+        ):
+            with self.subTest(bad=bad):
+                rows, summary = backfill_records([*sample_records(), bad])
+                self.assertEqual(rows[-1], bad)
+                self.assertEqual(summary.last_processed_id, 3)
+                self.assertEqual(summary.drifted, 1)
+                self.assertFalse(summary.rollback_validated)
+                _, skipped = backfill_records([*sample_records(), bad], checkpoint=Checkpoint(99))
+                self.assertFalse(skipped.rollback_validated)
+
+    def test_rollback_reads_preserve_v2_values_not_just_field_names(self) -&gt; None:
+        row = dict(sample_records()[2], severity="", level="warning")
+        _, summary = backfill_records([row])
+        self.assertEqual(summary.upgraded, 1)
+        self.assertFalse(summary.rollback_validated)
 
     def test_report_writes_summary(self) -&gt; None:
         with tempfile.TemporaryDirectory() as tmpdir:

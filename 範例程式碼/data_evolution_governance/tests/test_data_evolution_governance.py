@@ -39,6 +39,35 @@ class DataEvolutionGovernanceTests(unittest.TestCase):
         self.assertEqual(legacy["level"], "warning")
         self.assertEqual(legacy["schema_version"], 1)
 
+    def test_no_v2_evidence_is_not_rollback_validated(self) -> None:
+        _, empty = backfill_records([])
+        self.assertFalse(empty.rollback_validated)
+        _, skipped = backfill_records([sample_records()[0]], checkpoint=Checkpoint(1))
+        self.assertEqual(skipped.skipped, 1)
+        self.assertFalse(skipped.rollback_validated)
+
+    def test_drift_is_preserved_and_disqualifies_rollback_evidence(self) -> None:
+        for bad in (
+            dict(sample_records()[0], record_id=99, schema_version="invalid"),
+            dict(sample_records()[0], record_id=99, schema_version=2),
+            dict(drift_record(), schema_version=2, severity="warning"),
+            dict(sample_records()[0], record_id=99, schema_version=float("inf")),
+        ):
+            with self.subTest(bad=bad):
+                rows, summary = backfill_records([*sample_records(), bad])
+                self.assertEqual(rows[-1], bad)
+                self.assertEqual(summary.last_processed_id, 3)
+                self.assertEqual(summary.drifted, 1)
+                self.assertFalse(summary.rollback_validated)
+                _, skipped = backfill_records([*sample_records(), bad], checkpoint=Checkpoint(99))
+                self.assertFalse(skipped.rollback_validated)
+
+    def test_rollback_reads_preserve_v2_values_not_just_field_names(self) -> None:
+        row = dict(sample_records()[2], severity="", level="warning")
+        _, summary = backfill_records([row])
+        self.assertEqual(summary.upgraded, 1)
+        self.assertFalse(summary.rollback_validated)
+
     def test_report_writes_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             _, summary = backfill_records(sample_records())

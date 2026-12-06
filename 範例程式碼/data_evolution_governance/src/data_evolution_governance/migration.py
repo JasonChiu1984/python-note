@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .models import DataEvolutionError, LegacyReader, read_record
+from .models import LegacyReader, read_record
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,33 @@ def apply_expand(payload: dict[str, object]) -> dict[str, object]:
     return expanded
 
 
+def _rollback_read_validated(items: list[dict[str, object]]) -> bool:
+    reader = LegacyReader()
+    checked = 0
+    for item in items:
+        try:
+            version = int(item.get("schema_version", 1))
+            if version == 1:
+                continue
+            if version != 2:
+                return False
+            record = read_record(item)
+            legacy = reader.read(item)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if legacy != {
+            "record_id": record.record_id,
+            "device_id": record.device_id,
+            "timestamp": record.timestamp,
+            "value": record.value,
+            "level": record.severity,
+            "schema_version": 1,
+        }:
+            return False
+        checked += 1
+    return checked > 0
+
+
 def backfill_records(
     records: list[dict[str, object]],
     *,
@@ -66,7 +93,7 @@ def backfill_records(
             continue
         try:
             expanded = apply_expand(payload)
-        except (KeyError, TypeError, ValueError, DataEvolutionError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             drifted += 1
             output.append(payload)
             continue
@@ -76,7 +103,7 @@ def backfill_records(
         processed_in_run += 1
         if stop_after is not None and processed_in_run >= stop_after:
             break
-    rollback_validated = all("level" in LegacyReader().read(item) for item in output if int(item.get("schema_version", 1)) == 2)
+    rollback_validated = drifted == 0 and _rollback_read_validated(output)
     return output, MigrationSummary(
         upgraded=upgraded,
         skipped=skipped,

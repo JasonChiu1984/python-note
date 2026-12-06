@@ -10,6 +10,8 @@
 - rollback read 驗證
 - migration report evidence
 
+本範例的 `rollback_validated` 只代表：本次輸出至少有一筆 v2、未發現漂移，且 v2 可經 `LegacyReader` 轉成對應的 v1 欄位與值。空批次、只有 v1、格式漂移或值不符均不算通過。這是範例轉接器的讀取驗證，不代表已還原資料庫或用實際舊版服務驗證。
+
 ## 執行
 
 ```bash
