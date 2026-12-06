@@ -15,54 +15,82 @@ app = FastAPI()
 
 DEMO_PAGE = """<!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>資料流連接實驗</title>
+<style>pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>
 <h1>離線合成資料：Fetch、SSE、WebSocket</h1>
 <button id="fetch">讀快照</button>
 <button id="sse">啟動 SSE</button>
 <button id="ws">啟動 WebSocket</button>
-<button id="stop">中止串流</button>
+<button id="stop">停止讀取</button>
 <pre id="output" aria-live="polite"></pre>
 <script>
 const byId = id => document.getElementById(id);
-let stream, socket;
+let request, stream, socket;
 function show(record) { byId("output").textContent = JSON.stringify(record, null, 2); }
 function stop() {
-  stream?.close();
-  socket?.close();
-  stream = socket = undefined;
+  // 先撤銷所有權，再取消：先前連線晚到的事件不能更新畫面。
+  const pending = request, source = stream, conn = socket;
+  request = stream = socket = undefined;
+  pending?.abort();
+  source?.close();
+  conn?.close();
 }
 byId("stop").onclick = stop;
 byId("fetch").onclick = async () => {
+  stop();
   const ctl = new AbortController();
+  request = ctl;
   const timer = setTimeout(() => ctl.abort(), 2000);
   try {
     const res = await fetch("/api/snapshot", {signal: ctl.signal});
     if (!res.ok) throw new Error("HTTP " + res.status);
-    show(await res.json());
+    const record = await res.json();
+    if (request === ctl) show(record);
   } catch (e) {
-    show({error: e.name, message: e.message});
-  } finally { clearTimeout(timer); }
+    if (request === ctl) show({error: e.name, message: e.message});
+  } finally {
+    clearTimeout(timer);
+    if (request === ctl) request = undefined;
+  }
 };
 byId("sse").onclick = () => {
   stop();
-  stream = new EventSource("/api/events");
-  stream.addEventListener("reading", e => {
+  const source = new EventSource("/api/events");
+  stream = source;
+  source.addEventListener("reading", e => {
+    if (stream !== source) return;
     show(JSON.parse(e.data));
-    if (e.lastEventId === "3") stream?.close();
+    if (e.lastEventId === "3") {
+      stream = undefined;
+      source.close();
+    }
   });
-  stream.onerror = () => { show({error: "SSE disconnected"}); stop(); };
+  source.onerror = () => {
+    if (stream !== source) return;
+    show({error: "SSE disconnected"});
+    stop();
+  };
 };
 byId("ws").onclick = () => {
   stop();
   const url = new URL("/api/ws", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  socket = new WebSocket(url);
-  socket.onopen = () => socket.send("snapshot");
-  socket.onmessage = e => {
+  const conn = new WebSocket(url);
+  socket = conn;
+  conn.onopen = () => { if (socket === conn) conn.send("snapshot"); };
+  conn.onmessage = e => {
+    if (socket !== conn) return;
     show(JSON.parse(e.data));
-    socket?.close();
+    socket = undefined;
+    conn.close();
   };
-  socket.onerror = () => show({error:"WebSocket error"});
+  conn.onerror = () => {
+    if (socket === conn) show({error:"WebSocket error"});
+  };
+  conn.onclose = () => {
+    if (socket === conn) socket = undefined;
+  };
 };
 addEventListener("pagehide", stop);
 </script>"""
