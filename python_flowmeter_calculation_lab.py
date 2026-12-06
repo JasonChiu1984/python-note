@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 import json
 import math
 from typing import Iterable
@@ -62,7 +63,7 @@ class Reading:
 
 
 def dp_to_flow(
-    dp_kpa: float, *, fs_dp_kpa: float, fs_flow_m3_h: float, cutoff_kpa: float = 0,
+    dp_kpa: float | Fraction, *, fs_dp_kpa: float, fs_flow_m3_h: float, cutoff_kpa: float = 0,
 ) -> Reading:
     """只處理尚未平方根萃取、零起點的單向 ΔP，簡化為固定密度。"""
     positive("差壓滿量程 kPa", fs_dp_kpa)
@@ -71,13 +72,15 @@ def dp_to_flow(
         raise ValueError("低流量切除必須非負且小於差壓滿量程")
     if not math.isfinite(dp_kpa):
         return Reading(None, "invalid")
-    if dp_kpa < 0:
+    # Compare normalized decimals; never mix Fraction and float at boundaries.
+    dp, full_scale = Fraction(str(dp_kpa)), Fraction(str(fs_dp_kpa))
+    if dp < 0:
         return Reading(None, "negative_dp")
-    if dp_kpa > fs_dp_kpa:
+    if dp > full_scale:
         return Reading(None, "over_range")
-    if dp_kpa < cutoff_kpa:
+    if dp < Fraction(str(cutoff_kpa)):
         return Reading(0.0, "low_flow_cutoff")
-    return Reading(fs_flow_m3_h * math.sqrt(dp_kpa / fs_dp_kpa), "ok")
+    return Reading(fs_flow_m3_h * math.sqrt(dp / full_scale), "ok")
 
 
 def decode_ma(
@@ -108,7 +111,9 @@ def decode_ma(
     if mode == "linear_flow":
         return Reading(min_flow_m3_h + fraction * (max_flow_m3_h - min_flow_m3_h), "ok")
     assert fs_dp_kpa is not None
-    return dp_to_flow(fraction * fs_dp_kpa, fs_dp_kpa=fs_dp_kpa,
+    # Don't round through a binary-float intermediate before comparing the cutoff.
+    dp = (Fraction(str(ma)) - 4) * Fraction(str(fs_dp_kpa)) / 16
+    return dp_to_flow(dp, fs_dp_kpa=fs_dp_kpa,
                       fs_flow_m3_h=max_flow_m3_h, cutoff_kpa=cutoff_kpa)
 
 
@@ -233,6 +238,22 @@ class FlowTests(unittest.TestCase):
                            (0.4, Reading(0, "low_flow_cutoff"))]:
             self.assertEqual(dp_to_flow(dp, fs_dp_kpa=100, fs_flow_m3_h=100, cutoff_kpa=.5), result)
         self.assertGreater(dp_to_flow(.5, fs_dp_kpa=100, fs_flow_m3_h=100, cutoff_kpa=.5).value_m3_h, 0)
+
+    def test_decode_raw_dp_cutoff_is_strict_at_exact_boundary(self):
+        settings = dict(mode="raw_dp", max_flow_m3_h=100, fs_dp_kpa=100, cutoff_kpa=5)
+        self.assertEqual(decode_ma(4.7999, **settings), Reading(0.0, "low_flow_cutoff"))
+        equal = decode_ma(4.8, **settings)  # Exactly 5 kPa, not below 5 kPa.
+        self.assertEqual(equal.quality, "ok")
+        self.assertAlmostEqual(equal.value_m3_h, 100 * math.sqrt(.05))
+        above = decode_ma(4.8001, **settings)
+        self.assertEqual(above.quality, "ok")
+        self.assertGreater(above.value_m3_h, equal.value_m3_h)
+
+    def test_decode_raw_dp_accepts_exact_decimal_full_scale(self):
+        self.assertEqual(
+            decode_ma(20, mode="raw_dp", max_flow_m3_h=100, fs_dp_kpa=.3),
+            Reading(100.0, "ok"),
+        )
 
     def test_trapezoid_and_invalid_gaps(self):
         r = demo()["integration"]

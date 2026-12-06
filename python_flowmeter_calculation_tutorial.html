@@ -31,7 +31,7 @@
 </div>
 <div class="row"><a class="btn primary" href="#calculator">試算合成資料</a><a class="btn" href="python_flowmeter_calculation_lab.py" download>下載 Python 範例＋測試</a></div>
 </section>
-<nav class="nav" aria-label="章節索引"><a href="#architecture">量測架構</a><a href="#geometry">滿管與換算</a><a href="#signals">訊號與圖表</a><a href="#calculator">互動試算</a><a href="#total">時間積分</a><a href="#compare">40% 差異</a><a href="#python">Python 實作</a><a href="#references">來源</a></nav>
+<nav class="nav" aria-label="章節索引"><a href="#architecture">量測架構</a><a href="#geometry">滿管與換算</a><a href="#signals">訊號與圖表</a><a href="#calculator">互動試算</a><a href="#total">時間積分</a><a href="#compare">40% 差異</a><a href="#python">Python 實作</a><a href="#references">來源</a><a href="#extension">延伸實作</a></nav>
 <section class="panel" id="architecture">
 <p class="kicker">01 / architecture</p><h2>量測架構：原始訊號與數據契約分層</h2>
 <figure aria-label="從管路到歷史紀錄的量測架構">
@@ -84,6 +84,7 @@
 <section class="panel" id="calculator">
 <p class="kicker">04 / supervised simulation</p><h2>在瀏覽器用合成數值試算</h2>
 <p>所有計算只在此頁本機執行。預設配置對應上面的案例，切換模式不會修改真機。</p>
+<p>本試算及下載程式以差壓 <strong>低於</strong>切除值時才顯示無效零值；等於門檻仍換算。例如 4.8 mA、差壓上量程 100 kPa、切除值 5 kPa，結果為 5 kPa 與 22.36 m³/h（流量上量程 100 m³/h）。判斷前先按十進位數值比較，避免浮點誤差把 5 kPa 算成略低於 5。<a href="#extension">延伸實作</a>採用另一個明列的含等號策略，不套用到此試算。</p>
 <form id="calc">
 <label class="mode-label" for="mode">選擇來源<select id="mode">
 <option value="geometry">滿管平均流速</option><option value="pulse">脈衝計數（pulse/L）</option>
@@ -412,6 +413,20 @@ if __name__ == &quot;__main__&quot;:
     result.dataset.error = String(error);
   };
   const units = (v) => fmt(v / 3600, 8)+" m³/s · "+fmt(v)+" m³/h · "+fmt(v * 1000 / 60)+" L/min";
+  // Input numbers have already passed browser validation. Compare their
+  // decimal representations exactly; use float only for the displayed flow.
+  const ratio = (value) => {
+    const [mantissa, exponent = "0"] = String(value).split("e");
+    const [whole, decimals = ""] = mantissa.split(".");
+    const digits = BigInt(whole + decimals);
+    const scale = decimals.length - Number(exponent);
+    return scale >= 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
+  };
+  const belowDpCutoff = (ma, maximum, cutoff) => {
+    const [a, b] = ratio(ma), [c, d] = ratio(maximum), [e, f] = ratio(cutoff);
+    // Compare (mA − 4) × full-scale kPa / 16 with cutoff kPa.
+    return (a - 4n * b) * c * f < 16n * b * d * e;
+  };
   function visibility() {
     panels.forEach(p => {
       const name = p.dataset.panel;
@@ -443,7 +458,7 @@ if __name__ == &quot;__main__&quot;:
           const maximum = reading("dpfs"), cutoff = reading("cutoff");
           if (cutoff >= maximum) throw new Error("低流量切除必須低於差壓上量程。");
           const dp = frac * maximum;
-          if (dp < cutoff) {
+          if (belowDpCutoff(i, maximum, cutoff)) {
             out("low_flow_cutoff：ΔP "+fmt(dp)+" kPa，顯示 0，但不視為經量測的有效零值。",true);
           } else {
             out("raw_dp：ΔP "+fmt(dp)+" kPa，開根一次；流量 "+units(Math.sqrt(dp / maximum) * fs));
