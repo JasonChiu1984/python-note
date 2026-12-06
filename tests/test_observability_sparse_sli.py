@@ -45,3 +45,23 @@ def test_original_window_keeps_numeric_outputs(capsys):
     assert "輪詢 9 次，成功率 77.8%" in out
     assert "P95 = 144 ms，最大 180 ms" in out
     assert "消耗速率 22.2 倍" in out
+
+
+@pytest.mark.parametrize(
+    ("event", "field"),
+    [
+        ({**OK, "ok": 2}, "ok"),
+        ({**OK, "ok": "false"}, "ok"),
+        ({**OK, "ms": True}, "ms"),
+        ({**OK, "ms": float("nan")}, "ms"),
+        ({**OK, "ms": float("inf")}, "ms"),
+        ({**OK, "ms": 10 ** 320}, "ms"),
+        ({**OK, "ms": -1}, "ms"),
+        ({**OK, "device": ""}, "device"),
+        ({**FAIL, "err": None}, "err"),
+    ],
+)
+def test_invalid_poll_stops_before_reporting(event, field, capsys):
+    with pytest.raises(ValueError, match=rf"第 2 行：.*\b{field}\b"):
+        report([OK, event], capsys)
+    assert capsys.readouterr().out == ""

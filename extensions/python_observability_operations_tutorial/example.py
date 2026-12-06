@@ -1,5 +1,6 @@
 """從結構化日誌計算 SLI：成功率、P95 延遲、錯誤預算消耗（標準函式庫）。"""
 import json
+from math import isfinite
 from statistics import quantiles
 
 LOG = """\
@@ -17,8 +18,43 @@ LOG = """\
 SLO_SUCCESS = 0.99                       # 目標：99% 輪詢成功
 
 
+def validated_polls(log):
+    polls = []
+    for line_no, line in enumerate(log.splitlines(), 1):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            raise ValueError(f"第 {line_no} 行：JSON 無法解析") from None
+        if not isinstance(record, dict) or not isinstance(record.get("event"), str):
+            raise ValueError(f"第 {line_no} 行：必須是含 event 字串的物件")
+        if record["event"] != "poll":
+            continue
+
+        def nonempty_text(field):
+            value = record.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"第 {line_no} 行：{field} 必須是非空文字")
+
+        nonempty_text("device")
+        if type(record.get("ok")) is not bool:
+            raise ValueError(f"第 {line_no} 行：ok 必須是 JSON 布林值")
+        if record["ok"]:
+            duration = record.get("ms")
+            try:
+                valid = type(duration) in (int, float) and 0 <= duration and isfinite(duration)
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError(f"第 {line_no} 行：成功輪詢的 ms 必須是非負有限數字")
+        else:
+            nonempty_text("ts")
+            nonempty_text("err")
+        polls.append(record)
+    return polls
+
+
 def report(log):
-    polls = [r for r in map(json.loads, log.splitlines()) if r["event"] == "poll"]
+    polls = validated_polls(log)
     ok = sum(r["ok"] for r in polls)
     rate = ok / len(polls) if polls else None
     lat = [r["ms"] for r in polls if r["ok"]]
