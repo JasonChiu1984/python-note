@@ -30,3 +30,12 @@ def test_regression_tutorial_lists_existing_sections_in_order():
     assert outline.sections[-1] == "extension"
     assert len(outline.sections) == len(set(outline.sections))
     assert outline.menu == outline.sections
+
+
+def test_fastapi_tutorial_menu_tracks_reading_order():
+    page = Path(__file__).resolve().parents[1] / "python_fastapi_engineering_tutorial.html"
+    outline = TutorialOutline()
+    outline.feed(page.read_text(encoding="utf-8"))
+    assert len(outline.menu) == len(set(outline.menu)) == 12
+    assert all(outline.sections.count(anchor) == 1 for anchor in outline.menu)
+    assert outline.menu == [section for section in outline.sections if section in outline.menu]
