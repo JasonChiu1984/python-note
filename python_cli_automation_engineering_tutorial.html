@@ -20,7 +20,6 @@
       font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
     body { margin: 0; color: var(--ink); background: linear-gradient(180deg, #f4efe7 0, var(--paper) 34rem); line-height: 1.72; }
     code, pre { font-family: var(--mono); }
     .layout { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); min-height: 100vh; }
@@ -109,7 +108,6 @@
     <aside>
       <a class="brand" href="#top"><span class="logo">CLI</span><span><strong>CLI 自動化工程</strong><br><small>subcommand、dry-run、report</small></span></a>
       <nav aria-label="章節導覽">
-        <a href="#roadmap-core-research">深度研究與實作</a>
         <a href="index.html">回教材入口</a>
         <a href="#overview">Overview</a>
         <a href="#architecture">Architecture</a>
@@ -119,7 +117,9 @@
         <a href="#verification">Verification</a>
         <a href="#troubleshooting">Troubleshooting</a>
         <a href="#best-practices">Best Practices</a>
+        <a href="#roadmap-core-research">深度研究與實作</a>
         <a href="#cli-internals">CLI 內部流程與實作</a>
+        <a href="#extension">延伸實作與自我檢查</a>
       </nav>
       <div class="progress-box" id="progressSummary">完成 0 / 24</div>
     </aside>
@@ -658,6 +658,7 @@ os.fsync(temp.fileno())
 # 先關閉暫存檔，再於同一目錄／檔案系統替換
 os.replace(staging, target)</code></pre>
           <p>這個順序防止讀到只寫一半的 JSON；但不等於斷電持久性保證，也不提供鎖定或多寫入者序列化。需要斷電耐受時要按部署平台與檔案系統評估目錄同步、備份及恢復測試。寫入只用可信目錄，不把這個案例當作對不可信共享路徑的安全邊界。</p>
+          <p>JSON 設定與報告在驗證欄位之前，先用 <a href="https://docs.python.org/3/library/json.html#repeated-names-within-an-object"><code>object_pairs_hook</code></a> 拒絕任何物件內的重複欄位。預設的 <code>json.load()</code> 只留下同名欄位的最後一個值；例如 <code>{"limit":20,"limit":400}</code> 現在會退出 2，不會套用 400，也不會覆寫舊報告。同一欄位出現在不同設定來源則仍依既有優先順序處理。</p>
           <p><strong>可重複驗收：</strong>用 <code>subprocess.run([...], capture_output=True, text=True)</code> 驗退出碼、stdout 是否可由 <code>json.loads</code> 解析、stderr 是否為空，以及失敗時舊報告是否保持原樣。不要將敏感值放在 CLI 參數，參數可能被 shell 歷史或程序清單記錄；正式程式請另外設計秘密注入與去識別紀錄。</p>
           <p>官方參考：<a href="https://docs.python.org/3/library/argparse.html">argparse</a>、<a href="https://docs.python.org/3/library/tempfile.html">tempfile</a>、<a href="https://docs.python.org/3/library/os.html#os.replace">os.replace</a>、<a href="https://docs.python.org/3/library/subprocess.html">subprocess</a>。</p>
         </article>

@@ -12,10 +12,20 @@ class InputError(Exception):
     pass
 
 
+def unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            # Use a fixed diagnostic rather than echoing input into logs.
+            raise InputError("JSON 物件含重複欄位")
+        value[key] = item
+    return value
+
+
 def read_object(path):
     try:
         with Path(path).open(encoding="utf-8") as stream:
-            value = json.load(stream)
+            value = json.load(stream, object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as exc:
         raise InputError("設定或報告不是合法的 UTF-8 JSON") from exc
     if type(value) is not dict:
