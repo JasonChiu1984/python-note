@@ -12,12 +12,29 @@ class DemoRetryable(RuntimeError):
     """教學注入的可重試例外。"""
 
 
+def _utc_day_boundary(day, tz):
+    wall = datetime.combine(day, time.min)
+    candidates = sorted({wall.replace(tzinfo=tz, fold=fold).astimezone(timezone.utc)
+                         for fold in (0, 1)})
+    if len(candidates) == 1:
+        return candidates[0]
+    earlier, later = candidates
+    if earlier.astimezone(tz).replace(tzinfo=None) == wall:
+        # A backward shift across midnight can split a local date into two UTC ranges.
+        raise ValueError(f"{day} 在 {tz.key} 的午夜重複，單一 UTC 區間需另訂政策")
+    # Allow a forward gap only when the later candidate is the actual calendar boundary.
+    before = (later - timedelta(microseconds=1)).astimezone(tz).date()
+    after = later.astimezone(tz).date()
+    if not before < day <= after:
+        raise ValueError(f"{day} 在 {tz.key} 的午夜不存在，無法直接確定行政日界線")
+    return later
+
+
 def daily_bounds(logical_date, zone):
-    """以行政日的兩個本地午夜建立 [start,end)，再各自轉 UTC。"""
+    """只為可由本例確認的行政日建立單一 UTC [start,end)。"""
     d = date.fromisoformat(logical_date)
     tz = ZoneInfo(zone)
-    start, end = (datetime.combine(day, time.min, tz).astimezone(timezone.utc)
-                  for day in (d, d + timedelta(days=1)))
+    start, end = (_utc_day_boundary(day, tz) for day in (d, d + timedelta(days=1)))
     if end <= start:
         raise ValueError(f"{logical_date} 在 {zone} 未形成正長度的行政日區間")
     return start, end
@@ -108,6 +125,33 @@ class Tests(unittest.TestCase):
             self.assertFalse(db.in_transaction)
             for table in ("run_ledger", "daily_summary"):
                 self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
+    def test_repeated_midnight_rejected_before_ledger_write(self):
+        zone = "America/Goose_Bay"
+        try:
+            tz = ZoneInfo(zone)
+        except ZoneInfoNotFoundError:
+            self.skipTest("沒有 IANA 時區資料")
+        gap = datetime(2009, 11, 1, 3, 1, tzinfo=timezone.utc)
+        self.assertEqual(gap.astimezone(tz).date(), date(2009, 10, 31))
+        self.assertEqual((gap - timedelta(minutes=1)).astimezone(tz).date(),
+                         date(2009, 11, 1))
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+            prepare(db)
+            for day in ("2009-10-31", "2009-11-01"):
+                with self.subTest(day=day), self.assertRaisesRegex(ValueError, "午夜重複"):
+                    run(db, day, zone)
+            self.assertFalse(db.in_transaction)
+            for table in ("run_ledger", "daily_summary"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
+    def test_midnight_gap_at_exact_boundary(self):
+        try:
+            start, end = daily_bounds("2018-11-04", "America/Sao_Paulo")
+        except ZoneInfoNotFoundError:
+            self.skipTest("沒有 IANA 時區資料")
+        self.assertEqual(start, datetime(2018, 11, 4, 3, tzinfo=timezone.utc))
+        self.assertEqual(end - start, timedelta(hours=23))
 
     def test_dst(self):
         try:

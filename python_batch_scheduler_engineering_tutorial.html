@@ -151,8 +151,9 @@
 <p><a href="python_batch_scheduler_operating_diagrams.drawio" download>下載可編輯的架構圖與流程圖</a></p>
 <h3>時間與鍵：同一天不一定是 24 小時</h3>
 <ul><li><strong>邏輯日 ≠ 實際開跑時間：</strong>2025-03-09 的報表可以次日或多日後補跑，仍以該日的輸入界線為準。以 <code>[start, end)</code> 查詢避免相鄰批次重複讀取；儲存 UTC 界線，另保留 IANA 時區、原邏輯日與時區資料版本／來源。</li>
-<li><strong>夏令時間：</strong>New York 行政日 2025-03-09 為 23 小時，2025-11-02 為 25 小時。按下一個本地邊界計算，不能將 UTC 起點一律加 24 小時。重複的本地時間要明訂 <code>fold</code>，不存在的時間則需明訂拒絕、跳過或調整政策；本例以 UTC 終點必須晚於起點作為入帳前檢查，不是所有 IANA 轉換規則的通用驗證器。</li>
+<li><strong>夏令時間：</strong>New York 行政日 2025-03-09 為 23 小時，2025-11-02 為 25 小時。按下一個本地邊界計算，不能將 UTC 起點一律加 24 小時。重複的本地時間要明訂 <code>fold</code>，不存在的時間則需明訂拒絕、跳過或調整政策；本例在寫入前檢查兩個午夜界線；遇到重複的午夜直接拒絕。若午夜落在跳時空檔，只在可確認轉換候選點正好跨越行政日時採用，且 UTC 終點仍須晚於起點。</li>
 <li><strong>曆日被跳過：</strong><code>Pacific/Apia</code> 的 2011-12-30 在時區調整時被跳過；該日兩個午夜界線依此範例都轉成 <code>2011-12-30T10:00:00Z</code>，區間長度為 0。這不是「當天沒有資料」，而是該行政日不存在。範例在寫入執行紀錄或任何彙總前拒絕該區間，CLI 回傳 2。參考 <a href="https://data.iana.org/time-zones/tzdb/australasia">IANA tzdb：Pacific/Apia</a>、<a href="https://peps.python.org/pep-0495/#mind-the-gap">PEP 495：不存在的本地時間</a>。</li>
+<li><strong>午夜回撥不一定能用一段 UTC：</strong><code>America/Goose_Bay</code> 在 2009-11-01 03:01 UTC 從當地 11 月 1 日 00:01 回撥至 10 月 31 日 23:01。直接從第一次午夜開始切 11 月 1 日，會誤納前一日的 59 分鐘；選第二次午夜則漏掉第一次午夜後的 1 分鐘。本例拒絕這兩個相鄰日期的單段切法，不寫執行紀錄或彙總；正式系統可依時區轉換分段查詢，或取得候選 UTC 範圍後再逐筆依當地日期過濾。<a href="https://data.iana.org/time-zones/tzdb/northamerica">IANA tzdb：北美時區規則</a>、<a href="https://docs.python.org/3.15/library/zoneinfo.html">Python zoneinfo：fold 與 UTC 轉換</a>。</li>
 <li><strong>鍵區分三層：</strong>用 job、租戶、固定 UTC 區間和處理修訂識別同一次邏輯處理；每次重試另有 attempt ID。重試不得改 run key；更正資料而需產生新版本時，先明確定義覆蓋或另外保存結果及核准規則。</li></ul>
 <h3>故障與交接矩陣</h3>
 <div class="bsd-table" role="region" tabindex="0" aria-label="排程交接矩陣"><table><thead><tr><th scope="col">情境</th><th scope="col">工程規則</th><th scope="col">交接證據</th></tr></thead><tbody>
