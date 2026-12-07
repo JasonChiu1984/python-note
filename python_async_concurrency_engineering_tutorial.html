@@ -825,7 +825,7 @@ if __name__ == "__main__":
           <div>
             <span class="eyebrow">Interactive Lab</span>
             <h2 id="async-lab-title">互動背壓、Semaphore 與 Timeout 模擬器</h2>
-            <p>調整到達速率、Worker 併發數、Bounded Queue 上限與單次 Timeout，逐步觀察佇列堆積、背壓阻擋與逾時分類的動態變化。</p>
+            <p>調整到達速率、Worker 併發數、Bounded Queue 上限與單次 Timeout，觀察佇列堆積、背壓與逾時。本模型每秒先讓一批請求入列，再由 Worker 處理；不模擬實際請求交錯或入列等待計時。</p>
           </div>
         </div>
         <div class="worker-guide">
@@ -1018,13 +1018,14 @@ if __name__ == &quot;__main__&quot;:
         slowPct: Number(slowEl.value) / 100
       });
 
+      const workerStepCapacity = (p) => Math.floor(p.workers * 1000 / Math.min(p.ioMs, p.timeoutMs));
+      const freeSlots = (p) => Math.max(0, p.queueMax - state.queued);
+
       const stepOnce = () => {
         const p = params();
         state.tick += 1;
-        const effectiveMs = Math.min(p.ioMs, p.timeoutMs);
-        const rawCapacity = Math.max(1, Math.floor((p.workers * 1000) / effectiveMs));
-        const freeSlots = Math.max(0, p.queueMax - state.queued);
-        const accepted = Math.min(p.rate, freeSlots);
+        const rawCapacity = workerStepCapacity(p);
+        const accepted = Math.min(p.rate, freeSlots(p));
         const rejected = Math.max(0, p.rate - accepted);
         state.queued += accepted;
         state.blocked += rejected;
@@ -1046,12 +1047,12 @@ if __name__ == &quot;__main__&quot;:
         document.getElementById("labTimeoutVal").textContent = `${p.timeoutMs} ms`;
         document.getElementById("labSlowVal").textContent = `${Math.round(p.slowPct * 100)}%`;
 
-        const capacity = (p.workers * 1000) / Math.min(p.ioMs, p.timeoutMs);
+        const capacity = workerStepCapacity(p);
         const fillRatio = p.queueMax > 0 ? state.queued / p.queueMax : 0;
         const fillColor = fillRatio >= 0.85 ? "#c34848" : fillRatio >= 0.5 ? "#b7791f" : "#2d8a69";
         const fillW = Math.round(Math.min(1, fillRatio) * 240);
         const put = (id, value) => { document.getElementById("asyncReadable" + id).textContent = value; };
-        put("Heading", `模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s`);
+        put("Heading", `模擬時間 t = ${state.tick}s ｜ Worker 每步處理上限：${capacity} 筆`);
         put("Rate", `${p.rate} req/s`);
         put("Queue", `${state.queued} / ${p.queueMax}`);
         put("Workers", `併發 ${p.workers} 個`);
@@ -1064,7 +1065,7 @@ if __name__ == &quot;__main__&quot;:
 
 
         svg.innerHTML = `<rect width="880" height="230" fill="#f8fbfe"></rect>
-          <text x="24" y="30" font-size="15" font-weight="900" fill="#172033">模擬時間 t = ${state.tick}s ｜ 理論吞吐上限 ≈ ${capacity.toFixed(1)} 筆/s</text>
+          <text x="24" y="30" font-size="15" font-weight="900" fill="#172033">模擬時間 t = ${state.tick}s ｜ Worker 每步處理上限：${capacity} 筆</text>
           <rect x="24" y="58" width="160" height="78" rx="10" fill="#e1f6f8" stroke="#0f8794" stroke-width="2"></rect>
           <text x="104" y="88" text-anchor="middle" font-size="14" font-weight="900" fill="#0f8794">Producer</text>
           <text x="104" y="114" text-anchor="middle" font-size="13" fill="#172033">${p.rate} req/s</text>
@@ -1076,22 +1077,31 @@ if __name__ == &quot;__main__&quot;:
           <text x="602" y="88" text-anchor="middle" font-size="14" font-weight="900" fill="#2d8a69">Workers</text>
           <text x="602" y="114" text-anchor="middle" font-size="13" fill="#172033">併發 ${p.workers} 個</text>
           <rect x="704" y="58" width="152" height="78" rx="10" fill="#fff4cf" stroke="#b7791f" stroke-width="2"></rect>
-          <text x="780" y="84" text-anchor="middle" font-size="13" font-weight="900" fill="#92400e">累計結果</text>
-          <text x="780" y="105" text-anchor="middle" font-size="12" fill="#166534">成功：${state.succeeded}</text>
-          <text x="780" y="124" text-anchor="middle" font-size="12" fill="#c34848">逾時：${state.timedOut} ｜ 背壓擋下：${state.blocked}</text>
-          <text x="24" y="174" font-size="13" fill="#5d6b7d">說明：當 Producer 速率超過理論吞吐，Bounded Queue 會先吸收突波；滿載後由 admission_timeout 觸發背壓，避免記憶體無上限膨脹。</text>
+          <text x="780" y="77" text-anchor="middle" font-size="13" font-weight="900" fill="#92400e">累計結果</text>
+          <text x="780" y="94" text-anchor="middle" font-size="12" fill="#166534">成功：${state.succeeded}</text>
+          <text x="780" y="111" text-anchor="middle" font-size="12" fill="#c34848">逾時：${state.timedOut}</text>
+          <text x="780" y="128" text-anchor="middle" font-size="12" fill="#c34848">背壓擋下：${state.blocked}</text>
+          <text x="24" y="174" font-size="13" fill="#5d6b7d">模型順序：每秒先入列一批，滿載即拒絕超出的項目，再由 Worker 處理。實務上可另外以 admission_timeout 限制入列等待。</text>
           <text x="24" y="198" font-size="13" fill="#5d6b7d">對應參數：worker_count=${p.workers}, max_queue_size=${p.queueMax}, per_item_timeout=${(p.timeoutMs / 1000).toFixed(2)}s</text>`;
 
-        const overload = p.rate - capacity;
+        const rejectedNext = Math.max(0, p.rate - freeSlots(p));
         if (state.queued > p.queueMax) {
           diag.textContent = `佇列仍有 ${state.queued} 筆，超過新上限 ${p.queueMax}。不丟棄既有資料；等到佇列低於上限後，下一個模擬步驟才重新接收新資料。`;
-        } else if (p.ioMs > p.timeoutMs) {
-          diag.innerHTML = `<strong>逾時警訊：</strong>下游平均延遲（${p.ioMs} ms）高於 <code>per_item_timeout</code>（${p.timeoutMs} ms），幾乎所有任務都會逾時失敗。請放寬單次逾時或排查下游瓶頸。`;
-        } else if (overload > 0.5) {
-          const tFill = (p.queueMax / overload).toFixed(1);
-          diag.innerHTML = `<strong>背壓啟動：</strong>進流（${p.rate} 筆/s）大於處理能力（約 ${capacity.toFixed(1)} 筆/s），佇列預估約 <strong>${tFill} 秒</strong> 填滿並開始觸發 <code>admission_timeout</code> 背壓；上游需配合限流或調高 <code>worker_count</code>。`;
         } else {
-          diag.innerHTML = `<strong>系統平衡：</strong>目前處理能力（約 ${capacity.toFixed(1)} 筆/s）足以消化進流（${p.rate} 筆/s），佇列可維持低水位；仍須透過 <code>per_item_timeout</code> 隔離約 ${Math.round(p.slowPct * 100)}% 慢設備避免拖垮整批。`;
+          const notes = [];
+          if (rejectedNext > 0) {
+            notes.push(`背壓：每批到達 ${p.rate} 筆，下一步入列前只有 ${freeSlots(p)} 格，會擋下 ${rejectedNext} 筆。Worker 在這批入列後才處理。`);
+          } else if (p.rate > capacity) {
+            notes.push(`佇列會累積：每批到達 ${p.rate} 筆，Worker 每步最多處理 ${capacity} 筆；這一步仍有足夠空位。`);
+          } else {
+            notes.push(`佇列未超載：下一步有足夠空位，Worker 每步最多處理 ${capacity} 筆。`);
+          }
+          if (p.ioMs > p.timeoutMs) {
+            notes.push(`逾時：本模型中，設定的下游延遲 ${p.ioMs} ms 超過 ${p.timeoutMs} ms，因此這一步處理的項目都計為逾時。`);
+          } else if (p.slowPct > 0) {
+            notes.push(`慢設備：以處理筆數的 ${Math.round(p.slowPct * 100)}%（四捨五入）計為逾時，不另外模擬單筆耗時。`);
+          }
+          diag.textContent = notes.join(" ");
         }
       };
 

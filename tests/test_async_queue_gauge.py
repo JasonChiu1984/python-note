@@ -60,6 +60,30 @@ assert.match(svg(), /背壓擋下：80</);
 assert.equal(el('asyncReadableQueue').textContent, '36 / 2');
 assert.match(el('asyncReadableFailures').textContent, /背壓擋下：80/);
 assert.match(diag(), /36 筆，超過新上限 2/);
+const set = (values) => Object.entries(values).forEach(([id, v]) => {
+  el(id).value = String(v);
+  el(id).events.input();
+});
+set({labRate:5, labWorkers:12, labQueue:2, labIo:100, labTimeout:300, labSlow:0});
+click('asyncResetBtn');
+assert.match(diag(), /每批到達 5 筆.*2 格.*擋下 3 筆/);
+el('asyncRunBtn').events.click();
+assert.equal(el('asyncReadableSuccess').textContent, '成功：20');
+assert.equal(el('asyncReadableFailures').textContent, '逾時：0 ｜ 背壓擋下：30');
+set({labQueue:16});
+click('asyncResetBtn');
+assert.match(diag(), /佇列未超載/);
+set({labRate:5, labWorkers:1, labQueue:16, labIo:500, labTimeout:600});
+assert.match(diag(), /佇列會累積.*最多處理 2 筆/);
+set({labQueue:2, labTimeout:100});
+assert.match(diag(), /擋下 3 筆.*都計為逾時/);
+set({labRate:60, labWorkers:1, labQueue:40, labIo:500, labTimeout:100, labSlow:40});
+click('asyncResetBtn');
+for (let i = 0; i < 120; i++) click('asyncRunBtn');
+assert.match(svg(), /<text x="780" y="111"[^>]+>逾時：12000<\/text>/);
+assert.match(svg(), /<text x="780" y="128"[^>]+>背壓擋下：59970<\/text>/);
+
+
 """
     result = subprocess.run(
         [node, "-e", harness], input=script, text=True, capture_output=True, timeout=10,
