@@ -321,15 +321,29 @@ if __name__ == "__main__":
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/performance_memory_engineering/src/performance_memory_engineering/budget.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .profiling import BenchmarkResult, MemoryReport
+
+
+def _require_finite(label: str, value: float, *, allow_zero: bool = False) -&gt; None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{label} must be a number")
+    if not math.isfinite(value) or value &lt; 0 or (not allow_zero and value == 0):
+        boundary = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{label} must be finite and {boundary}")
 
 
 @dataclass(frozen=True)
 class PerformanceBudget:
     max_latency_ratio: float = 1.15
     max_peak_kib: float = 512.0
+
+    def __post_init__(self) -&gt; None:
+        # NaN would make a threshold comparison false and conceal a failure.
+        _require_finite("max_latency_ratio", self.max_latency_ratio)
+        _require_finite("max_peak_kib", self.max_peak_kib)
 
 
 @dataclass(frozen=True)
@@ -346,8 +360,9 @@ def evaluate_budget(
     memory: MemoryReport,
     budget: PerformanceBudget,
 ) -&gt; BudgetDecision:
-    if baseline.median_seconds &lt;= 0:
-        raise ValueError("baseline median must be positive")
+    _require_finite("baseline median", baseline.median_seconds)
+    _require_finite("candidate median", candidate.median_seconds)
+    _require_finite("peak memory", memory.peak_kib, allow_zero=True)
     latency_ratio = candidate.median_seconds / baseline.median_seconds
     notes: list[str] = []
     if latency_ratio &gt; budget.max_latency_ratio:
@@ -532,7 +547,7 @@ import tracemalloc
 import unittest
 
 from performance_memory_engineering.budget import PerformanceBudget, evaluate_budget
-from performance_memory_engineering.profiling import BenchmarkResult, run_benchmark, run_memory_snapshot, run_profile
+from performance_memory_engineering.profiling import BenchmarkResult, MemoryReport, run_benchmark, run_memory_snapshot, run_profile
 from performance_memory_engineering.workload import build_dataset, optimized_group_totals, slow_group_totals
 
 
@@ -598,6 +613,28 @@ class PerformanceMemoryEngineeringTests(unittest.TestCase):
         self.assertFalse(decision.passed)
         self.assertIn("latency ratio", decision.notes[0])
 
+
+    def test_budget_rejects_invalid_limits(self) -&gt; None:
+        for key in ("max_latency_ratio", "max_peak_kib"):
+            for value in (float("nan"), float("inf"), float("-inf"), 0, -1, True, "1"):
+                with self.subTest(key=key, value=value), self.assertRaises((TypeError, ValueError)):
+                    PerformanceBudget(**{key: value})
+
+    def test_budget_rejects_invalid_measurements(self) -&gt; None:
+        def sample(median):
+            return BenchmarkResult("sample", 3, median, median, median, 4)
+
+        valid = sample(0.01)
+        memory = MemoryReport("sample", 0, 0, 4)
+        budget = PerformanceBudget()
+        for value in (float("nan"), float("inf"), float("-inf"), 0, -1, True, "1"):
+            for baseline, candidate in ((sample(value), valid), (valid, sample(value))):
+                with self.subTest(baseline=baseline, candidate=candidate), self.assertRaises((TypeError, ValueError)):
+                    evaluate_budget(baseline, candidate, memory, budget)
+        for value in (float("nan"), float("inf"), float("-inf"), -1, True, "1"):
+            with self.subTest(peak=value), self.assertRaises((TypeError, ValueError)):
+                evaluate_budget(valid, valid, MemoryReport("sample", 0, value, 4), budget)
+        self.assertTrue(evaluate_budget(valid, valid, memory, budget).passed)
 
 if __name__ == "__main__":
     unittest.main()

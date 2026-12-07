@@ -4,7 +4,7 @@ import tracemalloc
 import unittest
 
 from performance_memory_engineering.budget import PerformanceBudget, evaluate_budget
-from performance_memory_engineering.profiling import BenchmarkResult, run_benchmark, run_memory_snapshot, run_profile
+from performance_memory_engineering.profiling import BenchmarkResult, MemoryReport, run_benchmark, run_memory_snapshot, run_profile
 from performance_memory_engineering.workload import build_dataset, optimized_group_totals, slow_group_totals
 
 
@@ -70,6 +70,28 @@ class PerformanceMemoryEngineeringTests(unittest.TestCase):
         self.assertFalse(decision.passed)
         self.assertIn("latency ratio", decision.notes[0])
 
+
+    def test_budget_rejects_invalid_limits(self) -> None:
+        for key in ("max_latency_ratio", "max_peak_kib"):
+            for value in (float("nan"), float("inf"), float("-inf"), 0, -1, True, "1"):
+                with self.subTest(key=key, value=value), self.assertRaises((TypeError, ValueError)):
+                    PerformanceBudget(**{key: value})
+
+    def test_budget_rejects_invalid_measurements(self) -> None:
+        def sample(median):
+            return BenchmarkResult("sample", 3, median, median, median, 4)
+
+        valid = sample(0.01)
+        memory = MemoryReport("sample", 0, 0, 4)
+        budget = PerformanceBudget()
+        for value in (float("nan"), float("inf"), float("-inf"), 0, -1, True, "1"):
+            for baseline, candidate in ((sample(value), valid), (valid, sample(value))):
+                with self.subTest(baseline=baseline, candidate=candidate), self.assertRaises((TypeError, ValueError)):
+                    evaluate_budget(baseline, candidate, memory, budget)
+        for value in (float("nan"), float("inf"), float("-inf"), -1, True, "1"):
+            with self.subTest(peak=value), self.assertRaises((TypeError, ValueError)):
+                evaluate_budget(valid, valid, MemoryReport("sample", 0, value, 4), budget)
+        self.assertTrue(evaluate_budget(valid, valid, memory, budget).passed)
 
 if __name__ == "__main__":
     unittest.main()
