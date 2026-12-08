@@ -2,9 +2,9 @@
 
 - 範疇二採 114 年度「產業電力排碳係數」0.466 kgCO2e/kWh（經濟部能源署公告）。
 - 燃料排放係數為教學假設值，正式盤查請改用環境部「溫室氣體排放係數管理表」對應年度版本。
-- 碳費以一般費率每公噸 300 元、年排放量扣除 25,000 公噸後計費（碳費收費辦法）。
+- 碳費以一般費率每公噸 300 元、扣除 25,000 公噸；不含高碳洩漏調整及減量額度（碳費收費辦法第 5 條）。
 """
-from decimal import Decimal as D, ROUND_HALF_UP
+from decimal import Decimal as D, ROUND_DOWN, ROUND_HALF_UP
 
 ELECTRICITY_FACTOR = D("0.466")            # kgCO2e/kWh，114 年度產業係數
 FUEL_FACTORS = {                           # kgCO2e/單位，教學假設值
@@ -26,7 +26,7 @@ GREEN_POWER_KWH = 6_000_000                # 當年度取得並註銷的再生�
 
 
 def t(kg: D) -> D:
-    return (kg / 1000).quantize(D("0.01"), ROUND_HALF_UP)
+    return kg / 1000  # 不預先捨入；顯示精度與計費精度分開
 
 
 def annual_totals():
@@ -40,18 +40,18 @@ def annual_totals():
 
 
 def carbon_fee(total_t: D, rate=D(300), threshold=D(25_000)):
-    chargeable = max(D(0), total_t - threshold)
-    return chargeable, (chargeable * rate).quantize(D("1"), ROUND_HALF_UP)
+    chargeable = max(D(0), total_t - threshold).quantize(D("0.001"), ROUND_HALF_UP)
+    return chargeable, (chargeable * rate).quantize(D("1"), ROUND_DOWN)
 
 
 if __name__ == "__main__":
     kwh, gas, diesel, s1, s2_loc, s2_mkt = annual_totals()
     print(f"年用電 {kwh:,} kWh、天然氣 {gas:,} m3、柴油 {diesel:,} L")
-    print(f"範疇一：{s1:,} tCO2e")
-    print(f"範疇二（地區基礎，0.466）：{s2_loc:,} tCO2e")
-    print(f"範疇二（市場基礎，扣除 {GREEN_POWER_KWH:,} kWh 憑證）：{s2_mkt:,} tCO2e")
+    print(f"範疇一：{s1:,.3f} tCO2e")
+    print(f"範疇二（地區基礎，0.466）：{s2_loc:,.3f} tCO2e")
+    print(f"範疇二（市場基礎，扣除 {GREEN_POWER_KWH:,} kWh 憑證）：{s2_mkt:,.3f} tCO2e")
     total = s1 + s2_loc
-    print(f"範疇一＋二（地區基礎）：{total:,} tCO2e")
+    print(f"範疇一＋二（地區基礎）：{total:,.3f} tCO2e")
     chargeable, fee = carbon_fee(total)
     print(f"若適用碳費一般費率：計費排放量 {chargeable:,} t，碳費 NT$ {fee:,}")
     peak = max(MONTHLY, key=lambda m: m[1])
