@@ -121,15 +121,20 @@ def read_deci_c(db):
         current = version(db)
         if current == 1:
             return db.execute('SELECT id,c*10 FROM readings ORDER BY id').fetchall()
+        if current == 2:
+            return db.execute('SELECT id,COALESCE(deci_c,c*10) FROM readings ORDER BY id').fetchall()
         if current == 3:
             return db.execute('SELECT id,deci_c FROM readings ORDER BY id').fetchall()
-        return db.execute('SELECT id,COALESCE(deci_c,c*10) FROM readings ORDER BY id').fetchall()
+        raise RuntimeError(f'unsupported schema version: {current}')
 
 
 def rollback_reader(db):
     with read_snapshot(db):
-        if version(db) == 3:
+        current = version(db)
+        if current == 3:
             raise RuntimeError('v1 schema no longer available after contract')
+        if current not in (1, 2):
+            raise RuntimeError(f'unsupported schema version: {current}')
         return db.execute('SELECT id,c FROM readings ORDER BY id').fetchall()
 
 
@@ -219,6 +224,28 @@ class Lab(unittest.TestCase):
             self.db.execute('INSERT INTO readings(deci_c) VALUES (?)', (None,))
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute('INSERT INTO readings(deci_c) VALUES (?)', (1001,))
+
+    def test_readers_reject_unsupported_schema_versions(self):
+        expand(self.db)
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            for unsupported in (0, 4):
+                self.db.execute(f'PRAGMA user_version = {unsupported}')
+                for reader in (read_deci_c, rollback_reader):
+                    with self.subTest(version=unsupported, reader=reader.__name__):
+                        statements.clear()
+                        message = f'unsupported schema version: {unsupported}$'
+                        with self.assertRaisesRegex(RuntimeError, message):
+                            reader(self.db)
+                        self.assertFalse(self.db.in_transaction)
+                        with write_transaction(self.db):
+                            with self.assertRaisesRegex(RuntimeError, message):
+                                reader(self.db)
+                            self.assertTrue(self.db.in_transaction)
+                        self.assertFalse(any(sql.lstrip().upper().startswith('SELECT') for sql in statements))
+        finally:
+            self.db.set_trace_callback(None)
 
     def test_readers_keep_schema_snapshot_across_contract(self):
         class ContractBeforeSelect:
