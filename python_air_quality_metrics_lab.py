@@ -57,7 +57,14 @@ def parse_time(text: str) -> datetime:
     value = datetime.fromisoformat(text.strip())
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timestamp 必須包含時區，例如 2026-11-25T10:00:00Z")
-    return value.astimezone(timezone.utc)
+    return _as_utc(value, "timestamp")
+
+
+def _as_utc(value: datetime, field: str) -> datetime:
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"{field} 換算為 UTC 後超出 datetime 支援範圍") from exc
 
 
 def timestamp_text(value: datetime) -> str:
@@ -102,7 +109,7 @@ def summarize(
     """只使用半開時間窗 [start, end) 及從 start 對齊的定距格。"""
     if start.tzinfo is None or start.utcoffset() is None or end.tzinfo is None or end.utcoffset() is None:
         raise ValueError("start 與 end 必須包含時區")
-    start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    start, end = _as_utc(start, "start"), _as_utc(end, "end")
     if not isinstance(interval_minutes, int) or isinstance(interval_minutes, bool) or not 1 <= interval_minutes <= 1_440:
         raise ValueError("interval_minutes 必須是 1 到 1440 的整數")
     if not math.isfinite(min_coverage) or not 0 <= min_coverage <= 1:
@@ -122,7 +129,7 @@ def summarize(
     for row in samples:
         if row.timestamp.tzinfo is None or row.timestamp.utcoffset() is None:
             raise ValueError("sample timestamp 必須包含時區")
-        time = row.timestamp.astimezone(timezone.utc)
+        time = _as_utc(row.timestamp, "sample timestamp")
         if row.quality not in QUALITY:
             raise ValueError(f"{timestamp_text(time)} quality 不在允許清單")
         if not start <= time < end:
@@ -279,6 +286,24 @@ class MetricsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_time("2026-11-25T10:00:00")
         self.assertEqual(parse_time("2026-11-25T18:00:00+08:00"), self.start)
+
+    def test_utc_range_overflow_is_an_input_error(self):
+        from io import StringIO
+
+        low = "0001-01-01T00:00:00+01:00"
+        high = "9999-12-31T23:59:59-01:00"
+        for raw in (low, high):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "UTC 後超出"):
+                    parse_time(raw)
+        self.assertEqual(parse_time("0001-01-01T01:00:00+01:00"), datetime.min.replace(tzinfo=timezone.utc))
+        with self.assertRaisesRegex(ValueError, "start 換算為 UTC"):
+            summarize([], datetime.fromisoformat(low), self.end)
+        with self.assertRaisesRegex(ValueError, "sample timestamp 換算為 UTC"):
+            self.stats([Sample(datetime.fromisoformat(high), "ok", {})])
+        header = ",".join(FIELDS) + "\n"
+        with self.assertRaisesRegex(ValueError, "第 2 行 timestamp 無效"):
+            list(read_samples(StringIO(header + f"{low},700,9,24,55,ok\n")))
 
     def test_csv_header_and_quality(self):
         from io import StringIO
