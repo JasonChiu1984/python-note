@@ -101,18 +101,36 @@ def validate(db):
         raise RuntimeError(f'validation blocked: nulls={nulls}, mismatch={mismatches}')
 
 
+@contextmanager
+def read_snapshot(db):
+    """Keep the schema version and its SELECT in one read transaction."""
+    if db.in_transaction:
+        yield
+        return
+    db.execute('BEGIN')
+    try:
+        yield
+    finally:
+        # This block only reads; end the snapshot without touching a caller's transaction.
+        if db.in_transaction:
+            db.execute('ROLLBACK')
+
+
 def read_deci_c(db):
-    if version(db) == 1:
-        return db.execute('SELECT id,c*10 FROM readings ORDER BY id').fetchall()
-    if version(db) == 3:
-        return db.execute('SELECT id,deci_c FROM readings ORDER BY id').fetchall()
-    return db.execute('SELECT id,COALESCE(deci_c,c*10) FROM readings ORDER BY id').fetchall()
+    with read_snapshot(db):
+        current = version(db)
+        if current == 1:
+            return db.execute('SELECT id,c*10 FROM readings ORDER BY id').fetchall()
+        if current == 3:
+            return db.execute('SELECT id,deci_c FROM readings ORDER BY id').fetchall()
+        return db.execute('SELECT id,COALESCE(deci_c,c*10) FROM readings ORDER BY id').fetchall()
 
 
 def rollback_reader(db):
-    if version(db) == 3:
-        raise RuntimeError('v1 schema no longer available after contract')
-    return db.execute('SELECT id,c FROM readings ORDER BY id').fetchall()
+    with read_snapshot(db):
+        if version(db) == 3:
+            raise RuntimeError('v1 schema no longer available after contract')
+        return db.execute('SELECT id,c FROM readings ORDER BY id').fetchall()
 
 
 def contract(db):
@@ -201,6 +219,51 @@ class Lab(unittest.TestCase):
             self.db.execute('INSERT INTO readings(deci_c) VALUES (?)', (None,))
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute('INSERT INTO readings(deci_c) VALUES (?)', (1001,))
+
+    def test_readers_keep_schema_snapshot_across_contract(self):
+        class ContractBeforeSelect:
+            def __init__(self, reader, writer):
+                self.reader, self.writer = reader, writer
+                self.contract_ran = False
+
+            @property
+            def in_transaction(self):
+                return self.reader.in_transaction
+
+            def execute(self, sql):
+                if sql.startswith('SELECT id,'):
+                    contract(self.writer)
+                    self.contract_ran = True
+                return self.reader.execute(sql)
+
+        for reader_func, expected in (
+            (read_deci_c, [(1,180), (2,220), (3,270)]),
+            (rollback_reader, [(1,18), (2,22), (3,27)]),
+        ):
+            with self.subTest(reader=reader_func.__name__):
+                path = self.root / f'{reader_func.__name__}.db'
+                with connect(path) as writer, connect(path) as reader:
+                    self.assertEqual(writer.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+                    initialize(writer)
+                    expand(writer)
+                    while backfill_batch(writer):
+                        pass
+                    hook = ContractBeforeSelect(reader, writer)
+                    self.assertEqual(reader_func(hook), expected)
+                    self.assertTrue(hook.contract_ran)
+                    self.assertFalse(reader.in_transaction)
+                    self.assertEqual(version(reader), 3)
+                    with self.assertRaisesRegex(RuntimeError, 'no longer'):
+                        rollback_reader(reader)
+                    self.assertFalse(reader.in_transaction)
+
+    def test_readers_do_not_close_callers_transaction(self):
+        with write_transaction(self.db):
+            self.db.execute('UPDATE readings SET c=19 WHERE id=1')
+            self.assertEqual(read_deci_c(self.db)[0], (1,190))
+            self.assertEqual(rollback_reader(self.db)[0], (1,19))
+            self.assertTrue(self.db.in_transaction)
+        self.assertEqual(read_deci_c(self.db)[0], (1,190))
 
     def test_backup_and_restore_drill(self):
         expand(self.db)
