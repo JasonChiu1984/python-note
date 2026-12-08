@@ -14,10 +14,11 @@ from __future__ import annotations
 import argparse
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 from typing import Iterable, TextIO
 import unittest
@@ -54,9 +55,29 @@ class Sample:
 
 def parse_time(text: str) -> datetime:
     """要求含時區的 ISO 8601 時刻；統一換算為 UTC。"""
-    value = datetime.fromisoformat(text.strip())
-    if value.tzinfo is None or value.utcoffset() is None:
+    source = text.strip()
+    value = datetime.fromisoformat(source)
+    offset = value.utcoffset()
+    if offset is None:
         raise ValueError("timestamp 必須包含時區，例如 2026-11-25T10:00:00Z")
+    # fromisoformat() accepts longer fractions but datetime stores microseconds.
+    # Do not let a truncated timestamp land on a different sampling slot.
+    for fraction in re.finditer(r"[.,]([0-9]{6})([0-9]+)", source):
+        start = fraction.start()
+        if start in (7, 8, 10):
+            try:
+                date.fromisoformat(source[:start])
+            except ValueError:
+                pass
+            else:
+                # A dot or comma can also be the date/time separator.
+                continue
+        if fraction[2].strip("0"):
+            raise ValueError("timestamp 有微秒以下的有效位數，無法精確對齊")
+    # Some runtime versions discard a fractional offset below one second.
+    offset_fraction = re.search(r"[+-][0-9]{2}(?::?[0-9]{2}){0,2}[.,]([0-9]+)$", source)
+    if offset_fraction and abs(offset).microseconds != int(offset_fraction[1][:6].ljust(6, "0")):
+        raise ValueError("timestamp 的 UTC 偏移無法精確換算")
     return _as_utc(value, "timestamp")
 
 
@@ -304,6 +325,31 @@ class MetricsTests(unittest.TestCase):
         header = ",".join(FIELDS) + "\n"
         with self.assertRaisesRegex(ValueError, "第 2 行 timestamp 無效"):
             list(read_samples(StringIO(header + f"{low},700,9,24,55,ok\n")))
+
+    def test_timestamp_precision_preserves_slots(self):
+        from io import StringIO
+
+        valid = "2026-11-25T10:00:00Z"
+        lossy = "2026-11-25T10:00:00.0000001Z"
+        with self.assertRaisesRegex(ValueError, "微秒以下"):
+            parse_time(lossy)
+        with self.assertRaisesRegex(ValueError, "微秒以下"):
+            parse_time("2026-11-25T18:00:00+08:00:00.0000001")
+        self.assertEqual(parse_time("2026-11-25T10:00:00.0000000Z"), self.start)
+        self.assertEqual(parse_time("2026-11-25T10:00:00,0000000Z"), self.start)
+        self.assertEqual(parse_time("20261125.100000+08:00"), parse_time("2026-11-25T02:00:00Z"))
+        self.assertEqual(
+            parse_time("2026-11-25T18:00:00.0000010+08:00:00.0000010"),
+            self.start,
+        )
+        row = self.sample("10:00")
+        off_grid = Sample(parse_time("2026-11-25T10:00:00.000001Z"), row.quality, row.values)
+        result = self.stats([row, off_grid])
+        self.assertEqual(result["row_diagnostics"]["off_grid_rows"], 1)
+        self.assertEqual(result["row_diagnostics"]["duplicate_extra_rows"], 0)
+        header = ",".join(FIELDS) + "\n"
+        with self.assertRaisesRegex(ValueError, r"第 3 行 timestamp 無效.*微秒以下"):
+            list(read_samples(StringIO(header + f"{valid},800,10,24,50,ok\n{lossy},900,10,24,50,ok\n")))
 
     def test_csv_header_and_quality(self):
         from io import StringIO
