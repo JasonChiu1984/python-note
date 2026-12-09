@@ -37,7 +37,7 @@ class SchedulerReport:
 class BatchJobRunner:
     def __init__(self) -> None:
         self._leases: dict[str, str] = {}
-        self._checkpoints: dict[str, int] = {}
+        self._checkpoints: dict[tuple[str, str], int] = {}
         self._dead_letters: list[dict[str, object]] = []
 
     def acquire_lease(self, job: JobConfig, worker_id: str) -> None:
@@ -51,7 +51,7 @@ class BatchJobRunner:
             self._leases.pop(job.name, None)
 
     def get_checkpoint(self, job: JobConfig) -> int:
-        return self._checkpoints.get(job.checkpoint_key, -1)
+        return self._checkpoints.get((job.name, job.checkpoint_key), -1)
 
     def dead_letters(self) -> list[dict[str, object]]:
         return list(self._dead_letters)
@@ -105,7 +105,7 @@ class BatchJobRunner:
                     report.last_replayed_item = item
                 else:
                     report.last_checkpoint = item
-                    self._checkpoints[job.checkpoint_key] = item
+                    self._checkpoints[(job.name, job.checkpoint_key)] = item
                 return
             except SchedulerExecutionError as exc:
                 if attempts < job.max_attempts:

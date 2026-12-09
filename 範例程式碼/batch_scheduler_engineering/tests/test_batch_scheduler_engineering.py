@@ -28,6 +28,29 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         with self.assertRaises(LeaseConflictError):
             self.runner.acquire_lease(self.job, "worker-b")
 
+    def test_resume_cursor_is_isolated_by_job_name_and_key(self) -> None:
+        runner = BatchJobRunner()
+        ahu = JobConfig("ahu", "ops", "daily", "daily")
+        vav = JobConfig("vav", "ops", "daily", "daily")
+        secondary = JobConfig("ahu", "ops", "daily", "secondary")
+        seen = []
+        first = runner.run_job(ahu, [1, 2, 3], "a", seen.append)
+        self.assertEqual((first["processed"], first["last_checkpoint"]), (3, 3))
+        seen.clear()
+        other = runner.run_job(vav, [1, 2], "b", seen.append)
+        self.assertEqual((other["processed"], other["last_checkpoint"]), (2, 2))
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(runner.get_checkpoint(secondary), -1)
+        runner.run_job(secondary, [1], "a", seen.append)
+        seen.clear()
+        replay = runner.run_job(vav, [1, 2, 3], "b", seen.append, backfill_from=1)
+        self.assertEqual((replay["last_checkpoint"], replay["last_replayed_item"]), (2, 3))
+        self.assertEqual(seen, [1, 2, 3])
+        seen.clear()
+        runner.run_job(ahu, [1, 2, 3, 4], "a", seen.append)
+        self.assertEqual(seen, [4])
+        self.assertEqual([runner.get_checkpoint(j) for j in (ahu, vav, secondary)], [4, 2, 1])
+
     def test_retry_then_success_updates_checkpoint(self) -> None:
         attempts = {2: 1}
 

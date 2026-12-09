@@ -191,6 +191,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <h3>範例程式碼 · 批次排程與續跑</h3>
 <p>從 runner.py 對照工作租約與 checkpoint，辨認中斷後從哪一筆繼續。</p>
 <p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
+<p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/batch_scheduler_engineering
 PYTHONPATH=src python3 scripts/run_batch_scheduler_smoke.py</code></pre>
 <!-- example-source: batch_scheduler_engineering -->
@@ -274,7 +275,7 @@ class SchedulerReport:
 class BatchJobRunner:
     def __init__(self) -&gt; None:
         self._leases: dict[str, str] = {}
-        self._checkpoints: dict[str, int] = {}
+        self._checkpoints: dict[tuple[str, str], int] = {}
         self._dead_letters: list[dict[str, object]] = []
 
     def acquire_lease(self, job: JobConfig, worker_id: str) -&gt; None:
@@ -288,7 +289,7 @@ class BatchJobRunner:
             self._leases.pop(job.name, None)
 
     def get_checkpoint(self, job: JobConfig) -&gt; int:
-        return self._checkpoints.get(job.checkpoint_key, -1)
+        return self._checkpoints.get((job.name, job.checkpoint_key), -1)
 
     def dead_letters(self) -&gt; list[dict[str, object]]:
         return list(self._dead_letters)
@@ -342,7 +343,7 @@ class BatchJobRunner:
                     report.last_replayed_item = item
                 else:
                     report.last_checkpoint = item
-                    self._checkpoints[job.checkpoint_key] = item
+                    self._checkpoints[(job.name, job.checkpoint_key)] = item
                 return
             except SchedulerExecutionError as exc:
                 if attempts &lt; job.max_attempts:
@@ -401,6 +402,29 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.runner.acquire_lease(self.job, "worker-a")
         with self.assertRaises(LeaseConflictError):
             self.runner.acquire_lease(self.job, "worker-b")
+
+    def test_resume_cursor_is_isolated_by_job_name_and_key(self) -&gt; None:
+        runner = BatchJobRunner()
+        ahu = JobConfig("ahu", "ops", "daily", "daily")
+        vav = JobConfig("vav", "ops", "daily", "daily")
+        secondary = JobConfig("ahu", "ops", "daily", "secondary")
+        seen = []
+        first = runner.run_job(ahu, [1, 2, 3], "a", seen.append)
+        self.assertEqual((first["processed"], first["last_checkpoint"]), (3, 3))
+        seen.clear()
+        other = runner.run_job(vav, [1, 2], "b", seen.append)
+        self.assertEqual((other["processed"], other["last_checkpoint"]), (2, 2))
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(runner.get_checkpoint(secondary), -1)
+        runner.run_job(secondary, [1], "a", seen.append)
+        seen.clear()
+        replay = runner.run_job(vav, [1, 2, 3], "b", seen.append, backfill_from=1)
+        self.assertEqual((replay["last_checkpoint"], replay["last_replayed_item"]), (2, 3))
+        self.assertEqual(seen, [1, 2, 3])
+        seen.clear()
+        runner.run_job(ahu, [1, 2, 3, 4], "a", seen.append)
+        self.assertEqual(seen, [4])
+        self.assertEqual([runner.get_checkpoint(j) for j in (ahu, vav, secondary)], [4, 2, 1])
 
     def test_retry_then_success_updates_checkpoint(self) -&gt; None:
         attempts = {2: 1}
