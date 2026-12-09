@@ -192,6 +192,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <p>從 runner.py 對照工作租約與 checkpoint，辨認中斷後從哪一筆繼續。</p>
 <p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
 <p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
+<p><code>dead_letter_count</code> 與 <code>dead_letters</code> 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。<code>runner.dead_letters()</code> 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/batch_scheduler_engineering
 PYTHONPATH=src python3 scripts/run_batch_scheduler_smoke.py</code></pre>
 <!-- example-source: batch_scheduler_engineering -->
@@ -226,7 +227,11 @@ def main() -&gt; None:
     second = runner.run_job(job, [0, 1, 2, 3, 4, 5], "worker-a", handler)
     backfill = runner.run_job(job, [1, 2, 3], "worker-b", lambda item: None, backfill_from=1)
     print(json.dumps({"first": first, "second": second, "backfill": backfill}, ensure_ascii=False, indent=2))
-    if second["dead_letter_count"] != 1 or backfill["backfill_mode"] is not True:
+    if (second["dead_letter_count"] != 1
+            or len(second["dead_letters"]) != 1
+            or backfill["backfill_mode"] is not True
+            or backfill["dead_letter_count"] != 0
+            or backfill["dead_letters"]):
         raise SystemExit("batch scheduler smoke failed")
     print("batch scheduler smoke passed: lease + checkpoint + retry + dead-letter + backfill")
 
@@ -292,7 +297,7 @@ class BatchJobRunner:
         return self._checkpoints.get((job.name, job.checkpoint_key), -1)
 
     def dead_letters(self) -&gt; list[dict[str, object]]:
-        return list(self._dead_letters)
+        return [entry.copy() for entry in self._dead_letters]
 
     def run_job(
         self,
@@ -321,18 +326,22 @@ class BatchJobRunner:
             backfill_mode=backfill_from is not None,
         )
         start_from = backfill_from if backfill_from is not None else self.get_checkpoint(job) + 1
+        dead_letters: list[dict[str, object]] = []
         try:
             for item in ordered_items:
                 if item &lt; start_from:
                     continue
-                self._handle_item(job, item, handler, report)
+                self._handle_item(job, item, handler, report, dead_letters)
         finally:
             self.release_lease(job, worker_id)
         result = asdict(report)
-        result["dead_letters"] = self.dead_letters()
+        result["dead_letters"] = dead_letters
         return result
 
-    def _handle_item(self, job: JobConfig, item: int, handler, report: SchedulerReport) -&gt; None:
+    def _handle_item(
+        self, job: JobConfig, item: int, handler, report: SchedulerReport,
+        dead_letters: list[dict[str, object]],
+    ) -&gt; None:
         attempts = 0
         while attempts &lt; job.max_attempts:
             attempts += 1
@@ -349,15 +358,15 @@ class BatchJobRunner:
                 if attempts &lt; job.max_attempts:
                     report.retries += 1
                     continue
-                self._dead_letters.append(
-                    {
-                        "job_name": job.name,
-                        "item": item,
-                        "attempts": attempts,
-                        "reason": str(exc),
-                    }
-                )
-                report.dead_letter_count = len(self._dead_letters)
+                entry = {
+                    "job_name": job.name,
+                    "item": item,
+                    "attempts": attempts,
+                    "reason": str(exc),
+                }
+                dead_letters.append(entry)
+                self._dead_letters.append(entry.copy())
+                report.dead_letter_count += 1
                 return
 </code></pre></details>
 <details class="example-file"><summary><code>src/batch_scheduler_engineering/__init__.py</code></summary>
@@ -425,6 +434,32 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         runner.run_job(ahu, [1, 2, 3, 4], "a", seen.append)
         self.assertEqual(seen, [4])
         self.assertEqual([runner.get_checkpoint(j) for j in (ahu, vav, secondary)], [4, 2, 1])
+
+    def test_dead_letter_report_covers_only_this_run_and_has_no_history_alias(self) -&gt; None:
+        runner = BatchJobRunner()
+        ahu = JobConfig("ahu", "ops", "daily", "daily", max_attempts=1)
+        vav = JobConfig("vav", "ops", "daily", "daily", max_attempts=1)
+
+        def fail(item: int) -&gt; None:
+            raise SchedulerExecutionError(f"failed {item}")
+
+        first = runner.run_job(ahu, [5], "a", fail)
+        second = runner.run_job(vav, [5], "b", fail)
+        repeated = runner.run_job(vav, [5], "b", fail)
+        succeeded = runner.run_job(vav, [6], "b", lambda item: None)
+        empty = runner.run_job(vav, [], "b", fail)
+        backfill = runner.run_job(vav, [5], "b", fail, backfill_from=5)
+        reports = [first, second, repeated, succeeded, empty, backfill]
+        for report, names in zip(reports, [["ahu"], ["vav"], ["vav"], [], [], ["vav"]]):
+            self.assertEqual(report["dead_letter_count"], len(names))
+            self.assertEqual([row["job_name"] for row in report["dead_letters"]], names)
+        self.assertEqual(backfill["last_checkpoint"], 6)
+        second["dead_letters"][0]["item"] = 999
+        history = runner.dead_letters()
+        self.assertEqual([row["item"] for row in history], [5, 5, 5, 5])
+        history[0]["reason"] = "edited"
+        self.assertEqual(runner.dead_letters()[0]["reason"], "failed 5")
+        self.assertEqual(first["dead_letters"][0]["reason"], "failed 5")
 
     def test_retry_then_success_updates_checkpoint(self) -&gt; None:
         attempts = {2: 1}

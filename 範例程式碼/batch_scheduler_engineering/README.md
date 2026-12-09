@@ -38,6 +38,10 @@ batch_scheduler_engineering/
 沒有成功項目時為 `None`。回補不回退也不推進例行游標。
 若回補超過例行進度，下一次例行執行仍會處理那些項目，寫入端須保持冪等。
 
+## 本次失敗與累計紀錄
+
+`dead_letter_count` 與 `dead_letters` 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。`runner.dead_letters()` 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。
+
 ## 驗證
 
 ```bash

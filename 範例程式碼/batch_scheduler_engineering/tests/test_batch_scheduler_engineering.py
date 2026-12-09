@@ -51,6 +51,32 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.assertEqual(seen, [4])
         self.assertEqual([runner.get_checkpoint(j) for j in (ahu, vav, secondary)], [4, 2, 1])
 
+    def test_dead_letter_report_covers_only_this_run_and_has_no_history_alias(self) -> None:
+        runner = BatchJobRunner()
+        ahu = JobConfig("ahu", "ops", "daily", "daily", max_attempts=1)
+        vav = JobConfig("vav", "ops", "daily", "daily", max_attempts=1)
+
+        def fail(item: int) -> None:
+            raise SchedulerExecutionError(f"failed {item}")
+
+        first = runner.run_job(ahu, [5], "a", fail)
+        second = runner.run_job(vav, [5], "b", fail)
+        repeated = runner.run_job(vav, [5], "b", fail)
+        succeeded = runner.run_job(vav, [6], "b", lambda item: None)
+        empty = runner.run_job(vav, [], "b", fail)
+        backfill = runner.run_job(vav, [5], "b", fail, backfill_from=5)
+        reports = [first, second, repeated, succeeded, empty, backfill]
+        for report, names in zip(reports, [["ahu"], ["vav"], ["vav"], [], [], ["vav"]]):
+            self.assertEqual(report["dead_letter_count"], len(names))
+            self.assertEqual([row["job_name"] for row in report["dead_letters"]], names)
+        self.assertEqual(backfill["last_checkpoint"], 6)
+        second["dead_letters"][0]["item"] = 999
+        history = runner.dead_letters()
+        self.assertEqual([row["item"] for row in history], [5, 5, 5, 5])
+        history[0]["reason"] = "edited"
+        self.assertEqual(runner.dead_letters()[0]["reason"], "failed 5")
+        self.assertEqual(first["dead_letters"][0]["reason"], "failed 5")
+
     def test_retry_then_success_updates_checkpoint(self) -> None:
         attempts = {2: 1}
 

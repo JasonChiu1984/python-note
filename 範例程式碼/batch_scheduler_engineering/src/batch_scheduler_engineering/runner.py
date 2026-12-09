@@ -54,7 +54,7 @@ class BatchJobRunner:
         return self._checkpoints.get((job.name, job.checkpoint_key), -1)
 
     def dead_letters(self) -> list[dict[str, object]]:
-        return list(self._dead_letters)
+        return [entry.copy() for entry in self._dead_letters]
 
     def run_job(
         self,
@@ -83,18 +83,22 @@ class BatchJobRunner:
             backfill_mode=backfill_from is not None,
         )
         start_from = backfill_from if backfill_from is not None else self.get_checkpoint(job) + 1
+        dead_letters: list[dict[str, object]] = []
         try:
             for item in ordered_items:
                 if item < start_from:
                     continue
-                self._handle_item(job, item, handler, report)
+                self._handle_item(job, item, handler, report, dead_letters)
         finally:
             self.release_lease(job, worker_id)
         result = asdict(report)
-        result["dead_letters"] = self.dead_letters()
+        result["dead_letters"] = dead_letters
         return result
 
-    def _handle_item(self, job: JobConfig, item: int, handler, report: SchedulerReport) -> None:
+    def _handle_item(
+        self, job: JobConfig, item: int, handler, report: SchedulerReport,
+        dead_letters: list[dict[str, object]],
+    ) -> None:
         attempts = 0
         while attempts < job.max_attempts:
             attempts += 1
@@ -111,13 +115,13 @@ class BatchJobRunner:
                 if attempts < job.max_attempts:
                     report.retries += 1
                     continue
-                self._dead_letters.append(
-                    {
-                        "job_name": job.name,
-                        "item": item,
-                        "attempts": attempts,
-                        "reason": str(exc),
-                    }
-                )
-                report.dead_letter_count = len(self._dead_letters)
+                entry = {
+                    "job_name": job.name,
+                    "item": item,
+                    "attempts": attempts,
+                    "reason": str(exc),
+                }
+                dead_letters.append(entry)
+                self._dead_letters.append(entry.copy())
+                report.dead_letter_count += 1
                 return
