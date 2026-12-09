@@ -160,7 +160,7 @@
 <div class="reading caution"><h3>讀相容與寫相容是兩份契約</h3><p>單檔實驗故意沒有用 trigger 互補，也沒有版本路由服務。部署者必須先停掉 V1 寫入者，包括排程任務、離線同步與直接 SQL，才讓 V2 相容寫入者接手。舊讀者可繼續使用明列欄位的查詢，舊寫者不能直接回線。若舊寫必須並存，請先設計經驗證的資料庫同步機制與雙向映射，而不是假設雙欄位自動一致。</p></div><div class="cards"></div></section>
       <section class="section-block" id="setup" data-group="setup"><div class="section-head"><div><span class="eyebrow">Setup</span><h2>本機就能模擬 schema 升版與回復</h2><p>用標準庫範例就能演示 schema drift、checkpoint、resume 與 rollback read。</p></div></div><article class="reading"><h3>建立一次性實驗環境</h3><p>下載本頁對應的單檔，只需 Python 3.10+ 與 SQLite 3.24+（用於 UPSERT）。所有測試操作臨時目錄，沒有連到工作站、設備、正式網路或真正資料。請不要把本檔的測試流程直接改指正式資料庫。</p><a class="button primary" href="sqlite_data_evolution_lab.py" download>下載 SQLite 升版實驗</a><pre><code>python3 -c "import sqlite3; print(sqlite3.sqlite_version)"
 python3 sqlite_data_evolution_lab.py
-# Windows 也可以：py -3 sqlite_data_evolution_lab.py</code></pre><p>預期結果是 Ran 9 tests 和 OK。舊有的多檔專案連結仍保留在「完整範例」章節。</p></article><div class="cards"></div></section>
+# Windows 也可以：py -3 sqlite_data_evolution_lab.py</code></pre><p>預期結果是 Ran 10 tests 和 OK。舊有的多檔專案連結仍保留在「完整範例」章節。</p></article><div class="cards"></div></section>
       <section class="section-block" id="configuration" data-group="configuration"><div class="section-head"><div><span class="eyebrow">Configuration</span><h2>用 manifest 寫出升版規則與風險邊界</h2><p>沒有 manifest 的資料升版，多半只是在賭運氣。</p></div></div><article class="reading"><h3>先把會讓你按下停止的條件寫進發布單</h3><pre><code>migration: c_to_deci_c
 schema: 1 → 2 → 3
 transform: deci_c = c * 10
@@ -187,7 +187,7 @@ stop_if: schema drift, unexplained missing rows, lock budget exceeded</code></pr
  <li><code>read_snapshot()</code>：讀取 <code>user_version</code> 和依版本選欄位的查詢必須在同一個讀取交易。WAL 模式下，即使另一條連線在兩者之間提交 V3，這次讀取仍使用 V2 快照；下一次讀取才看到 V3。這不能取代退役舊讀者，也不表示 WAL 可讓多個 writer 同時寫入。參考 <a href="https://sqlite.org/isolation.html">SQLite 隔離文件</a>。</li>
  <li><code>read_deci_c()</code> 只接受 V1、V2、V3；<code>rollback_reader()</code> 只接受 V1、V2，V3 保留「舊欄位已移除」的錯誤。若版本為 0、4 或其他不支援值，即使欄位看似相同，也要在查詢資料前拒絕。<a href="https://sqlite.org/pragma.html#pragma_user_version"><code>PRAGMA user_version</code></a> 由應用程式定義，SQLite 不會替教材檢查相容性。</li>
  <li><code>contract()</code>：在同一個寫入交易再做驗收，避免驗收後和換表前發生變更。示範表沒有外部依賴；真實重建須處理索引、觸發器、視圖、foreign key 與外部應用引用，不能照抄 DROP TABLE。</li>
- <li><code>backup_to_new_file()</code>：使用 SQLite 備份 API 另建快照並檢查 integrity_check，不以檔案複製取代正在寫入的 SQLite 備份，也不覆蓋既有檔。</li>
+ <li><code>backup_to_new_file()</code>：使用 SQLite 備份 API 另建快照並檢查 integrity_check，不以檔案複製取代正在寫入的 SQLite 備份，也不覆蓋既有檔。使用未開啟交易的獨立來源連線；若在同一條連線有尚未提交的寫入，先結束交易或改用獨立連線，避免備份反覆等待。獨立來源只會看到已提交狀態。參考 <a href="https://www.sqlite.org/c3ref/backup_finish.html">SQLite 備份 API</a>。</li>
  </ul><details><summary>展開完整可執行 Python（與下載檔一致）</summary><pre><code>&quot;&quot;&quot;Disposable SQLite migration lab. Run with Python 3.10+: python3 sqlite_data_evolution_lab.py&quot;&quot;&quot;
 import sqlite3
 import tempfile
@@ -346,7 +346,9 @@ def contract(db):
 
 
 def backup_to_new_file(src, target):
-    &quot;&quot;&quot;Exclusive destination, never overwrite a file. Only for the lab.&quot;&quot;&quot;
+    &quot;&quot;&quot;Back up with an idle source connection to a new file; lab only.&quot;&quot;&quot;
+    if src.in_transaction:
+        raise RuntimeError(&#x27;backup source connection must have no open transaction&#x27;)
     target = Path(target)
     with target.open(&#x27;xb&#x27;):
         pass
@@ -481,6 +483,23 @@ class Lab(unittest.TestCase):
             self.assertEqual(rollback_reader(self.db)[0], (1,19))
             self.assertTrue(self.db.in_transaction)
         self.assertEqual(read_deci_c(self.db)[0], (1,190))
+
+    def test_backup_requires_idle_source_connection(self):
+        base = self.root / &#x27;lab.db&#x27;
+        rejected = self.root / &#x27;rejected.db&#x27;
+        accepted = self.root / &#x27;accepted.db&#x27;
+        self.assertEqual(self.db.execute(&#x27;PRAGMA journal_mode=WAL&#x27;).fetchone(), (&#x27;wal&#x27;,))
+        with write_transaction(self.db):
+            self.db.execute(&#x27;UPDATE readings SET c=44 WHERE id=1&#x27;)
+            with self.assertRaisesRegex(RuntimeError, &#x27;no open transaction&#x27;):
+                backup_to_new_file(self.db, rejected)
+            self.assertFalse(rejected.exists())
+            self.assertTrue(self.db.in_transaction)
+            with connect(base) as source:
+                backup_to_new_file(source, accepted)
+        with connect(accepted) as snapshot:
+            self.assertEqual(rollback_reader(snapshot)[0], (1, 18))
+        self.assertEqual(rollback_reader(self.db)[0], (1, 44))
 
     def test_backup_and_restore_drill(self):
         expand(self.db)

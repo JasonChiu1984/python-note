@@ -156,7 +156,9 @@ def contract(db):
 
 
 def backup_to_new_file(src, target):
-    """Exclusive destination, never overwrite a file. Only for the lab."""
+    """Back up with an idle source connection to a new file; lab only."""
+    if src.in_transaction:
+        raise RuntimeError('backup source connection must have no open transaction')
     target = Path(target)
     with target.open('xb'):
         pass
@@ -291,6 +293,23 @@ class Lab(unittest.TestCase):
             self.assertEqual(rollback_reader(self.db)[0], (1,19))
             self.assertTrue(self.db.in_transaction)
         self.assertEqual(read_deci_c(self.db)[0], (1,190))
+
+    def test_backup_requires_idle_source_connection(self):
+        base = self.root / 'lab.db'
+        rejected = self.root / 'rejected.db'
+        accepted = self.root / 'accepted.db'
+        self.assertEqual(self.db.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+        with write_transaction(self.db):
+            self.db.execute('UPDATE readings SET c=44 WHERE id=1')
+            with self.assertRaisesRegex(RuntimeError, 'no open transaction'):
+                backup_to_new_file(self.db, rejected)
+            self.assertFalse(rejected.exists())
+            self.assertTrue(self.db.in_transaction)
+            with connect(base) as source:
+                backup_to_new_file(source, accepted)
+        with connect(accepted) as snapshot:
+            self.assertEqual(rollback_reader(snapshot)[0], (1, 18))
+        self.assertEqual(rollback_reader(self.db)[0], (1, 44))
 
     def test_backup_and_restore_drill(self):
         expand(self.db)
