@@ -71,3 +71,41 @@ def test_xlsx_architecture_does_not_draw_content_types_as_relationship_source():
                and line.get("y2") == "210" for line in arrows)
     page = EXAMPLE.parents[2] / "python_excel_data_processing_tutorial.html"
     assert source.strip() in page.read_text(encoding="utf-8")
+
+
+def test_excel_report_does_not_announce_success_before_validation(tmp_path, monkeypatch, capsys):
+    import sys
+    from unittest.mock import patch
+
+    workbook = pytest.importorskip("openpyxl").Workbook
+    script = EXAMPLE.parents[2] / "python_excel_data_processing_lab.py"
+    output = tmp_path / "report.xlsx"
+    original_save = workbook.save
+
+    def save_with_wrong_header(book, filename):
+        book["HVAC點表"]["A1"] = "錯誤欄位"
+        return original_save(book, filename)
+
+    monkeypatch.setattr(sys, "argv", [str(script), str(output)])
+    with patch.object(workbook, "save", save_with_wrong_header):
+        with pytest.raises(AssertionError):
+            runpy.run_path(str(script), run_name="__main__")
+    assert output.exists()  # The failure must come from read-back.
+    assert "讀回驗證通過" not in capsys.readouterr().out
+
+
+def test_excel_report_rejects_optimized_mode_before_writing(tmp_path):
+    import subprocess
+    import sys
+
+    pytest.importorskip("openpyxl")
+    script = EXAMPLE.parents[2] / "python_excel_data_processing_lab.py"
+    output = tmp_path / "report.xlsx"
+    result = subprocess.run(
+        [sys.executable, "-O", str(script), str(output)],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 2
+    assert "python -O" in result.stderr
+    assert "讀回驗證通過" not in result.stdout
+    assert not output.exists()

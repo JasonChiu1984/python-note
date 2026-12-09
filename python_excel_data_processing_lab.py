@@ -104,6 +104,8 @@ def write_report(path: Path) -> None:
 
 
 def read_and_check(path: Path) -> list[tuple]:
+    if not __debug__:
+        raise RuntimeError("讀回驗證需要啟用 assert；請勿使用 python -O")
     wb = load_workbook(path, data_only=False)
     try:
         ws = wb["HVAC點表"]
@@ -141,7 +143,10 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("output", nargs="?", type=Path, default=Path("hvac_readings.xlsx"))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("讀回驗證需要啟用 assert；請勿使用 python -O")
     write_report(args.output)
+    rows = read_and_check(args.output)
     print("讀回驗證通過；資料列（含公式文字）：")
-    for row in read_and_check(args.output):
+    for row in rows:
         print(row)
