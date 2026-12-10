@@ -35,7 +35,8 @@ def summarize(rows):
              sum(v > 24 for v in vals)) for key, vals in sorted(groups.items())], rejected
 
 
-def write_report(path: Path) -> None:
+def write_report(path: Path, *, verify: bool = False) -> list[tuple] | None:
+    """寫入且不覆寫；verify=True 時先驗證暫存檔，並回傳讀回資料。"""
     if path.suffix.lower() != ".xlsx":
         raise ValueError("輸出副檔名必須是 .xlsx")
     if path.exists():
@@ -91,13 +92,16 @@ def write_report(path: Path) -> None:
     chart.set_categories(Reference(analysis, min_col=1, min_row=2, max_row=bottom))
     analysis.add_chart(chart, "G3")
 
-    # 先在同一資料夾寫暫存，再以硬連結發佈；目的檔已存在時不覆蓋。
+    # 先寫同目錄的暫存；要求驗證時，讀回成功才能發布。
+    # 硬連結不會覆蓋已存在的目的檔。
     # 若所在檔案系統不支援硬連結，會報錯並清除暫存。
     with NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as fp:
         temp = Path(fp.name)
     try:
         wb.save(temp)
+        rows = read_and_check(temp) if verify else None
         path.hardlink_to(temp)
+        return rows
     finally:
         temp.unlink(missing_ok=True)
         wb.close()
@@ -145,8 +149,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__:
         parser.error("讀回驗證需要啟用 assert；請勿使用 python -O")
-    write_report(args.output)
-    rows = read_and_check(args.output)
+    rows = write_report(args.output, verify=True)
+    assert rows is not None
     print("讀回驗證通過；資料列（含公式文字）：")
     for row in rows:
         print(row)

@@ -90,8 +90,12 @@ def test_excel_report_does_not_announce_success_before_validation(tmp_path, monk
     with patch.object(workbook, "save", save_with_wrong_header):
         with pytest.raises(AssertionError):
             runpy.run_path(str(script), run_name="__main__")
-    assert output.exists()  # The failure must come from read-back.
+    assert list(tmp_path.iterdir()) == []
     assert "讀回驗證通過" not in capsys.readouterr().out
+
+    runpy.run_path(str(script), run_name="__main__")
+    assert list(tmp_path.iterdir()) == [output]
+    assert "讀回驗證通過" in capsys.readouterr().out
 
 
 def test_excel_report_rejects_optimized_mode_before_writing(tmp_path):
@@ -109,3 +113,33 @@ def test_excel_report_rejects_optimized_mode_before_writing(tmp_path):
     assert "python -O" in result.stderr
     assert "讀回驗證通過" not in result.stdout
     assert not output.exists()
+
+
+@pytest.mark.parametrize("raced", [False, True])
+def test_excel_report_never_replaces_existing_destination(tmp_path, monkeypatch, capsys, raced):
+    import sys
+
+    pytest.importorskip("openpyxl")
+    script = EXAMPLE.parents[2] / "python_excel_data_processing_lab.py"
+    output = tmp_path / "report.xlsx"
+    marker = b"destination owned by another writer"
+    monkeypatch.setattr(sys, "argv", [str(script), str(output)])
+
+    if raced:
+        link = Path.hardlink_to
+
+        def publish_with_competitor(path, target):
+            assert path == output
+            assert target.parent == output.parent and target.is_file()
+            output.write_bytes(marker)
+            link(path, target)
+
+        monkeypatch.setattr(Path, "hardlink_to", publish_with_competitor)
+    else:
+        output.write_bytes(marker)
+
+    with pytest.raises(FileExistsError):
+        runpy.run_path(str(script), run_name="__main__")
+    assert output.read_bytes() == marker
+    assert list(tmp_path.iterdir()) == [output]
+    assert "讀回驗證通過" not in capsys.readouterr().out
