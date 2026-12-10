@@ -49,6 +49,42 @@ def test_duplicate_keys_fail_before_success_or_write(tmp_path, args, settings, r
     assert not list(tmp_path.glob(".cli-report-*.tmp"))
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+@pytest.mark.parametrize("command", ["plan", "apply", "report"])
+def test_non_json_constants_fail_before_success_or_write(tmp_path, command, constant):
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"site":"demo","limit":' + constant + '}', encoding="utf-8")
+    target = tmp_path / "report.json"
+    target.write_text(
+        '{"schema_version":1,"site":"demo","limit":20,"extra":[' + constant + ']}',
+        encoding="utf-8",
+    )
+    before = target.read_bytes()
+    args = ("--config", "settings.json", "--limit", "40")
+    if command == "apply":
+        args += ("--out", "report.json")
+    elif command == "report":
+        args = ("report.json",)
+    result = run_cli(tmp_path, command, *args)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "JSON 不接受 NaN 或 Infinity" in result.stderr
+    assert target.read_bytes() == before
+    assert not list(tmp_path.glob(".cli-report-*.tmp"))
+
+
+def test_report_can_ignore_valid_additional_json(tmp_path):
+    target = tmp_path / "report.json"
+    target.write_text(
+        '{"schema_version":1,"site":"demo","limit":20,"extra":["NaN",null,true,4.2]}',
+        encoding="utf-8",
+    )
+    result = run_cli(tmp_path, "report", "report.json")
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {"schema_version": 1, "site": "demo", "limit": 20}
+
+
 def test_valid_settings_keep_precedence_and_dry_run(tmp_path):
     (tmp_path / "settings.json").write_text(
         '{"site":"lab01","limit":20}', encoding="utf-8",

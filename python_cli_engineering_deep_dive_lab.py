@@ -22,10 +22,15 @@ def unique_object(pairs):
     return value
 
 
+def reject_json_constant(_token):
+    raise InputError("JSON 不接受 NaN 或 Infinity")
+
+
 def read_object(path):
     try:
         with Path(path).open(encoding="utf-8") as stream:
-            value = json.load(stream, object_pairs_hook=unique_object)
+            value = json.load(stream, object_pairs_hook=unique_object,
+                              parse_constant=reject_json_constant)
     except (ValueError, UnicodeError) as exc:
         raise InputError("設定或報告不是合法的 UTF-8 JSON") from exc
     if type(value) is not dict:
