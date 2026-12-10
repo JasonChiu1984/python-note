@@ -94,6 +94,7 @@ class BatchJobRunner:
         finally:
             self.release_lease(job, worker_id)
         result = asdict(report)
+        result["checkpoint_key"] = job.checkpoint_key
         result["dead_letters"] = dead_letters
         return result
 
@@ -119,6 +120,7 @@ class BatchJobRunner:
                     continue
                 entry = {
                     "job_name": job.name,
+                    "checkpoint_key": job.checkpoint_key,
                     "item": item,
                     "attempts": attempts,
                     "reason": str(exc),

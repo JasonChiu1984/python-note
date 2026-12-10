@@ -193,6 +193,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <p><code>backfill_from=None</code> 表示例行續跑。回補下限只接受非負整數，包含該 ID；<code>0</code> 才是明確重跑本次提供的整批資料。上界由呼叫端先裁切輸入。NaN、無限值、負數、布林值、浮點數與字串在取得租約或呼叫 handler 前就會被拒絕。</p>
 <p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
 <p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
+<p>執行報告與每筆失敗都列出 <code>checkpoint_key</code>。同名工作若有 north、south 兩條資料流，即使兩邊都是 ID 5 失敗，也能依工作名稱、游標鍵與項目 ID 找到要回補的資料。此欄位不改變租約或續跑游標。</p>
 <p><code>dead_letter_count</code> 與 <code>dead_letters</code> 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。<code>runner.dead_letters()</code> 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/batch_scheduler_engineering
 PYTHONPATH=src python3 scripts/run_batch_scheduler_smoke.py</code></pre>
@@ -338,6 +339,7 @@ class BatchJobRunner:
         finally:
             self.release_lease(job, worker_id)
         result = asdict(report)
+        result["checkpoint_key"] = job.checkpoint_key
         result["dead_letters"] = dead_letters
         return result
 
@@ -363,6 +365,7 @@ class BatchJobRunner:
                     continue
                 entry = {
                     "job_name": job.name,
+                    "checkpoint_key": job.checkpoint_key,
                     "item": item,
                     "attempts": attempts,
                     "reason": str(exc),
@@ -463,6 +466,35 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         history[0]["reason"] = "edited"
         self.assertEqual(runner.dead_letters()[0]["reason"], "failed 5")
         self.assertEqual(first["dead_letters"][0]["reason"], "failed 5")
+
+    def test_failure_evidence_distinguishes_streams_with_the_same_job_name(self) -&gt; None:
+        north = replace(self.job, checkpoint_key="north", max_attempts=1)
+        south = replace(north, checkpoint_key="south")
+
+        def handle(item: int) -&gt; None:
+            if item == 5:
+                raise SchedulerExecutionError("missing input")
+
+        reports = [self.runner.run_job(job, [5, 6], "normal", handle)
+                   for job in (north, south)]
+        history = self.runner.dead_letters()
+        for report, row, key in zip(reports, history, ("north", "south"), strict=True):
+            self.assertEqual(report["checkpoint_key"], key)
+            self.assertEqual((report["last_checkpoint"], report["dead_letter_count"]), (6, 1))
+            self.assertEqual(report["dead_letters"], [row])
+            self.assertEqual(row, {"job_name": self.job.name, "checkpoint_key": key,
+                                   "item": 5, "attempts": 1, "reason": "missing input"})
+
+        reports[0]["dead_letters"][0]["checkpoint_key"] = "edited"
+        history[1]["checkpoint_key"] = "edited-copy"
+        self.assertEqual([row["checkpoint_key"] for row in self.runner.dead_letters()], ["north", "south"])
+
+        replayed: list[int] = []
+        replay = self.runner.run_job(north, [5], "review", replayed.append, backfill_from=5)
+        self.assertEqual((replayed, replay["checkpoint_key"], replay["dead_letter_count"]), ([5], "north", 0))
+        self.assertEqual(replay["dead_letters"], [])
+        self.assertEqual([self.runner.get_checkpoint(job) for job in (north, south)], [6, 6])
+        self.assertEqual(len(self.runner.dead_letters()), 2)
 
     def test_retry_then_success_updates_checkpoint(self) -&gt; None:
         attempts = {2: 1}

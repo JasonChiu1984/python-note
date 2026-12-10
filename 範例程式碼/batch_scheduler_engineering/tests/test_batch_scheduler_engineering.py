@@ -77,6 +77,35 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.assertEqual(runner.dead_letters()[0]["reason"], "failed 5")
         self.assertEqual(first["dead_letters"][0]["reason"], "failed 5")
 
+    def test_failure_evidence_distinguishes_streams_with_the_same_job_name(self) -> None:
+        north = replace(self.job, checkpoint_key="north", max_attempts=1)
+        south = replace(north, checkpoint_key="south")
+
+        def handle(item: int) -> None:
+            if item == 5:
+                raise SchedulerExecutionError("missing input")
+
+        reports = [self.runner.run_job(job, [5, 6], "normal", handle)
+                   for job in (north, south)]
+        history = self.runner.dead_letters()
+        for report, row, key in zip(reports, history, ("north", "south"), strict=True):
+            self.assertEqual(report["checkpoint_key"], key)
+            self.assertEqual((report["last_checkpoint"], report["dead_letter_count"]), (6, 1))
+            self.assertEqual(report["dead_letters"], [row])
+            self.assertEqual(row, {"job_name": self.job.name, "checkpoint_key": key,
+                                   "item": 5, "attempts": 1, "reason": "missing input"})
+
+        reports[0]["dead_letters"][0]["checkpoint_key"] = "edited"
+        history[1]["checkpoint_key"] = "edited-copy"
+        self.assertEqual([row["checkpoint_key"] for row in self.runner.dead_letters()], ["north", "south"])
+
+        replayed: list[int] = []
+        replay = self.runner.run_job(north, [5], "review", replayed.append, backfill_from=5)
+        self.assertEqual((replayed, replay["checkpoint_key"], replay["dead_letter_count"]), ([5], "north", 0))
+        self.assertEqual(replay["dead_letters"], [])
+        self.assertEqual([self.runner.get_checkpoint(job) for job in (north, south)], [6, 6])
+        self.assertEqual(len(self.runner.dead_letters()), 2)
+
     def test_retry_then_success_updates_checkpoint(self) -> None:
         attempts = {2: 1}
 

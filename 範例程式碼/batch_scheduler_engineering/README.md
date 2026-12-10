@@ -42,6 +42,8 @@ batch_scheduler_engineering/
 
 ## 本次失敗與累計紀錄
 
+執行報告與每筆最終失敗都列出 `checkpoint_key`。交接時以工作名稱、游標鍵與項目 ID 找到資料流，例如同名工作下的 `north/5` 與 `south/5` 是兩筆不同的失敗。這組欄位用來定位項目，不是執行次數的唯一識別碼，也不改變租約或續跑邏輯。
+
 `dead_letter_count` 與 `dead_letters` 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。`runner.dead_letters()` 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。
 
 ## 驗證
