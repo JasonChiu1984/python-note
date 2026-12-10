@@ -190,6 +190,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <div class="course-example" id="example-batch-scheduler-engineering">
 <h3>範例程式碼 · 批次排程與續跑</h3>
 <p>從 runner.py 對照工作租約與 checkpoint，辨認中斷後從哪一筆繼續。</p>
+<p><code>backfill_from=None</code> 表示例行續跑。回補下限只接受非負整數，包含該 ID；<code>0</code> 才是明確重跑本次提供的整批資料。上界由呼叫端先裁切輸入。NaN、無限值、負數、布林值、浮點數與字串在取得租約或呼叫 handler 前就會被拒絕。</p>
 <p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
 <p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
 <p><code>dead_letter_count</code> 與 <code>dead_letters</code> 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。<code>runner.dead_letters()</code> 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。</p>
@@ -310,6 +311,8 @@ class BatchJobRunner:
     ) -&gt; dict[str, object]:
         if type(job.max_attempts) is not int or job.max_attempts &lt; 1:
             raise ValueError("max_attempts must be a positive integer")
+        if backfill_from is not None and (type(backfill_from) is not int or backfill_from &lt; 0):
+            raise ValueError("backfill_from must be a non-negative integer or None")
         # Validate the entire batch before a handler can write anything.
         ordered_items = tuple(items)
         if any(type(item) is not int or item &lt; 0 for item in ordered_items):
@@ -503,6 +506,33 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.assertEqual(seen, [5])
         self.assertEqual(report["last_checkpoint"], 5)
         self.assertIsNone(report["last_replayed_item"])
+
+    def test_invalid_backfill_bound_rejected_before_lease_or_work(self) -&gt; None:
+        from unittest.mock import patch
+
+        self.runner.run_job(self.job, [2], "normal", lambda _: None)
+        seen: list[int] = []
+        with patch.object(self.runner, "acquire_lease", wraps=self.runner.acquire_lease) as lease:
+            for bound in (float("nan"), float("inf"), -float("inf"), -1, True, False, 1.5, 2.0, "2"):
+                with self.subTest(bound=bound):
+                    with self.assertRaisesRegex(ValueError, "backfill_from must be a non-negative integer"):
+                        self.runner.run_job(self.job, [1, 2, 3], "review", seen.append, backfill_from=bound)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 2)
+                    self.assertEqual(self.runner.dead_letters(), [])
+            lease.assert_not_called()
+
+    def test_backfill_zero_and_inclusive_sparse_bound(self) -&gt; None:
+        self.runner.run_job(self.job, [1, 4], "normal", lambda _: None)
+        for bound, expected in ((0, [1, 4, 9]), (4, [4, 9]), (5, [9]), (10, [])):
+            with self.subTest(bound=bound):
+                seen: list[int] = []
+                report = self.runner.run_job(self.job, [1, 4, 9], "review", seen.append, backfill_from=bound)
+                self.assertEqual(seen, expected)
+                self.assertTrue(report["backfill_mode"])
+                self.assertEqual(report["last_checkpoint"], 4)
+                self.assertEqual(report["last_replayed_item"], expected[-1] if expected else None)
+                self.assertEqual(self.runner.get_checkpoint(self.job), 4)
 
     def test_backfill_beyond_checkpoint_does_not_skip_normal_work(self) -&gt; None:
         self.runner.run_job(self.job, [0, 1, 2, 3, 4], "normal", lambda _: None)

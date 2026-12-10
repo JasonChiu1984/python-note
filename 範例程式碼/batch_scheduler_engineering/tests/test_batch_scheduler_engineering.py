@@ -120,6 +120,33 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.assertEqual(report["last_checkpoint"], 5)
         self.assertIsNone(report["last_replayed_item"])
 
+    def test_invalid_backfill_bound_rejected_before_lease_or_work(self) -> None:
+        from unittest.mock import patch
+
+        self.runner.run_job(self.job, [2], "normal", lambda _: None)
+        seen: list[int] = []
+        with patch.object(self.runner, "acquire_lease", wraps=self.runner.acquire_lease) as lease:
+            for bound in (float("nan"), float("inf"), -float("inf"), -1, True, False, 1.5, 2.0, "2"):
+                with self.subTest(bound=bound):
+                    with self.assertRaisesRegex(ValueError, "backfill_from must be a non-negative integer"):
+                        self.runner.run_job(self.job, [1, 2, 3], "review", seen.append, backfill_from=bound)
+                    self.assertEqual(seen, [])
+                    self.assertEqual(self.runner.get_checkpoint(self.job), 2)
+                    self.assertEqual(self.runner.dead_letters(), [])
+            lease.assert_not_called()
+
+    def test_backfill_zero_and_inclusive_sparse_bound(self) -> None:
+        self.runner.run_job(self.job, [1, 4], "normal", lambda _: None)
+        for bound, expected in ((0, [1, 4, 9]), (4, [4, 9]), (5, [9]), (10, [])):
+            with self.subTest(bound=bound):
+                seen: list[int] = []
+                report = self.runner.run_job(self.job, [1, 4, 9], "review", seen.append, backfill_from=bound)
+                self.assertEqual(seen, expected)
+                self.assertTrue(report["backfill_mode"])
+                self.assertEqual(report["last_checkpoint"], 4)
+                self.assertEqual(report["last_replayed_item"], expected[-1] if expected else None)
+                self.assertEqual(self.runner.get_checkpoint(self.job), 4)
+
     def test_backfill_beyond_checkpoint_does_not_skip_normal_work(self) -> None:
         self.runner.run_job(self.job, [0, 1, 2, 3, 4], "normal", lambda _: None)
         replayed: list[int] = []
