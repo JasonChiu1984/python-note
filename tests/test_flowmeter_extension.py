@@ -1,6 +1,8 @@
 import runpy
 from pathlib import Path
 
+import pytest
+
 example = runpy.run_path(str(Path(__file__).resolve().parents[1] /
                             "extensions/python_flowmeter_calculation_tutorial/example.py"))
 convert = example["ma_to_flow_dp"]
@@ -37,3 +39,32 @@ def test_counter_diagram_requires_strict_increment_bound_and_no_reset():
     assert "65,537" in description and "100" in description and "101" in description
     published = source.parents[2] / "python_flowmeter_calculation_tutorial.html"
     assert source.read_text(encoding="utf-8").strip() in published.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("previous,current,modulus,expected", [
+    (65_530, 0, 65_536, 6),
+    (65_534, 65_535, 65_536, 1),
+    (65_535, 65_535, 65_536, 0),
+    (99, 0, 100, 1),
+    (3, 9, 100, 6),
+])
+def test_counter_accepts_canonical_unsigned_samples(previous, current, modulus, expected):
+    assert example["pulse_delta"](previous, current, rollover=modulus) == expected
+
+
+@pytest.mark.parametrize("previous,current,modulus", [
+    (65_530, 65_536, 65_536),
+    (-1, 5, 65_536),
+    (1, 2.5, 65_536),
+    (0, 0, 0),
+    (0, 0, -1),
+    (0, 1, 2.0),
+    (0, 1, True),
+    (False, 1, 10),
+    (1, True, 10),
+    (100, 1, 100),
+    (1, 100, 100),
+])
+def test_counter_rejects_noncanonical_samples_before_subtraction(previous, current, modulus):
+    with pytest.raises(ValueError, match="計數器"):
+        example["pulse_delta"](previous, current, rollover=modulus)

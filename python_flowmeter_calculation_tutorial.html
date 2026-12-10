@@ -67,7 +67,7 @@
 <li class="node amber"><strong>存結果與品質</strong><small>壞值不取代為零，不積分</small></li>
 </ol></figure>
 <div class="two">
-<div class="box"><h3>脈衝 K-factor</h3><p>若廠商定義 K 為 pulse/L，計數窗 Δt 秒讀到 ΔN 個脈衝，則 V＝ΔN/K（L），Q＝60ΔN/(KΔt)（L/min）。K＝200 pulse/L、30 s 累增 1500 pulses → 7.5 L、15 L/min。</p><p>這是合成 K，不是任一型號的設定值。若型錄給的是 L/pulse 就用乘法；若為 pulse/m³，先輸出 m³ 再換算。核對原始感測脈衝或變送器重設的每脈衝體積、計數沿、倍率與回捲。未確認回捲或重設時，把負增量標成無效。</p></div>
+<div class="box"><h3>脈衝 K-factor</h3><p>若廠商定義 K 為 pulse/L，計數窗 Δt 秒讀到 ΔN 個脈衝，則 V＝ΔN/K（L），Q＝60ΔN/(KΔt)（L/min）。K＝200 pulse/L、30 s 累增 1500 pulses → 7.5 L、15 L/min。</p><p>這是合成 K，不是任一型號的設定值。若型錄給的是 L/pulse 就用乘法；若為 pulse/m³，先輸出 m³ 再換算。核對原始感測脈衝或變送器重設的每脈衝體積、計數沿、倍率與回捲。未確認回捲或重設時，把負增量標成無效。</p><p>16 位元無號累計值只接受 0～65,535 的整數；<code>pulse_delta()</code> 會先查兩筆原始值和模數，再計算增量。65,536 不是累計讀值；若讀到負值，先核對暫存器的有號／無號解碼，不要直接取餘數。合法讀值仍須另外確認沒有重置，且兩次取樣間的最大可能增量小於一圈。</p></div>
 <div class="box"><h3>已線性化流量 vs. 原始差壓</h3><p>若 4–20 mA 已線性代表 Q：令 f＝(I−4)/16，Q＝Q<sub>min</sub>＋f(Q<sub>max</sub>−Q<sub>min</sub>)。原始差壓 ΔP 近似與 Q² 成正比；固定密度、零起點與已知差壓設計量程的教材條件，Q＝Q<sub>FS</sub>√(ΔP/ΔP<sub>FS</sub>)。</p><p>若 mA 線性代表 0–100 kPa ΔP，先用 f × 100 求 ΔP，再在一處開平方根。若變送器已設平方根、或數位暫存器提供工程流量，PLC／Python 不再開根。完整工程模型還需孔板或一次元件、密度、流態、量程與廠商算法。</p></div>
 </div>
 <figure aria-label="相同 8 mA 在三種解讀下的流量，比例尺零到 100 立方公尺每小時">
@@ -347,7 +347,12 @@ def ma_to_flow_dp(ma, span, cutoff_pct=0.05):
 
 
 def pulse_delta(prev, curr, rollover=65_536):
-    &quot;&quot;&quot;已知實際增量小於 rollover，且計數器未重置時，回傳脈衝增量。&quot;&quot;&quot;
+    &quot;&quot;&quot;同一未重置計數器、實際增量小於 rollover 時，回傳脈衝增量。&quot;&quot;&quot;
+    if not isinstance(rollover, int) or isinstance(rollover, bool) or rollover &lt;= 0:
+        raise ValueError(&quot;計數器模數必須為正整數&quot;)
+    if any(not isinstance(v, int) or isinstance(v, bool) or not 0 &lt;= v &lt; rollover
+           for v in (prev, curr)):
+        raise ValueError(&quot;計數器讀值必須為介於 0 與模數減 1 之間的整數&quot;)
     if curr &gt;= prev:
         return curr - prev
     return curr + rollover - prev

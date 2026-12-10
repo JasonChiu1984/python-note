@@ -40,7 +40,12 @@ def ma_to_flow_dp(ma, span, cutoff_pct=0.05):
 
 
 def pulse_delta(prev, curr, rollover=65_536):
-    """已知實際增量小於 rollover，且計數器未重置時，回傳脈衝增量。"""
+    """同一未重置計數器、實際增量小於 rollover 時，回傳脈衝增量。"""
+    if not isinstance(rollover, int) or isinstance(rollover, bool) or rollover <= 0:
+        raise ValueError("計數器模數必須為正整數")
+    if any(not isinstance(v, int) or isinstance(v, bool) or not 0 <= v < rollover
+           for v in (prev, curr)):
+        raise ValueError("計數器讀值必須為介於 0 與模數減 1 之間的整數")
     if curr >= prev:
         return curr - prev
     return curr + rollover - prev
