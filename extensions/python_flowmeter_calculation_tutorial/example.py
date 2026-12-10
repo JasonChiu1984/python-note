@@ -40,7 +40,7 @@ def ma_to_flow_dp(ma, span, cutoff_pct=0.05):
 
 
 def pulse_delta(prev, curr, rollover=65_536):
-    """16 位元脈衝計數器（例如 Modbus 單一暫存器）跨越 65535 → 0 時的增量。"""
+    """已知實際增量小於 rollover，且計數器未重置時，回傳脈衝增量。"""
     if curr >= prev:
         return curr - prev
     return curr + rollover - prev
