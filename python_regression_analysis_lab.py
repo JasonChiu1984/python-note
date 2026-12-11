@@ -1,7 +1,8 @@
 """以合成 HVAC 日電量示範一元線性迴歸，僅用 Python 標準函式庫。"""
 from dataclasses import dataclass
 from datetime import date, timedelta
-from math import isfinite, isclose
+from math import hypot, isfinite, isclose
+from sys import float_info
 from statistics import mean
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -115,11 +116,21 @@ def score(observed, estimated):
         finite(value, "預測值")
     residuals = [finite(actual - pred, "殘差") for actual, pred in zip(observed, estimated)]
     center = mean(observed)
-    sst = sum_squares((y - center for y in observed), "測試實際值平方和")
+    centered = [y - center for y in observed]
+    sst = sum_squares(centered, "測試實際值平方和")
     if not sst and any(y != observed[0] for y in observed):
         raise ValueError("測試實際值平方和低於浮點數精度；請檢查輸入單位與數值")
-    r2 = None if not sst else finite(
-        1 - finite(sum(e * e for e in residuals), "殘差平方和") / sst, "測試 R²")
+    r2 = None
+    if sst:
+        sse = finite(sum(e * e for e in residuals), "殘差平方和")
+        if sst < float_info.min or (sse < float_info.min and any(residuals)):
+            # Form the ratio before squaring so tiny residuals are not
+            # mistaken for an exact fit. hypot avoids squaring at raw scale.
+            norm_ratio = hypot(*residuals) / hypot(*centered)
+            ratio = norm_ratio * norm_ratio
+        else:
+            ratio = sse / sst
+        r2 = finite(1 - ratio, "測試 R²")
     return {"mae_kwh_per_day": mean(abs(e) for e in residuals),
             "bias_actual_minus_prediction": mean(residuals),
             "r2": r2}
@@ -166,6 +177,14 @@ class Checks(unittest.TestCase):
             score([0.0, 1.0], [1e308, 1e308])
         with self.assertRaisesRegex(ValueError, "實際值平方和低於浮點數精度"):
             score([0.0, 1e-200], [0.0, 0.0])
+
+    def test_subnormal_squares_do_not_report_a_perfect_fit(self):
+        for scale in (1.0, 1e-162):
+            with self.subTest(scale=scale):
+                actual = [0.0, 4 * scale]
+                predicted = [scale, 3 * scale]
+                self.assertAlmostEqual(score(actual, predicted)["r2"], 0.75)
+                self.assertEqual(score(actual, actual)["r2"], 1.0)
 
     def test_holdout_and_baseline(self):
         train, test, m, result, baseline = evaluate(list(reversed(fixture())))

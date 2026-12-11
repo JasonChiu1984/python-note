@@ -91,13 +91,13 @@ class Monitor:
         return "HEALTHY" if self.good_run >= self.recovery else "RECOVERING"
 
     def rearm(self, *, local_permissives):
-        """Call only on a new, authorised operator reset edge."""
-        self.armed = self.state() == "HEALTHY" and local_permissives
+        """Call on a new authorised reset edge; only boolean True is a permit."""
+        self.armed = self.state() == "HEALTHY" and local_permissives is True
         return self.armed
 
     def permit_remote(self, *, local_permissives):
         # Call every scan. A recovered heartbeat never sets this latch.
-        if self.state() != "HEALTHY" or not local_permissives:
+        if self.state() != "HEALTHY" or local_permissives is not True:
             self.armed = False
         return self.armed
 
@@ -228,6 +228,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.beat(1, 0, cycle_ok=1), "invalid_health")
         self.assertEqual(self.beat(1, 0, source=float("nan")), "outside_freshness_window")
         self.assertEqual(self.monitor.state(), "UNKNOWN")
+
+    def test_local_permission_rejects_non_boolean_inputs(self):
+        self.prime()
+        for value in ("false", "true", 1, None, [True]):
+            with self.subTest(value=value):
+                self.assertIs(self.monitor.rearm(local_permissives=value), False)
+                self.assertIs(self.monitor.rearm(local_permissives=True), True)
+                self.assertIs(self.monitor.permit_remote(local_permissives=value), False)
+                self.assertIs(self.monitor.permit_remote(local_permissives=True), False)
 
     def test_local_permission_and_manual_rearm(self):
         self.prime()
