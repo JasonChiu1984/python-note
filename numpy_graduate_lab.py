@@ -27,7 +27,11 @@ def telemetry_contract(raw, reference):
         raise ValueError("expected x=(time, channel), ref=(channel,)")
     valid = np.isfinite(x) & np.isfinite(ref) & (ref > 0)
     out = np.full(x.shape, np.nan)
-    np.divide(x, ref, out=out, where=valid)
+    # 有限的輸入不保證商可用 float64 表示；溢位列為無效。
+    with np.errstate(over="ignore"):
+        np.divide(x, ref, out=out, where=valid)
+    valid &= np.isfinite(out)
+    out[~valid] = np.nan
     return out, np.count_nonzero(valid, axis=0)
 
 
@@ -104,6 +108,13 @@ class Contracts(unittest.TestCase):
         np.testing.assert_array_equal(count, [1, 0])
         with self.assertRaises(ValueError):
             telemetry_contract([[1, 2], [3, 4]], [[2], [4]])
+
+    def test_telemetry_overflow_is_not_counted(self):
+        with np.errstate(over="raise"):
+            result, count = telemetry_contract([[1.0, 4.0], [1e-310, np.nan]], [1e-310, 2.0])
+            self.assertEqual(np.geterr()["over"], "raise")
+        np.testing.assert_allclose(result, [[np.nan, 2.0], [1.0, np.nan]], equal_nan=True)
+        np.testing.assert_array_equal(count, [1, 1])
 
     def test_accumulator(self):
         result = accumulator_contract()
