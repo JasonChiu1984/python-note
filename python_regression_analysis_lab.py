@@ -70,16 +70,30 @@ class Model:
         return not self.xmin <= x <= self.xmax
 
 
+def finite(value, label):
+    if not isfinite(value):
+        raise ValueError(f"{label}超出浮點數有限範圍；請檢查輸入單位與數值")
+    return value
+
+
+def sum_squares(values, label):
+    try:
+        return finite(sum(value ** 2 for value in values), label)
+    except OverflowError as exc:
+        raise ValueError(f"{label}超出浮點數有限範圍；請檢查輸入單位與數值") from exc
+
+
 def fit(rows):
     if len(rows) < 2:
         raise ValueError("至少需要兩筆訓練資料")
     xs = [r.outdoor_c for r in rows]
     ys = [r.cooling_kwh for r in rows]
     x0, y0 = mean(xs), mean(ys)
-    sxx = sum((x - x0) ** 2 for x in xs)
+    sxx = sum_squares((x - x0 for x in xs), "訓練溫度平方和")
     if not sxx:
         raise ValueError("訓練溫度無變異，無法估計斜率")
-    slope = sum((x - x0) * (y - y0) for x, y in zip(xs, ys)) / sxx
+    sxy = finite(sum((x - x0) * (y - y0) for x, y in zip(xs, ys)), "訓練共變動總和")
+    slope = finite(sxy / sxx, "迴歸斜率")
     return Model(x0, y0, slope, min(xs), max(xs))
 
 
@@ -95,12 +109,20 @@ def time_split(rows, test_size):
 def score(observed, estimated):
     if not observed or len(observed) != len(estimated):
         raise ValueError("兩組資料須非空且同長度")
-    residuals = [actual - pred for actual, pred in zip(observed, estimated)]
+    for value in observed:
+        finite(value, "實際值")
+    for value in estimated:
+        finite(value, "預測值")
+    residuals = [finite(actual - pred, "殘差") for actual, pred in zip(observed, estimated)]
     center = mean(observed)
-    sst = sum((y - center) ** 2 for y in observed)
+    sst = sum_squares((y - center for y in observed), "測試實際值平方和")
+    if not sst and any(y != observed[0] for y in observed):
+        raise ValueError("測試實際值平方和低於浮點數精度；請檢查輸入單位與數值")
+    r2 = None if not sst else finite(
+        1 - finite(sum(e * e for e in residuals), "殘差平方和") / sst, "測試 R²")
     return {"mae_kwh_per_day": mean(abs(e) for e in residuals),
             "bias_actual_minus_prediction": mean(residuals),
-            "r2": None if not sst else 1 - sum(e * e for e in residuals) / sst}
+            "r2": r2}
 
 
 def evaluate(rows, test_size=8):
@@ -129,6 +151,21 @@ class Checks(unittest.TestCase):
 
     def test_r2_can_be_negative(self):
         self.assertLess(score([2.0, 3.0], [1.0, 1.0])["r2"], 0)
+
+    def test_finite_csv_can_yield_nonfinite_predictions(self):
+        d = date(2026, 1, 1)
+        rows = [Row(d + timedelta(days=i), x, y)
+                for i, (x, y) in enumerate([(25, 0), (26, 1e308), (28, 0), (29, 0)])]
+        with self.assertRaisesRegex(ValueError, "預測值超出浮點數有限範圍"):
+            evaluate(rows, 2)
+
+    def test_scoring_rejects_overflow_and_does_not_confuse_underflow_with_constant(self):
+        with self.assertRaisesRegex(ValueError, "實際值平方和超出浮點數有限範圍"):
+            score([0.0, 1e308], [0.0, 0.0])
+        with self.assertRaisesRegex(ValueError, "殘差平方和超出浮點數有限範圍"):
+            score([0.0, 1.0], [1e308, 1e308])
+        with self.assertRaisesRegex(ValueError, "實際值平方和低於浮點數精度"):
+            score([0.0, 1e-200], [0.0, 0.0])
 
     def test_holdout_and_baseline(self):
         train, test, m, result, baseline = evaluate(list(reversed(fixture())))
@@ -194,7 +231,7 @@ def main():
         "training_range_c": [m.xmin, m.xmax],
         "outside_training": [str(r.day) for r in test if m.outside_training(r.outdoor_c)],
         "metrics": metrics, "baseline": baseline,
-    }, ensure_ascii=False, indent=2))
+    }, ensure_ascii=False, indent=2, allow_nan=False))
     return 0
 
 
