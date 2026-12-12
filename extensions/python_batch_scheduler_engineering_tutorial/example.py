@@ -28,7 +28,11 @@ if __name__ == "__main__":
         for d in days:
             s, e, h = day_window(d, tz)
             print(f"{tzname:<17} {d} 視窗 {s:%H:%M %Z} → {e:%m-%d %H:%M %Z}，長度 {h:.0f} 小時")
+            if h != 24:
+                fixed_utc_end = s.astimezone(timezone.utc) + timedelta(hours=24)
+                error = (fixed_utc_end - e.astimezone(timezone.utc)) / timedelta(hours=1)
+                fixed_local_end = fixed_utc_end.astimezone(tz)
+                print(f"  固定 24 小時結束於 {fixed_local_end:%m-%d %H:%M %Z}，相對日界 {error:+.0f} 小時")
     store = Store()
     for attempt in range(2):
         print(store.run_batch("site-a/daily-kwh/2026-11-01", 18_240.5))
-    print("若以 24 小時累加來切日，11-01 這天會少算 1 小時、隔天多出 1 小時。")
