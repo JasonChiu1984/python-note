@@ -63,4 +63,8 @@ class IntegrationResponse:
 
 class HttpTransport(Protocol):
     def send(self, request: IntegrationRequest, timeout_seconds: float) -> IntegrationResponse:
-        """Send a request to an external API, device gateway, or service."""
+        """Return the HTTP response, or raise TimeoutError when the transport times out.
+
+        The adapter enforces timeout_seconds and normalizes library-specific timeout
+        exceptions to the built-in TimeoutError. HTTP timeout statuses are responses.
+        """

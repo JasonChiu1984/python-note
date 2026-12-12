@@ -69,6 +69,63 @@ class IntegrationResilienceTests(unittest.TestCase):
         with self.assertRaises(CircuitOpenError):
             client.call(request, now_epoch=1778677202)
 
+    def test_transport_timeouts_open_breaker_without_replay(self) -> None:
+        class TimedOutTransport:
+            def send(self, request, timeout_seconds):
+                calls.append((request, timeout_seconds))
+                raise error
+
+        calls = []
+        sleeps = []
+        error = TimeoutError("no response")
+        client = ResilientIntegrationClient(
+            TimedOutTransport(), RetryPolicy(max_attempts=3),
+            CircuitBreaker(failure_threshold=2), FixedWindowRateLimiter(limit=10),
+            sleep=sleeps.append,
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        for epoch in (1, 2):
+            with self.assertRaises(TimeoutError) as captured:
+                client.call(request, epoch)
+            self.assertIs(captured.exception, error)
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, 3)
+        self.assertEqual(calls, [(request, 2.0), (request, 2.0)])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(client.circuit_breaker.failure_count, 2)
+        self.assertEqual((client.metrics.attempts, client.metrics.failures,
+                          client.metrics.retries, client.metrics.blocked), (2, 2, 0, 1))
+        self.assertEqual(client.metrics.events, ["transport_timeout", "transport_timeout", "CircuitOpenError"])
+
+    def test_write_timeout_and_programmer_exception_are_distinct(self) -> None:
+        for key in (None, "example-key"):
+            for err, counted in ((TimeoutError("response lost"), 1),
+                                 (TypeError("adapter bug"), 0)):
+                with self.subTest(key=key, error=type(err).__name__):
+                    sent = []
+                    sleeps = []
+
+                    class Stub:
+                        def send(self, request, timeout_seconds):
+                            sent.append(request)
+                            raise err
+
+                    client = ResilientIntegrationClient(
+                        Stub(), RetryPolicy(), CircuitBreaker(failure_threshold=1),
+                        FixedWindowRateLimiter(limit=10), sleep=sleeps.append,
+                    )
+                    request = IntegrationRequest(Method.POST, "/api/write", idempotency_key=key)
+                    with self.assertRaises(type(err)) as captured:
+                        client.call(request, 1)
+                    self.assertIs(captured.exception, err)
+                    self.assertEqual(sent, [request])
+                    self.assertEqual(sleeps, [])
+                    self.assertEqual(client.metrics.attempts, 1)
+                    self.assertEqual(client.metrics.retries, 0)
+                    self.assertEqual(client.metrics.failures, counted)
+                    self.assertEqual(client.circuit_breaker.failure_count, counted)
+                    self.assertEqual(client.metrics.events, ["transport_timeout"] if counted else [])
+
     def test_rate_limiter_blocks_excess_calls(self) -> None:
         client = ResilientIntegrationClient(
             transport=FakeTransport(

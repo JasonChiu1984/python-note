@@ -46,7 +46,14 @@ class ResilientIntegrationClient:
         last_response: IntegrationResponse | None = None
         for attempt in range(1, self.retry_policy.max_attempts + 1):
             self.metrics.attempts += 1
-            response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
+            try:
+                response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
+            except TimeoutError:
+                # No HTTP response: preserve the original exception and do not replay.
+                self.circuit_breaker.record_failure()
+                self.metrics.failures += 1
+                self.metrics.events.append("transport_timeout")
+                raise
             last_response = IntegrationResponse(status_code=response.status_code, data=response.data, attempt_count=attempt)
             if last_response.ok:
                 try:

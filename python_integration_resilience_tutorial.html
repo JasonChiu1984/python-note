@@ -557,6 +557,7 @@ Content-Length: 30
 <div class="course-example" id="example-integration-resilience">
 <h3>範例程式碼 · API 逾時與重試</h3>
 <p>從 client 追到 retry policy，觀察冪等條件與斷路器如何影響下一次呼叫。</p>
+<p>如果 transport 沒收到 HTTP 回應並拋出 <code>TimeoutError</code>，本範例會記錄一次 <code>transport_timeout</code>、累加斷路器失敗次數，再原樣拋出例外，不自動重送。這和收到 HTTP 408／503 後依 HTTP 回應規則判斷是否重試不同。寫入逾時應先查證結果，不能當成寫入未執行。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/integration_resilience
 PYTHONPATH=src python3 scripts/run_integration_resilience_smoke.py</code></pre>
 <!-- example-source: integration_resilience -->
@@ -676,7 +677,14 @@ class ResilientIntegrationClient:
         last_response: IntegrationResponse | None = None
         for attempt in range(1, self.retry_policy.max_attempts + 1):
             self.metrics.attempts += 1
-            response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
+            try:
+                response = self.transport.send(request, timeout_seconds=self.timeout_seconds)
+            except TimeoutError:
+                # No HTTP response: preserve the original exception and do not replay.
+                self.circuit_breaker.record_failure()
+                self.metrics.failures += 1
+                self.metrics.events.append("transport_timeout")
+                raise
             last_response = IntegrationResponse(status_code=response.status_code, data=response.data, attempt_count=attempt)
             if last_response.ok:
                 try:
@@ -781,7 +789,11 @@ class IntegrationResponse:
 
 class HttpTransport(Protocol):
     def send(self, request: IntegrationRequest, timeout_seconds: float) -&gt; IntegrationResponse:
-        """Send a request to an external API, device gateway, or service."""
+        """Return the HTTP response, or raise TimeoutError when the transport times out.
+
+        The adapter enforces timeout_seconds and normalizes library-specific timeout
+        exceptions to the built-in TimeoutError. HTTP timeout statuses are responses.
+        """
 </code></pre></details>
 <details class="example-file"><summary><code>src/integration_resilience/policies.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/integration_resilience/src/integration_resilience/policies.py">在 GitHub 查看此檔案</a></p>
@@ -1030,6 +1042,63 @@ class IntegrationResilienceTests(unittest.TestCase):
         client.call(request, now_epoch=1778677201)
         with self.assertRaises(CircuitOpenError):
             client.call(request, now_epoch=1778677202)
+
+    def test_transport_timeouts_open_breaker_without_replay(self) -&gt; None:
+        class TimedOutTransport:
+            def send(self, request, timeout_seconds):
+                calls.append((request, timeout_seconds))
+                raise error
+
+        calls = []
+        sleeps = []
+        error = TimeoutError("no response")
+        client = ResilientIntegrationClient(
+            TimedOutTransport(), RetryPolicy(max_attempts=3),
+            CircuitBreaker(failure_threshold=2), FixedWindowRateLimiter(limit=10),
+            sleep=sleeps.append,
+        )
+        request = IntegrationRequest(Method.GET, "/api/status")
+        for epoch in (1, 2):
+            with self.assertRaises(TimeoutError) as captured:
+                client.call(request, epoch)
+            self.assertIs(captured.exception, error)
+        with self.assertRaises(CircuitOpenError):
+            client.call(request, 3)
+        self.assertEqual(calls, [(request, 2.0), (request, 2.0)])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(client.circuit_breaker.failure_count, 2)
+        self.assertEqual((client.metrics.attempts, client.metrics.failures,
+                          client.metrics.retries, client.metrics.blocked), (2, 2, 0, 1))
+        self.assertEqual(client.metrics.events, ["transport_timeout", "transport_timeout", "CircuitOpenError"])
+
+    def test_write_timeout_and_programmer_exception_are_distinct(self) -&gt; None:
+        for key in (None, "example-key"):
+            for err, counted in ((TimeoutError("response lost"), 1),
+                                 (TypeError("adapter bug"), 0)):
+                with self.subTest(key=key, error=type(err).__name__):
+                    sent = []
+                    sleeps = []
+
+                    class Stub:
+                        def send(self, request, timeout_seconds):
+                            sent.append(request)
+                            raise err
+
+                    client = ResilientIntegrationClient(
+                        Stub(), RetryPolicy(), CircuitBreaker(failure_threshold=1),
+                        FixedWindowRateLimiter(limit=10), sleep=sleeps.append,
+                    )
+                    request = IntegrationRequest(Method.POST, "/api/write", idempotency_key=key)
+                    with self.assertRaises(type(err)) as captured:
+                        client.call(request, 1)
+                    self.assertIs(captured.exception, err)
+                    self.assertEqual(sent, [request])
+                    self.assertEqual(sleeps, [])
+                    self.assertEqual(client.metrics.attempts, 1)
+                    self.assertEqual(client.metrics.retries, 0)
+                    self.assertEqual(client.metrics.failures, counted)
+                    self.assertEqual(client.circuit_breaker.failure_count, counted)
+                    self.assertEqual(client.metrics.events, ["transport_timeout"] if counted else [])
 
     def test_rate_limiter_blocks_excess_calls(self) -&gt; None:
         client = ResilientIntegrationClient(

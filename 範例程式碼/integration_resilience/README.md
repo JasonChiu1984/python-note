@@ -55,6 +55,7 @@ integration resilience smoke passed: retry + idempotency + circuit + schema + ev
 
 - 範例在重試前先查斷路器、再扣本次傳輸的配額。若擋下重試，保留最後一次 HTTP 回應，不進行退避或再次送出。為便於離線重現，一次呼叫內使用固定的 `now_epoch`；不模擬退避跨越配額視窗、半開試探或總期限。
 
+- Transport 配接器負責執行逾時，並將函式庫的逾時例外轉成 Python 內建的 `TimeoutError`。此範例將它計為一次失敗（事件 `transport_timeout`），原樣往上拋出，不自動重送；和伺服器回傳 HTTP 408／503 不同。寫入逾時表示結果未知，先對帳，再依服務契約決定能否重送。
 - timeout 是每個外部依賴的必備契約，不應使用無限等待。
 - retry 只適合暫時性錯誤，且必須遵守 idempotency 規則。
 - circuit breaker 是保護本服務與外部設備的 fail-safe，不是隱藏故障。
