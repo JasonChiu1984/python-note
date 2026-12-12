@@ -116,7 +116,11 @@ def score(observed, estimated):
         finite(value, "預測值")
     residuals = [finite(actual - pred, "殘差") for actual, pred in zip(observed, estimated)]
     center = mean(observed)
-    centered = [y - center for y in observed]
+    # Recenter in the smaller residual coordinates: the rounded absolute
+    # mean can lose the midpoint of adjacent large floats.
+    offsets = [finite(y - center, "測試實際值平方和") for y in observed]
+    offset_mean = mean(offsets)
+    centered = [offset - offset_mean for offset in offsets]
     sst = sum_squares(centered, "測試實際值平方和")
     if not sst and any(y != observed[0] for y in observed):
         raise ValueError("測試實際值平方和低於浮點數精度；請檢查輸入單位與數值")
@@ -184,6 +188,18 @@ class Checks(unittest.TestCase):
                 actual = [0.0, 4 * scale]
                 predicted = [scale, 3 * scale]
                 self.assertAlmostEqual(score(actual, predicted)["r2"], 0.75)
+                self.assertEqual(score(actual, actual)["r2"], 1.0)
+
+    def test_r2_stable_when_observed_and_predicted_have_a_large_common_offset(self):
+        # SSE = 4, SST = 2; the exact R² is -1 for all three origins.
+        for base in (0.0, 1e16, -1e16):
+            with self.subTest(base=base):
+                actual = [base, base + 2.0]
+                predicted = [base, base]
+                result = score(actual, predicted)
+                self.assertEqual(result, {"mae_kwh_per_day": 1.0,
+                                          "bias_actual_minus_prediction": 1.0,
+                                          "r2": -1.0})
                 self.assertEqual(score(actual, actual)["r2"], 1.0)
 
     def test_holdout_and_baseline(self):

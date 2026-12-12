@@ -161,7 +161,11 @@ def score(observed, estimated):
         finite(value, &quot;預測值&quot;)
     residuals = [finite(actual - pred, &quot;殘差&quot;) for actual, pred in zip(observed, estimated)]
     center = mean(observed)
-    centered = [y - center for y in observed]
+    # Recenter in the smaller residual coordinates: the rounded absolute
+    # mean can lose the midpoint of adjacent large floats.
+    offsets = [finite(y - center, &quot;測試實際值平方和&quot;) for y in observed]
+    offset_mean = mean(offsets)
+    centered = [offset - offset_mean for offset in offsets]
     sst = sum_squares(centered, &quot;測試實際值平方和&quot;)
     if not sst and any(y != observed[0] for y in observed):
         raise ValueError(&quot;測試實際值平方和低於浮點數精度；請檢查輸入單位與數值&quot;)
@@ -229,6 +233,18 @@ class Checks(unittest.TestCase):
                 actual = [0.0, 4 * scale]
                 predicted = [scale, 3 * scale]
                 self.assertAlmostEqual(score(actual, predicted)[&quot;r2&quot;], 0.75)
+                self.assertEqual(score(actual, actual)[&quot;r2&quot;], 1.0)
+
+    def test_r2_stable_when_observed_and_predicted_have_a_large_common_offset(self):
+        # SSE = 4, SST = 2; the exact R² is -1 for all three origins.
+        for base in (0.0, 1e16, -1e16):
+            with self.subTest(base=base):
+                actual = [base, base + 2.0]
+                predicted = [base, base]
+                result = score(actual, predicted)
+                self.assertEqual(result, {&quot;mae_kwh_per_day&quot;: 1.0,
+                                          &quot;bias_actual_minus_prediction&quot;: 1.0,
+                                          &quot;r2&quot;: -1.0})
                 self.assertEqual(score(actual, actual)[&quot;r2&quot;], 1.0)
 
     def test_holdout_and_baseline(self):
@@ -304,6 +320,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre></details></section>
 <section id="engineering"><h2>06　工程應用：能用、不能用，與如何校正</h2>
 <ul><li><strong>日預估與異常提示：</strong>以設備和天氣的實際可用資料估計耗電，再用殘差挑值得調查的日期。估計值不是控制指令。</li><li><strong>分段與多變量：</strong>低溫區可能沒有冷房需求，高溫區設備或流量達上限，考慮分段斜率或加入濕度、營運時數、負載、樓層使用與控制模式。先作時間滾動驗證，不以測試期重挑特徵或轉換。</li><li><strong>校正與漂移：</strong>比較季節、尖峰時段與低負載的殘差，不另挑好看的分數。查溫度感測器校正、電表倍率、變更時點與班表，確認結構漂移後才重估。要給區間，應用足夠的獨立保留資料驗證涵蓋率。</li><li><strong>冷量和電量不同：</strong>水側瞬時冷量為 <code>Q̇ ≈ ρ·cₚ·V̇·ΔT</code>（依一致的 SI 單位得 kW），不能只用 ΔT 推算，也不是冷凍機的電力。計算期間電能需對電功率積分；量能效率或節能驗收還需固定量測邊界、可靠基準與干擾因子。</li></ul>
+<p><strong>R² 的浮點精度：</strong>若實際值是 10¹⁶ 與 10¹⁶ + 2，預測值都是 10¹⁶，殘差平方和為 4，實際值對平均的平方和應為 2，R² = −1。直接將大型平均存成 <code>float</code> 會捨去中點，本例改用減去近似平均後的偏移量重新置中。這只能保留輸入已有的差異，不能找回讀入時已被捨去的數值。參見 <a href="https://docs.python.org/3/tutorial/floatingpoint.html">Python 浮點數說明</a>。</p>
 <p class="warn"><strong>判讀：</strong>相關性不是因果、R² 高不代表部署可用，超出訓練範圍要標記並限制使用。合成例刻意接近線性，不能直接把分數當成實場期望值。</p>
 <p class="fine">延伸來源：<a href="https://itl.nist.gov/div898/handbook/eda/section3/eda3333.htm">NIST 殘差診斷圖</a>、<a href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html">scikit-learn 時序切分</a>。<a href="python_excel_data_processing_tutorial.html">返回 Excel 資料處理教材</a>　<a href="index.html">返回教材入口</a></p></section>
 <section class="rd-data" id="roadmap-data-research" aria-labelledby="rd-data-title">
