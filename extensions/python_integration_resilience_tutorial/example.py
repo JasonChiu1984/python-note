@@ -1,9 +1,13 @@
 """斷路器：連續失敗後暫停呼叫外部系統，冷卻後試探一次，成功才恢復（標準函式庫，使用模擬時鐘）。"""
 
 
+from time import monotonic
+
+
 class CircuitBreaker:
     def __init__(self, threshold=3, cooldown=30.0, clock=None):
-        self.threshold, self.cooldown, self.clock = threshold, cooldown, clock
+        self.threshold, self.cooldown = threshold, cooldown
+        self.clock = monotonic if clock is None else clock
         self.state, self.failures, self.opened_at = "closed", 0, None
 
     def call(self, fn):

@@ -1,11 +1,18 @@
 from pathlib import Path
 import runpy
+import time
 
 import pytest
 
 
 Breaker = runpy.run_path(str(Path(__file__).resolve().parents[1] /
                              "extensions/python_integration_resilience_tutorial/example.py"))["CircuitBreaker"]
+
+
+def test_default_clock_is_monotonic_and_ready_to_call():
+    breaker = Breaker()
+    assert breaker.clock is time.monotonic
+    assert breaker.call(lambda: "OK") == "成功：OK"
 
 
 @pytest.mark.parametrize(("seconds", "at_41"), [(30, "失敗"), (60, "略過")])

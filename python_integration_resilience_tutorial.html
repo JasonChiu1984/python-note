@@ -1293,12 +1293,16 @@ if __name__ == "__main__":
     <text x="380" y="418">改善前：上傳與輪詢在同一執行緒，平台逾時 10 s 讓輪詢週期從 5 s 拉長到 15 s。</text>
     <text x="380" y="438">改善後：平台當機只會讓佇列變長；紅色虛線以上的路徑不呼叫任何外部系統。</text>
   </g>
-</svg><figcaption><strong>架構圖｜閘道器：本地控制路徑與上傳路徑分開</strong>：對應現場案例的改善做法：輪詢與需量控制只寫本地佇列，上傳執行緒經斷路器呼叫能源平台。斷路器保護的是上傳路徑；本地控制不呼叫外部系統，才不會被平台逾時拖慢。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：斷路器狀態變化</h3><p>連續 3 次失敗後由 closed 轉為 open；open 期間直接略過，不發出請求；冷卻 30 秒後進入 half_open 試探一次，失敗則重新開路，成功則關閉並清除失敗計數。時鐘以參數注入，輸出可重現。 冷卻從實際進入 open 時計算，而不是從失敗請求的送出時刻開始。</p><p><a class="button" download href="extensions/python_integration_resilience_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;斷路器：連續失敗後暫停呼叫外部系統，冷卻後試探一次，成功才恢復（標準函式庫，使用模擬時鐘）。&quot;&quot;&quot;
+</svg><figcaption><strong>架構圖｜閘道器：本地控制路徑與上傳路徑分開</strong>：對應現場案例的改善做法：輪詢與需量控制只寫本地佇列，上傳執行緒經斷路器呼叫能源平台。斷路器保護的是上傳路徑；本地控制不呼叫外部系統，才不會被平台逾時拖慢。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：斷路器狀態變化</h3><p>連續 3 次失敗後由 closed 轉為 open；open 期間直接略過，不發出請求；冷卻 30 秒後進入 half_open 試探一次，失敗則重新開路，成功則關閉並清除失敗計數。預設使用單調時鐘（time.monotonic），不受系統時間校正影響；教學透過注入模擬時鐘讓輸出可重現。冷卻從實際進入 open 時計算，而不是從失敗請求的送出時刻開始。</p><p><a class="button" download href="extensions/python_integration_resilience_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;斷路器：連續失敗後暫停呼叫外部系統，冷卻後試探一次，成功才恢復（標準函式庫，使用模擬時鐘）。&quot;&quot;&quot;
+
+
+from time import monotonic
 
 
 class CircuitBreaker:
     def __init__(self, threshold=3, cooldown=30.0, clock=None):
-        self.threshold, self.cooldown, self.clock = threshold, cooldown, clock
+        self.threshold, self.cooldown = threshold, cooldown
+        self.clock = monotonic if clock is None else clock
         self.state, self.failures, self.opened_at = &quot;closed&quot;, 0, None
 
     def call(self, fn):
