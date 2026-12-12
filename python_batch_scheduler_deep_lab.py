@@ -55,7 +55,9 @@ def rollback_if_open(db):
 
 def run(db, logical_date, zone="UTC", fail_for_demo=False):
     start, end = daily_bounds(logical_date, zone)
-    key = f"daily-summary:v1:{zone}:{start.isoformat()}:{end.isoformat()}"
+    # This lab has one report stream. A time-zone spelling is not a job ID.
+    key = f"daily-summary:v2:{start.isoformat()}:{end.isoformat()}"
+    result_context = {"run_key": key, "requested_zone": zone}
     try:
         # 只示範短的本機 transaction，不在持鎖期間等外部網路。
         db.execute("BEGIN IMMEDIATE")
@@ -63,7 +65,7 @@ def run(db, logical_date, zone="UTC", fail_for_demo=False):
                          (key,)).fetchone()
         if old and old[0] == "done":
             db.commit()
-            return {"result": "duplicate_skipped", "run_key": key}
+            return {"result": "duplicate_skipped", **result_context}
         db.execute("INSERT INTO run_ledger VALUES (?,1,'retryable') "
                    "ON CONFLICT(run_key) DO UPDATE SET attempts=attempts+1", (key,))
         db.commit()
@@ -73,7 +75,7 @@ def run(db, logical_date, zone="UTC", fail_for_demo=False):
                             (key,)).fetchone()[0]
         if status == "done":
             db.commit()
-            return {"result": "duplicate_skipped", "run_key": key}
+            return {"result": "duplicate_skipped", **result_context}
         db.execute("INSERT INTO daily_summary VALUES (?,?)", (key, 42))
         if fail_for_demo:
             raise DemoRetryable("合成錯誤：結果與完成狀態都不能提交")
@@ -81,11 +83,11 @@ def run(db, logical_date, zone="UTC", fail_for_demo=False):
         db.commit()
     except DemoRetryable:
         rollback_if_open(db)
-        return {"result": "retryable", "run_key": key}
+        return {"result": "retryable", **result_context}
     except BaseException:
         rollback_if_open(db)
         raise
-    return {"result": "committed", "run_key": key,
+    return {"result": "committed", **result_context,
             "utc_duration_hours": (end - start).total_seconds() / 3600}
 
 
@@ -100,6 +102,39 @@ class Tests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM daily_summary").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT attempts,status FROM run_ledger").fetchone(),
                              (2, "done"))
+
+    def test_aliases_share_retry_and_commit(self):
+        day = "2026-12-12"
+        try:
+            self.assertEqual(daily_bounds(day, "UTC"), daily_bounds(day, "Etc/UTC"))
+        except ZoneInfoNotFoundError:
+            self.skipTest("沒有 UTC／Etc/UTC 時區資料")
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+            prepare(db)
+            first = run(db, day, "UTC", fail_for_demo=True)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM daily_summary").fetchone()[0], 0)
+            second = run(db, day, "Etc/UTC")
+            replay = run(db, day, "UTC")
+            self.assertEqual([r["result"] for r in (first, second, replay)],
+                             ["retryable", "committed", "duplicate_skipped"])
+            self.assertEqual({r["run_key"] for r in (first, second, replay)}, {first["run_key"]})
+            self.assertEqual(second["requested_zone"], "Etc/UTC")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM daily_summary").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT attempts,status FROM run_ledger").fetchall(),
+                             [(2, "done")])
+
+    def test_same_date_different_utc_bounds_are_distinct(self):
+        day = "2026-12-12"
+        try:
+            self.assertNotEqual(daily_bounds(day, "UTC"), daily_bounds(day, "Asia/Taipei"))
+        except ZoneInfoNotFoundError:
+            self.skipTest("沒有 UTC／Asia/Taipei 時區資料")
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+            prepare(db)
+            a, b = (run(db, day, zone) for zone in ("UTC", "Asia/Taipei"))
+            self.assertEqual([a["result"], b["result"]], ["committed", "committed"])
+            self.assertNotEqual(a["run_key"], b["run_key"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM daily_summary").fetchone()[0], 2)
 
     def test_separate_intervals(self):
         with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:

@@ -199,6 +199,7 @@
 python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone UTC
 python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_York</code></pre>
 <p>標準輸出 JSON 應依序出現 <code>retryable → committed → duplicate_skipped</code>，且只存入一列結果。此命令刻意注入預期故障並恢復，所以成功完成整組實驗回傳 0；正式 runner 應對不可恢復錯誤回傳非 0，並用結構化欄位區分重試、故障與正常去重。</p>
+<p>本實驗只跑一個固定的日報工作。去重鍵由工作與版本加 UTC 起訖組成，原始時區名稱另外放在 JSON 的 <code>requested_zone</code>。例如 <code>UTC</code> 與 <code>Etc/UTC</code> 在同一天得到相同區間，換名稱重送仍只保留一列；同一天若實際 UTC 區間不同，則各自提交。若一個資料庫共用於多份報表或不同站點，鍵還要納入固定的報表或站點識別，不能用時區代替。此例每次開新記憶體資料庫，未示範既有帳本的鍵值遷移。</p>
 <p>反例：以下命令應在標準錯誤輸出「未形成正長度的行政日區間」，不會輸出彙總 JSON。</p>
 <pre><code>python python_batch_scheduler_deep_lab.py --date 2011-12-30 --zone Pacific/Apia</code></pre>
 <ul><li><code>date.fromisoformat()</code> 解析邏輯日；<code>ZoneInfo()</code> 按 IANA 名稱載入時區，<code>astimezone()</code> 轉換 UTC。</li>
