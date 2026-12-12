@@ -105,7 +105,7 @@
             </div>
             <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">現代 Python 3.15 物件導向設計全景</h2>
             <p class="text-slate-300 text-sm sm:text-base leading-relaxed">
-              Python 3.15 為物件導向與類別設計帶來多項關鍵升級：內建不可變雜湊字典 <code class="text-cyan-300 font-mono">frozendict</code> (PEP 814)、原生哨兵型別 <code class="text-cyan-300 font-mono">sentinel</code> (PEP 661)、阻止非法多重繼承的 <code class="text-cyan-300 font-mono">@disjoint_base</code> (PEP 800)、嚴格 <code class="text-cyan-300 font-mono">TypedDict</code> (PEP 728)，搭配 Free-Threading 穩定 ABI 與升級版 JIT，讓不可變資料類別在多執行緒環境下更安全、更快速。
+              Python 3.15 為物件導向與類別設計帶來多項關鍵升級：內建淺層唯讀映射 <code class="text-cyan-300 font-mono">frozendict</code> (PEP 814)、原生哨兵型別 <code class="text-cyan-300 font-mono">sentinel</code> (PEP 661)、供型別檢查器判定基底互斥的 <code class="text-cyan-300 font-mono">@disjoint_base</code> (PEP 800)、嚴格 <code class="text-cyan-300 font-mono">TypedDict</code> (PEP 728)。用它們建模時，請分開判斷欄位能不能改、物件能不能當字典鍵，以及共享操作是否需要同步。
             </p>
           </div>
           <div class="grid grid-cols-2 gap-3 shrink-0">
@@ -192,21 +192,21 @@
                 </tr>
                 <tr class="hover:bg-slate-50/70">
                   <td class="py-2.5 px-3 font-mono font-semibold text-slate-900">class + __slots__</td>
-                  <td class="py-2.5 px-3 text-emerald-700 font-medium">無（固定槽位省記憶體）</td>
-                  <td class="py-2.5 px-3">可變（需自訂 `__eq__`/`__hash__`）</td>
-                  <td class="py-2.5 px-3">搭配 <code class="font-mono text-indigo-700">@disjoint_base</code> 保護基底結構</td>
+                  <td class="py-2.5 px-3 text-emerald-700 font-medium">通常無（仍可繼承 <code>__dict__</code>）</td>
+                  <td class="py-2.5 px-3">可變；未自訂相等比較時，預設依身分雜湊</td>
+                  <td class="py-2.5 px-3">固定槽位不等於禁止修改；基底配置衝突仍由直譯器判斷</td>
                 </tr>
                 <tr class="hover:bg-slate-50/70">
                   <td class="py-2.5 px-3 font-mono font-semibold text-slate-900">@dataclass</td>
-                  <td class="py-2.5 px-3">有（自動生成 `__init__`/`__repr__`）</td>
+                  <td class="py-2.5 px-3">預設有（<code>slots=True</code> 可限制）</td>
                   <td class="py-2.5 px-3">可變（預設不可雜湊）</td>
                   <td class="py-2.5 px-3">領域模型與 DTO 首選</td>
                 </tr>
                 <tr class="hover:bg-slate-50/70 bg-indigo-50/40">
                   <td class="py-2.5 px-3 font-mono font-semibold text-indigo-900">@dataclass(frozen=True, slots=True)</td>
-                  <td class="py-2.5 px-3 text-emerald-700 font-medium">無（最精簡布局）</td>
-                  <td class="py-2.5 px-3 text-emerald-700 font-medium">不可變且可雜湊</td>
-                  <td class="py-2.5 px-3 font-medium text-indigo-900">搭配 <code class="font-mono">frozendict</code> 達成 Free-Threading 安全</td>
+                  <td class="py-2.5 px-3 text-emerald-700 font-medium">通常無（仍可繼承 <code>__dict__</code>）</td>
+                  <td class="py-2.5 px-3 text-emerald-700 font-medium">禁止欄位重新指派；參與雜湊的欄位皆可雜湊時，才可當字典鍵</td>
+                  <td class="py-2.5 px-3 font-medium text-indigo-900">淺層凍結；共享的可變值與複合操作仍須同步</td>
                 </tr>
                 <tr class="hover:bg-slate-50/70">
                   <td class="py-2.5 px-3 font-mono font-semibold text-slate-900">TypedDict(closed=True)</td>
@@ -268,7 +268,7 @@
               <input id="opt-disjoint" type="checkbox" class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500" />
               <div class="text-xs">
                 <div class="font-semibold text-slate-800">PEP 800 <code class="font-mono text-indigo-600">@disjoint_base</code> 互斥基底標記</div>
-                <div class="text-slate-500">標示靜態型別檢查器應檢查互斥基底；無繼承關係的互斥基底不得合併，裝飾器本身不在執行期禁止繼承</div>
+                <div class="text-slate-500">告知支援 PEP 800 的型別檢查器不可同時有兩個不相干的不相交基底；裝飾器本身不做執行期限制</div>
               </div>
             </label>
             <label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer">
@@ -338,7 +338,7 @@
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h2 class="text-lg font-bold text-slate-900">繼承體系、C3 MRO 演算法與 PEP 800 Disjoint Base 模擬器</h2>
-            <p class="text-xs text-slate-500 mt-0.5">以 JavaScript 模擬 Python C3 線性化，並示範 PEP 800 <code class="font-mono">@disjoint_base</code> 多重繼承衝突</p>
+            <p class="text-xs text-slate-500 mt-0.5">在瀏覽器模擬 C3 線性化與 PEP 800 靜態規則；不是執行 Python 或實際型別檢查器</p>
           </div>
           <div class="flex flex-wrap gap-2" id="mro-presets">
             <button type="button" data-preset="diamond" class="mro-preset-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white">鑽石繼承 (Diamond)</button>
@@ -690,7 +690,7 @@
         category: 'typing',
         badge: '型別系統',
         color: 'purple',
-        desc: '標記底層記憶體結構不相容的類別（如內建 str 與 int），讓支援的靜態型別檢查器提示不相容的共同子類別並強化 assert_never 窮舉檢查。',
+        desc: '供型別檢查器判斷哪些不相干的基底不能有共同子類。裝飾器只設定標記；像 int 與 str 的實際配置衝突仍由 CPython 檢查。',
         snippet: '@disjoint_base\nclass SolidBaseA: ...',
         url: 'https://peps.python.org/pep-0800/'
       },
@@ -883,7 +883,7 @@
       }
 
       if (useDisjoint && !isProtocol) {
-        lines.push('@disjoint_base  # PEP 800: 禁止與其他 disjoint_base 類別多重繼承');
+        lines.push('@disjoint_base  # PEP 800: 靜態標記，裝飾器本身不阻止執行期繼承');
       }
       if (isDataclass) {
         const dcArgs = [];
@@ -914,7 +914,7 @@
           lines.push(`    ${f.name.trim()}: ${f.type}${formattedDef}`);
         });
         if (useFrozenDict) {
-          lines.push(`    # PEP 814: frozendict 不可變且可雜湊，可直接當作安全預設值`);
+          lines.push(`    # PEP 814: 這裡的空 frozendict 可雜湊，可共用作為預設值`);
           lines.push(`    metadata: frozendict[str, str] = frozendict()`);
         }
       } else {
@@ -1221,7 +1221,7 @@
         badges.innerHTML = `<span class="text-xs text-rose-600 font-semibold">無法建立合法 __mro__</span>`;
       } else if (disjointErr) {
         banner.className = 'rounded-xl p-3.5 text-xs sm:text-sm bg-amber-50 border border-amber-300 text-amber-900';
-        banner.innerHTML = `<strong>PEP 800 靜態型別檢查錯誤：</strong><code class="font-mono">${escapeHtml(target)}</code> 同時繼承了兩個不相交基底 <code class="font-mono font-bold">${escapeHtml(disjointErr.a)}</code> 與 <code class="font-mono font-bold">${escapeHtml(disjointErr.b)}</code>（兩者皆標記 <code class="font-mono">@disjoint_base</code>，底層記憶體布局不相容，無法擁有共同子類）。`;
+        banner.innerHTML = `<strong>PEP 800 靜態型別檢查錯誤：</strong><code class="font-mono">${escapeHtml(target)}</code> 同時繼承了兩個不相交基底 <code class="font-mono font-bold">${escapeHtml(disjointErr.a)}</code> 與 <code class="font-mono font-bold">${escapeHtml(disjointErr.b)}</code>（按 PEP 800 的靜態規則，這兩個互不繼承的標記基底不能有共同子類；標記本身不會在執行期攔截）。`;
         badges.innerHTML = c3Res.mro.map((cls, i) => `
           <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold ${i === mroHighlightIndex ? 'bg-emerald-600 text-white ring-2 ring-emerald-300' : 'bg-slate-100 text-slate-800'}">${i + 1}. ${escapeHtml(cls)}</span>
           ${i < c3Res.mro.length - 1 ? '<span class="text-slate-400 text-xs">→</span>' : ''}
