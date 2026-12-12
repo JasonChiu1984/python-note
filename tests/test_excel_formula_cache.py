@@ -73,7 +73,15 @@ def test_xlsx_architecture_does_not_draw_content_types_as_relationship_source():
     assert source.strip() in page.read_text(encoding="utf-8")
 
 
-def test_excel_report_does_not_announce_success_before_validation(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(("coordinate", "damaged", "force_type", "message"), [
+    ("A1", "錯誤欄位", None, None),
+    ("E3", "=C2>24", None, "E3"),
+    ("E3", "=C3>24", "s", "E3"),
+    ("E4", True, None, "E4"),
+])
+def test_excel_report_does_not_announce_success_before_validation(
+    tmp_path, monkeypatch, capsys, coordinate, damaged, force_type, message,
+):
     import sys
     from unittest.mock import patch
 
@@ -82,13 +90,16 @@ def test_excel_report_does_not_announce_success_before_validation(tmp_path, monk
     output = tmp_path / "report.xlsx"
     original_save = workbook.save
 
-    def save_with_wrong_header(book, filename):
-        book["HVAC點表"]["A1"] = "錯誤欄位"
+    def save_with_damaged_cell(book, filename):
+        cell = book["HVAC點表"][coordinate]
+        cell.value = damaged
+        if force_type is not None:
+            cell.data_type = force_type
         return original_save(book, filename)
 
     monkeypatch.setattr(sys, "argv", [str(script), str(output)])
-    with patch.object(workbook, "save", save_with_wrong_header):
-        with pytest.raises(AssertionError):
+    with patch.object(workbook, "save", save_with_damaged_cell):
+        with pytest.raises(AssertionError, match=message):
             runpy.run_path(str(script), run_name="__main__")
     assert list(tmp_path.iterdir()) == []
     assert "讀回驗證通過" not in capsys.readouterr().out

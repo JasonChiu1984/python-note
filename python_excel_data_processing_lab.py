@@ -119,7 +119,12 @@ def read_and_check(path: Path) -> list[tuple]:
         assert all(isinstance(row[3], datetime) for row in actual)
         assert ws["A2"].data_type == "s" and ws["A2"].value == "001"
         assert ws["C2"].data_type == "n" and ws["C2"].value == 22.5
-        assert ws["E2"].data_type == "f" and ws["E2"].value == "=C2>24"
+        for n in range(2, 2 + len(ROWS)):
+            cell = ws.cell(row=n, column=5)
+            expected = f"=C{n}>24"
+            assert cell.data_type == "f" and cell.value == expected, (
+                f"{cell.coordinate} 必須是公式 {expected}，讀到 {cell.value!r}（{cell.data_type}）"
+            )
         assert ws["A1"].border.bottom.style == "thin"
         assert ws["D3"].border.left.style == "thin"
         assert ws.tables["HvAcReadings"].ref == "A1:E4"
