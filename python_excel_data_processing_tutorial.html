@@ -420,7 +420,7 @@ sheet[&quot;D3&quot;] = sum(sheet[f&quot;B{r}&quot;].value for r in (1, 2))  # P
   <g fill="currentColor" font-size="12" text-anchor="middle">
     <text x="380" y="512">判斷順序有意義：公式儲存格也可能帶 t（例如 t="str"），所以先看 &lt;f&gt;，再看共用字串與數值。</text>
   </g>
-</svg><figcaption><strong>流程圖｜read_cells() 的儲存格分類順序</strong>：對應範例的 read_cells()：先排除字串與公式，再分出共用字串索引，最後才轉成數值。只有正確分類，才能判斷「公式沒有快取值」與「前導零是否還在」。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：拆解 xlsx：字串、數值與公式</h3><p>範例產生只含工作表 XML 的 ZIP，不是可交付給 Excel 的完整 XLSX。D2 以 t="b" 標記布林結果，快取值 0 代表 FALSE；D3 故意不放 &lt;v&gt;，只表示檔案裡沒有已儲存的結果。read_cells() 僅支援此處示範的結構，不是通用活頁簿讀取器。 判斷順序為 inlineStr、公式、共用字串索引（t="s"）、數值，其他型別原樣回報；沒有 &lt;v&gt; 與空的 &lt;v/&gt; 都視為沒有已儲存的結果。</p><p><a class="button" download href="extensions/python_excel_data_processing_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;不需 openpyxl 也能讀 .xlsx：xlsx 是 zip 包著 XML。產生一個只含工作表 XML 的教學 ZIP 再讀回，並區分數值、字串與公式（標準函式庫）。
+</svg><figcaption><strong>流程圖｜read_cells() 的儲存格分類順序</strong>：對應範例的 read_cells()：先排除字串與公式，再分出共用字串索引，最後才轉成數值。只有正確分類，才能判斷「公式沒有快取值」與「前導零是否還在」。</figcaption></figure><!-- diagram:end --><h3>可實跑範例：拆解 xlsx：字串、數值與公式</h3><p>範例產生只含工作表 XML 的 ZIP，不是可交付給 Excel 的完整 XLSX。D2 以 t="b" 標記布林結果，快取值 0 代表 FALSE；D3 故意不放 &lt;v&gt;，只表示檔案裡沒有已儲存的結果。read_cells() 僅支援此處示範的結構，不是通用活頁簿讀取器。若在同一格裡把「00」與「1」分開套格式，兩段仍應讀成原本的「001」。讀取時依原順序串接文字，不去除空白，也不把拼音標註併入儲存格值。判斷順序為 inlineStr、公式、共用字串索引（t="s"）、數值，其他型別原樣回報；沒有 &lt;v&gt; 與空的 &lt;v/&gt; 都視為沒有已儲存的結果。</p><p><a class="button" download href="extensions/python_excel_data_processing_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;不需 openpyxl 也能讀 .xlsx：xlsx 是 zip 包著 XML。產生一個只含工作表 XML 的教學 ZIP 再讀回，並區分數值、字串與公式（標準函式庫）。
 
 正式處理請用 openpyxl（本範例只是讓你理解檔案結構，以及「公式儲存格沒有快取值」的意義）。
 &quot;&quot;&quot;
@@ -453,7 +453,20 @@ def read_cells(data):
         f, v = c.find(&quot;m:f&quot;, NS), c.find(&quot;m:v&quot;, NS)
         cache = v.text if v is not None and v.text else None   # 沒有 &lt;v&gt;、&lt;v/&gt;、&lt;v&gt;&lt;/v&gt; 都視為無結果
         if typ == &quot;inlineStr&quot;:
-            yield ref, &quot;字串&quot;, c.find(&quot;.//m:t&quot;, NS).text
+            inline = c.find(&quot;m:is&quot;, NS)
+            if inline is None:
+                raise ValueError(f&quot;{ref}: inlineStr 缺少 &lt;is&gt;&quot;)
+            # 只讀直接文字或文字片段，排除 rPh 內的注音／讀音。
+            chunks = []
+            for child in inline:
+                if child.tag == f&quot;{{{NS[&#x27;m&#x27;]}}}t&quot;:
+                    chunks.append(child.text or &quot;&quot;)
+                elif child.tag == f&quot;{{{NS[&#x27;m&#x27;]}}}r&quot;:
+                    run_text = child.find(&quot;m:t&quot;, NS)
+                    if run_text is None:
+                        raise ValueError(f&quot;{ref}: 文字片段缺少 &lt;t&gt;&quot;)
+                    chunks.append(run_text.text or &quot;&quot;)
+            yield ref, &quot;字串&quot;, &quot;&quot;.join(chunks)
         elif f is not None:
             if cache is None:
                 yield ref, &quot;公式&quot;, f&quot;={f.text}，無已儲存的公式結果&quot;

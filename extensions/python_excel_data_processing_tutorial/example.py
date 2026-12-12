@@ -31,7 +31,20 @@ def read_cells(data):
         f, v = c.find("m:f", NS), c.find("m:v", NS)
         cache = v.text if v is not None and v.text else None   # 沒有 <v>、<v/>、<v></v> 都視為無結果
         if typ == "inlineStr":
-            yield ref, "字串", c.find(".//m:t", NS).text
+            inline = c.find("m:is", NS)
+            if inline is None:
+                raise ValueError(f"{ref}: inlineStr 缺少 <is>")
+            # 只讀直接文字或文字片段，排除 rPh 內的注音／讀音。
+            chunks = []
+            for child in inline:
+                if child.tag == f"{{{NS['m']}}}t":
+                    chunks.append(child.text or "")
+                elif child.tag == f"{{{NS['m']}}}r":
+                    run_text = child.find("m:t", NS)
+                    if run_text is None:
+                        raise ValueError(f"{ref}: 文字片段缺少 <t>")
+                    chunks.append(run_text.text or "")
+            yield ref, "字串", "".join(chunks)
         elif f is not None:
             if cache is None:
                 yield ref, "公式", f"={f.text}，無已儲存的公式結果"
