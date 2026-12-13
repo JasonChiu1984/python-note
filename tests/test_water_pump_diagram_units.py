@@ -20,3 +20,19 @@ def test_speed_search_diagram_states_flow_and_watt_to_kw_conversions():
         encoding="utf-8"
     )
     assert DIAGRAM.read_text(encoding="utf-8").strip() in page
+
+
+def test_pump_curve_axis_title_has_room_below_ticks_and_above_viewbox_edge():
+    page = (ROOT / "python_water_pump_calculation_tutorial.html").read_text(
+        encoding="utf-8"
+    )
+    section = page.split('<section id="curves">', 1)[1].split("</section>", 1)[0]
+    plot = ET.fromstring("<svg" + section.split("<svg", 1)[1].split("</svg>", 1)[0] + "</svg>")
+    _, y, _, height = map(float, plot.get("viewBox").split())
+    labels = plot.findall("./text")
+    title = next(label for label in labels if label.text == "Q [m³/h]")
+    baseline = float(title.get("y"))
+    font_size = float(title.get("font-size"))
+    last_tick_baseline = max(float(label.get("y")) for label in labels if label.text.isdecimal())
+    assert baseline - last_tick_baseline >= font_size * 1.5
+    assert y + height - baseline >= font_size * 0.5
