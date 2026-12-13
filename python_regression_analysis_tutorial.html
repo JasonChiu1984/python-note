@@ -46,7 +46,7 @@ python3 python_regression_analysis_lab.py --csv daily_cooling.csv --test-size 8<
 <details><summary>展開完整 Python 程式碼</summary><pre><code>&quot;&quot;&quot;以合成 HVAC 日電量示範一元線性迴歸，僅用 Python 標準函式庫。&quot;&quot;&quot;
 from dataclasses import dataclass
 from datetime import date, timedelta
-from math import hypot, isfinite, isclose
+from math import hypot, isfinite, isclose, nextafter
 from sys import float_info
 from statistics import mean
 from pathlib import Path
@@ -108,9 +108,12 @@ class Model:
     slope: float
     xmin: float
     xmax: float
+    x_center_offset: float = 0.0
+    y_center_offset: float = 0.0
 
     def predict(self, x):
-        return self.y0 + self.slope * (x - self.x0)
+        dx = (x - self.x0) - self.x_center_offset
+        return self.y0 + (self.y_center_offset + self.slope * dx)
 
     def outside_training(self, x):
         return not self.xmin &lt;= x &lt;= self.xmax
@@ -135,12 +138,19 @@ def fit(rows):
     xs = [r.outdoor_c for r in rows]
     ys = [r.cooling_kwh for r in rows]
     x0, y0 = mean(xs), mean(ys)
-    sxx = sum_squares((x - x0 for x in xs), &quot;訓練溫度平方和&quot;)
+    # Keep the mean as anchor + small offset, not a single rounded float.
+    dxs = [finite(x - x0, &quot;訓練溫度偏移量&quot;) for x in xs]
+    dys = [finite(y - y0, &quot;訓練用電偏移量&quot;) for y in ys]
+    x_shift, y_shift = mean(dxs), mean(dys)
+    centered_x = [dx - x_shift for dx in dxs]
+    centered_y = [dy - y_shift for dy in dys]
+    sxx = sum_squares(centered_x, &quot;訓練溫度平方和&quot;)
     if not sxx:
         raise ValueError(&quot;訓練溫度無變異，無法估計斜率&quot;)
-    sxy = finite(sum((x - x0) * (y - y0) for x, y in zip(xs, ys)), &quot;訓練共變動總和&quot;)
+    sxy = finite(sum(dx * dy for dx, dy in zip(centered_x, centered_y)),
+                 &quot;訓練共變動總和&quot;)
     slope = finite(sxy / sxx, &quot;迴歸斜率&quot;)
-    return Model(x0, y0, slope, min(xs), max(xs))
+    return Model(x0, y0, slope, min(xs), max(xs), x_shift, y_shift)
 
 
 def time_split(rows, test_size):
@@ -200,6 +210,23 @@ class Checks(unittest.TestCase):
         self.assertTrue(isclose(m.slope, 12.0))
         self.assertTrue(isclose(m.predict(4), 148.0))
         self.assertTrue(m.outside_training(4))
+
+    def test_fit_preserves_midpoint_between_adjacent_floats(self):
+        d = date(2026, 1, 1)
+        for x0 in (26.0, 1e16, -1e16):
+            with self.subTest(x0=x0):
+                x1 = nextafter(x0, float(&quot;inf&quot;))
+                model = fit([Row(d, x0, 610.0), Row(d, x1, 630.0)])
+                self.assertAlmostEqual(model.slope / (20 / (x1 - x0)), 1.0)
+                self.assertEqual((model.predict(x0), model.predict(x1)),
+                                 (610.0, 630.0))
+
+    def test_fit_preserves_large_target_offset(self):
+        d = date(2026, 1, 1)
+        target = 1e16
+        model = fit([Row(d, 26.0, target), Row(d, 28.0, target + 2.0)])
+        self.assertEqual(model.slope, 1)
+        self.assertEqual(model.predict(29.0), target + 4.0)
 
     def test_constant_x_rejected(self):
         d = date(2026, 1, 1)
@@ -308,6 +335,8 @@ def main():
         &quot;train&quot;: [str(train[0].day), str(train[-1].day), len(train)],
         &quot;test&quot;: [str(test[0].day), str(test[-1].day), len(test)],
         &quot;x0_c&quot;: m.x0, &quot;y0_kwh_per_day&quot;: m.y0, &quot;slope_kwh_per_c_per_day&quot;: m.slope,
+        &quot;x_center_offset_c&quot;: m.x_center_offset,
+        &quot;y_center_offset_kwh_per_day&quot;: m.y_center_offset,
         &quot;training_range_c&quot;: [m.xmin, m.xmax],
         &quot;outside_training&quot;: [str(r.day) for r in test if m.outside_training(r.outdoor_c)],
         &quot;metrics&quot;: metrics, &quot;baseline&quot;: baseline,
@@ -320,6 +349,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre></details></section>
 <section id="engineering"><h2>06　工程應用：能用、不能用，與如何校正</h2>
 <ul><li><strong>日預估與異常提示：</strong>以設備和天氣的實際可用資料估計耗電，再用殘差挑值得調查的日期。估計值不是控制指令。</li><li><strong>分段與多變量：</strong>低溫區可能沒有冷房需求，高溫區設備或流量達上限，考慮分段斜率或加入濕度、營運時數、負載、樓層使用與控制模式。先作時間滾動驗證，不以測試期重挑特徵或轉換。</li><li><strong>校正與漂移：</strong>比較季節、尖峰時段與低負載的殘差，不另挑好看的分數。查溫度感測器校正、電表倍率、變更時點與班表，確認結構漂移後才重估。要給區間，應用足夠的獨立保留資料驗證涵蓋率。</li><li><strong>冷量和電量不同：</strong>水側瞬時冷量為 <code>Q̇ ≈ ρ·cₚ·V̇·ΔT</code>（依一致的 SI 單位得 kW），不能只用 ΔT 推算，也不是冷凍機的電力。計算期間電能需對電功率積分；量能效率或節能驗收還需固定量測邊界、可靠基準與干擾因子。</li></ul>
+<p><strong>斜率的浮點精度：</strong>兩個相鄰的浮點溫度可能算不出可表示的中點。例如用 26.0°C 與下一個可表示的溫度，配上 610、630 kWh，單用四捨五入後的平均會讓斜率減半。本例保留平均錨點和小偏移，先把溫度與耗電各自重新置中才擬合；重建預測時用 <code>y0 + (y_offset + slope × ((x − x0) − x_offset))</code>。這是數值邊界測試，不是可用的實場模型；溫差低於感測解析度時應補資料，不應採信斜率。</p>
 <p><strong>R² 的浮點精度：</strong>若實際值是 10¹⁶ 與 10¹⁶ + 2，預測值都是 10¹⁶，殘差平方和為 4，實際值對平均的平方和應為 2，R² = −1。直接將大型平均存成 <code>float</code> 會捨去中點，本例改用減去近似平均後的偏移量重新置中。這只能保留輸入已有的差異，不能找回讀入時已被捨去的數值。參見 <a href="https://docs.python.org/3/tutorial/floatingpoint.html">Python 浮點數說明</a>。</p>
 <p class="warn"><strong>判讀：</strong>相關性不是因果、R² 高不代表部署可用，超出訓練範圍要標記並限制使用。合成例刻意接近線性，不能直接把分數當成實場期望值。</p>
 <p class="fine">延伸來源：<a href="https://itl.nist.gov/div898/handbook/eda/section3/eda3333.htm">NIST 殘差診斷圖</a>、<a href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html">scikit-learn 時序切分</a>。<a href="python_excel_data_processing_tutorial.html">返回 Excel 資料處理教材</a>　<a href="index.html">返回教材入口</a></p></section>

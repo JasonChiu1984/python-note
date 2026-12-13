@@ -1,7 +1,7 @@
 """以合成 HVAC 日電量示範一元線性迴歸，僅用 Python 標準函式庫。"""
 from dataclasses import dataclass
 from datetime import date, timedelta
-from math import hypot, isfinite, isclose
+from math import hypot, isfinite, isclose, nextafter
 from sys import float_info
 from statistics import mean
 from pathlib import Path
@@ -63,9 +63,12 @@ class Model:
     slope: float
     xmin: float
     xmax: float
+    x_center_offset: float = 0.0
+    y_center_offset: float = 0.0
 
     def predict(self, x):
-        return self.y0 + self.slope * (x - self.x0)
+        dx = (x - self.x0) - self.x_center_offset
+        return self.y0 + (self.y_center_offset + self.slope * dx)
 
     def outside_training(self, x):
         return not self.xmin <= x <= self.xmax
@@ -90,12 +93,19 @@ def fit(rows):
     xs = [r.outdoor_c for r in rows]
     ys = [r.cooling_kwh for r in rows]
     x0, y0 = mean(xs), mean(ys)
-    sxx = sum_squares((x - x0 for x in xs), "訓練溫度平方和")
+    # Keep the mean as anchor + small offset, not a single rounded float.
+    dxs = [finite(x - x0, "訓練溫度偏移量") for x in xs]
+    dys = [finite(y - y0, "訓練用電偏移量") for y in ys]
+    x_shift, y_shift = mean(dxs), mean(dys)
+    centered_x = [dx - x_shift for dx in dxs]
+    centered_y = [dy - y_shift for dy in dys]
+    sxx = sum_squares(centered_x, "訓練溫度平方和")
     if not sxx:
         raise ValueError("訓練溫度無變異，無法估計斜率")
-    sxy = finite(sum((x - x0) * (y - y0) for x, y in zip(xs, ys)), "訓練共變動總和")
+    sxy = finite(sum(dx * dy for dx, dy in zip(centered_x, centered_y)),
+                 "訓練共變動總和")
     slope = finite(sxy / sxx, "迴歸斜率")
-    return Model(x0, y0, slope, min(xs), max(xs))
+    return Model(x0, y0, slope, min(xs), max(xs), x_shift, y_shift)
 
 
 def time_split(rows, test_size):
@@ -155,6 +165,23 @@ class Checks(unittest.TestCase):
         self.assertTrue(isclose(m.slope, 12.0))
         self.assertTrue(isclose(m.predict(4), 148.0))
         self.assertTrue(m.outside_training(4))
+
+    def test_fit_preserves_midpoint_between_adjacent_floats(self):
+        d = date(2026, 1, 1)
+        for x0 in (26.0, 1e16, -1e16):
+            with self.subTest(x0=x0):
+                x1 = nextafter(x0, float("inf"))
+                model = fit([Row(d, x0, 610.0), Row(d, x1, 630.0)])
+                self.assertAlmostEqual(model.slope / (20 / (x1 - x0)), 1.0)
+                self.assertEqual((model.predict(x0), model.predict(x1)),
+                                 (610.0, 630.0))
+
+    def test_fit_preserves_large_target_offset(self):
+        d = date(2026, 1, 1)
+        target = 1e16
+        model = fit([Row(d, 26.0, target), Row(d, 28.0, target + 2.0)])
+        self.assertEqual(model.slope, 1)
+        self.assertEqual(model.predict(29.0), target + 4.0)
 
     def test_constant_x_rejected(self):
         d = date(2026, 1, 1)
@@ -263,6 +290,8 @@ def main():
         "train": [str(train[0].day), str(train[-1].day), len(train)],
         "test": [str(test[0].day), str(test[-1].day), len(test)],
         "x0_c": m.x0, "y0_kwh_per_day": m.y0, "slope_kwh_per_c_per_day": m.slope,
+        "x_center_offset_c": m.x_center_offset,
+        "y_center_offset_kwh_per_day": m.y_center_offset,
         "training_range_c": [m.xmin, m.xmax],
         "outside_training": [str(r.day) for r in test if m.outside_training(r.outdoor_c)],
         "metrics": metrics, "baseline": baseline,
