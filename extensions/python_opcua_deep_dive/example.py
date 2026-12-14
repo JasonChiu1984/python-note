@@ -22,12 +22,23 @@ def severity(status_code: int):
 
 
 def freshness(source_ts, server_ts, now, max_age=timedelta(seconds=30)):
+    """教學用來源時間門檻，不取代 StatusCode 或連線健康檢查。"""
     if source_ts is None:
-        return "無來源時間，只能依伺服器時間判斷"
+        return "無來源時間，無法判斷來源資料時效"
+    stamps = (source_ts, now) if server_ts is None else (source_ts, server_ts, now)
+    if any(stamp.utcoffset() is None for stamp in stamps):
+        return "時戳異常（未標註時區，無法判斷時效）"
+    source_ts = source_ts.astimezone(timezone.utc)
+    now = now.astimezone(timezone.utc)
+    if server_ts is not None:
+        server_ts = server_ts.astimezone(timezone.utc)
+    if source_ts > now or (server_ts is not None and not source_ts <= server_ts <= now):
+        return "時戳異常（時間先後不一致，先核對時鐘，不判定為新鮮）"
     age = now - source_ts
-    lag = server_ts - source_ts
     verdict = "過期" if age > max_age else "新鮮"
-    return f"{verdict}（來源時間距今 {age.total_seconds():.0f}s，伺服器延遲 {lag.total_seconds():.0f}s）"
+    detail = ("伺服器時間未提供" if server_ts is None
+              else f"伺服器與來源時戳相差 {(server_ts - source_ts).total_seconds():.0f}s")
+    return f"{verdict}（來源時間距今 {age.total_seconds():.0f}s，{detail}）"
 
 
 if __name__ == "__main__":
@@ -41,3 +52,5 @@ if __name__ == "__main__":
     now = datetime(2026, 11, 28, 10, 0, 0, tzinfo=timezone.utc)
     print(freshness(now - timedelta(seconds=5), now - timedelta(seconds=4), now))
     print(freshness(now - timedelta(minutes=10), now - timedelta(seconds=2), now))
+    print(freshness(now - timedelta(seconds=5), None, now))
+    print(freshness(now + timedelta(seconds=5), now, now))
