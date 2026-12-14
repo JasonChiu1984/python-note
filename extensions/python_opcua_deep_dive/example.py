@@ -6,9 +6,10 @@ NODEID = re.compile(r"(?:ns=(?P<ns>\d+)|nsu=(?P<nsu>[^;]+));(?P<kind>[isgb])=(?P
 
 
 def parse_nodeid(text):
+    """拆出教學用欄位；不驗證識別碼內容或 Namespace URI。"""
     m = NODEID.fullmatch(text)
     if not m:
-        if text.startswith(("i=", "s=")):          # 省略 ns 代表 namespace 0
+        if text.startswith(("i=", "s=", "g=", "b=")):          # 省略 ns 代表 namespace 0
             kind, ident = text.split("=", 1)
             return {"ns": 0, "kind": kind, "id": ident}
         raise ValueError(f"無法解析 NodeId：{text}")
@@ -42,7 +43,10 @@ def freshness(source_ts, server_ts, now, max_age=timedelta(seconds=30)):
 
 
 if __name__ == "__main__":
-    for t in ("ns=2;s=AHU01.SAT", "nsu=urn:example:plant;s=AHU01.SAT", "i=2258", "ns=3;i=1001", "AHU01.SAT"):
+    for t in (
+        "ns=2;s=AHU01.SAT", "nsu=urn:example:plant;s=AHU01.SAT", "i=2258",
+        "g=09087e75-8e5e-499b-954f-f2a9603db28a", "b=QQ==", "ns=3;i=1001", "AHU01.SAT",
+    ):
         try:
             print(f"{t:<36} → {parse_nodeid(t)}")
         except ValueError as e:
