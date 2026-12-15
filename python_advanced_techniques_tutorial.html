@@ -831,7 +831,7 @@ assert list(a) == [21] and list(b) == [21]
 <p class="kicker">TECHNIQUE 6-5</p><h3 id="skill-6-5-title">6-5　產生器函式：以 yield 暫停後再繼續</h3>
 <p><strong>用在哪裡：</strong>當資料逐筆到來，或只想拿前幾筆結果時，用含 yield 的函式描述產生規則。保留條件判斷、暫時狀態和清理邏輯，而不需要手寫 iterator 類別或先建整張清單。</p>
 <h4>運作流程</h4><ol class="topic-flow" aria-label="依序閱讀流程"><li><span>呼叫函式：只建立物件</span></li><li><span>next：執行到下一個 yield</span></li><li><span>繼續取值：沿用內部狀態</span></li><li><span>提早離開時顯式清理資源</span></li></ol>
-<h4>機制解析</h4><p>呼叫產生器函式只建立 generator 物件，函式本體到第一次 next 才執行。yield 交出一筆並保存執行位置與區域變數；下一次從 yield 後恢復。走到結尾或 return 就耗盡。若要把多段 iterator 依序委派給呼叫者，可用 yield from。</p>
+<h4>機制解析</h4><p>呼叫產生器函式只建立 generator 物件，不會執行函式本體。一般走訪用 <code>next()</code> 啟動；對尚未啟動的產生器呼叫 <code>send(None)</code> 也可執行到第一個 <code>yield</code>。<code>yield</code> 交出一筆並保留執行位置與區域變數；下一次取值時再恢復。走到結尾或 return 就耗盡。若要把多段 iterator 依序委派給呼叫者，可用 yield from。</p>
 <p class="pit"><strong>限制與踩坑：</strong>早停不代表資源會立即釋放：若產生器仍被其他變數引用，離開 for 不保證立刻觸發 finally。資源擁有權應由 with 或明確 close 管理；可用 contextlib.closing 包住已開始的產生器。正常結束寫 return，不要手動 raise StopIteration，後者冒出產生器時會變成 RuntimeError。</p>
 <button type="button" data-copy="skill-6-5-code">複製 6-5 程式</button><span class="status" role="status"></span>
 <pre tabindex="0" aria-label="6-5 Python 範例"><code id="skill-6-5-code">from collections.abc import Generator
@@ -858,6 +858,14 @@ with closing(stream) as values:
 assert trace[-1] == &quot;清理&quot; and &quot;處理 20&quot; not in trace
 assert list(stream) == []
 assert list(good_values([])) == []
+
+# 下一個獨立的產生器也可用 send(None) 取得第一筆。
+trace.clear()
+with closing(good_values(records)) as values:
+    assert trace == []
+    assert values.send(None) == 18.0
+    assert trace == [&quot;開始&quot;, &quot;處理 99&quot;, &quot;處理 18&quot;]
+assert trace[-1] == &quot;清理&quot;
 </code></pre><p class="topic-note">複製後可當獨立 Python 程式執行；也可下載本章驗證器一次跑完。</p>
 </article><article class="topic topic-core" id="skill-6-6" aria-labelledby="skill-6-6-title">
 <p class="kicker">TECHNIQUE 6-6</p><h3 id="skill-6-6-title">6-6　產生器運算式：把延遲求值寫成一個表達式</h3>
