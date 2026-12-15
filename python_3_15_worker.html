@@ -1733,11 +1733,11 @@ with contextlib.suppress(_ForceStop):
       },
       {
         id: 'bounded-queue',
-        badge: '背壓與無損排空',
+        badge: '背壓與優雅排空',
         title: '有界佇列背壓與 Queue.shutdown()',
         shortTitle: 'Queue 背壓 & shutdown',
-        principle: '預設無上限的 asyncio.Queue() 在上游突發流量或下游變慢時，會無止境堆積物件直到容器 OOM 被殺掉。改用 asyncio.Queue(maxsize=N) 讓 await queue.put() 自然阻擋 Producer 形成背壓（Backpressure）；關機時呼叫 queue.shutdown(immediate=False)，讓所有剩餘任務被消化完畢後自動拋出 QueueShutDown 結束 Worker。',
-        benefits: ['防止記憶體 OOM', '免手寫 N 個毒丸', '支援零遺失 Drain'],
+        principle: '預設無上限的 asyncio.Queue() 在產出長期快於消化時，待處理項目可能持續累積並耗盡記憶體。改用 asyncio.Queue(maxsize=N) 讓 await queue.put() 自然阻擋 Producer 形成背壓（Backpressure）；關機時呼叫 queue.shutdown(immediate=False)，讓既有項目仍可取出；佇列取空後，後續 get() 拋出 QueueShutDown。queue.join() 只等 task_done() 計數歸零，不代表處理成功或資料已持久化。',
+        benefits: ['限制排隊項目數', '免手寫 N 個毒丸', '排空不等於交付'],
         oldTitle: '傳統脆弱寫法（無界佇列 + 手塞 None 毒丸）',
         oldCode: `# ❌ maxsize=0 代表無限增長，上游尖峰直接 OOM
 queue = asyncio.Queue()
@@ -1766,21 +1766,21 @@ async def worker(worker_id: int):
         try:
             job = await queue.get()
         except asyncio.QueueShutDown:
-            return  # 優雅結束，零任務遺失
+            return  # 佇列已排空；不等於交付確認
         try:
             await handle_job(job)
         finally:
             queue.task_done()`,
         newHighlight: [2, 6, 12],
-        pitfall: '防雷提示：shutdown(immediate=False) 適用於優雅排空（Graceful Drain）；若遇緊急撤退（如 K8s terminationGracePeriodSeconds 即將到期），可改呼叫 queue.shutdown(immediate=True) 搭配 tg.cancel() 立即中止等待。'
+        pitfall: '防雷提示：shutdown(immediate=False) 適用於優雅排空（Graceful Drain）；若遇緊急撤退（如 K8s terminationGracePeriodSeconds 即將到期），可用 queue.shutdown(immediate=True) 丟棄仍在佇列中的項目，並呼叫 tg.cancel() 取消群組任務。已取出但尚未完成的項目仍需清理；若要求可靠交付，應在持久化來源記錄確認與重試。'
       },
       {
         id: 'frozendict-sentinel',
         badge: 'PEP 814 & PEP 661 (3.15)',
         title: '不可變設定 frozendict 與 sentinel',
         shortTitle: 'frozendict & sentinel',
-        principle: '在多協程共享組態時，一般 dict 容易在某個 handler 中被無意修改（例如設定預設 header 或 mutate retry policy），引發難以重現的競態條件。Python 3.15 內建 frozendict（PEP 814）提供 O(1) 查詢、可雜湊且完全不可變的設定映射；同時內建 sentinel（PEP 661）提供具名、型別安全且可清楚印出的哨兵值，取代語意模糊的 None。',
-        benefits: ['杜絕跨協程狀態污染', '可直接作為快取 Key', '明確區分 UNSET 與 None'],
+        principle: '在多協程共享組態時，一般 dict 容易在某個 handler 中被無意修改（例如設定預設 header 或 mutate retry policy），引發難以重現的競態條件。Python 3.15 內建 frozendict（PEP 814）提供平均 O(1) 查詢的淺層不可變映射：不能替換鍵值，但共享的可變物件仍可被修改；鍵和值都能雜湊時才能對映射取 hash；同時內建 sentinel（PEP 661）提供具名、型別安全且可清楚印出的哨兵值，取代語意模糊的 None。',
+        benefits: ['避免原地改寫頂層映射', '內容可雜湊才當快取鍵', '明確區分 UNSET 與 None'],
         oldTitle: '傳統脆弱寫法（可變 dict + 模糊 None 哨兵）',
         oldCode: `# ❌ 多個 Worker 共享可變 dict，任一協程誤改即污染全域
 DEFAULT_HEADERS = {"x-service": "worker", "accept": "application/json"}
@@ -1793,7 +1793,7 @@ def create_job(payload: dict, timeout: float | None = None):
         timeout = 2.0  # 無法表達「刻意不設超時」`,
         oldHighlight: [2, 5, 7],
         newTitle: 'Python 3.15 可控寫法（內建 frozendict + sentinel）',
-        newCode: `# ✅ PEP 814：內建不可變字典，跨協程零競爭、可雜湊
+        newCode: `# ✅ PEP 814：不可替換映射的鍵值；此例的內容皆為可雜湊的字串
 DEFAULT_HEADERS = frozendict({
     "x-service": "py315-worker",
     "accept": "application/json",
