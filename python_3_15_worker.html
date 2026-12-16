@@ -1701,7 +1701,7 @@
         title: '結構化併發與 TaskGroup.cancel()',
         shortTitle: 'TaskGroup.cancel()',
         principle: '將所有 Worker 協程收斂在 asyncio.TaskGroup 生命週期內，等待受該群組管理的任務清理；群組外的 task 不受保護。Python 3.15 新增原生 tg.cancel()，讓系統收到停機訊號或熔斷條件時，可直接以「非異常」的方式優雅取消群組內所有任務，徹底告別自訂 _Terminate 例外加 contextlib.suppress 的醜陋 Hack。',
-        benefits: ['零孤兒 Task 保證', '無需自訂例外 Hack', '與 SIGTERM 優雅整合'],
+        benefits: ['群組內任務集中回收', '無需自訂例外 Hack', '與 SIGTERM 優雅整合'],
         oldTitle: '傳統 ≤3.12 脆弱寫法（野放 Task 或例外 Hack）',
         oldCode: `class _ForceStop(Exception):
     pass
@@ -1724,10 +1724,10 @@ with contextlib.suppress(_ForceStop):
 
         await stop_event.wait()
         # ✅ Python 3.15：原生顯式取消整個任務群組
-        # 不需自訂例外、不需 suppress，自動等待全部協程完成 finally 清理
+        # 不需用自訂例外觸發取消；離開群組前會等待群組內的任務結束
         tg.cancel()
 
-    # 執行到此行時，保證 100% 協程已結束，孤兒 Task 數永遠為 0`,
+    # 執行到此行時，群組管理的任務均已結束；群組外的任務須另行管理`,
         newHighlight: [2, 9],
         pitfall: '防雷提示：tg.cancel() 會向群組內所有執行中的 Task 注入 CancelledError。請確保 Worker 的 except 區塊永遠不要捕獲 BaseException 或靜默吞掉 CancelledError；清理資源（如關閉 DB 連線、回滾鎖定）應一律放在 finally 區塊中。'
       },
