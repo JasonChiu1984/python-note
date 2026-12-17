@@ -146,29 +146,70 @@ mkdir round-c01 &amp;&amp; (
 )</code></pre>
 <p>比對 <code>Δnr_throttled / Δnr_periods</code>（分母為 0 時不計算）、<code>Δthrottled_usec</code>、p99 及錯誤率。支持配額假設的證據是：同一負載下 C 的有效配額確實較低，且多輪尾延遲與限流計數同步上升；若兩組都同樣節流，或只有延遲增加，先查客戶端 CPU、佇列積壓、記錄 I/O、主機層祖先 cgroup。比值不是請求被限流的百分比。前後配置若有變動，該輪不要混入穩態比較。</p>
 <h3>D2｜記憶體上限與退出原因</h3>
-<p>使用同一個本機已建好的範例映像。兩組同樣配置 32 MiB 合成 buffer，只有記憶體上限不同，兩組停用額外 swap；啟動後保留停止的容器供 <code>inspect</code>。不可在生產 context 執行。若主機無法限制記憶體／swap，跳過，不當成通過；Python 原先的 RSS、配置器是否碰到所有頁、架構或宿主壓力都會影響結果。命令以 Bash 和名稱唯一的測試標籤為例。</p>
-<pre><code>ctx=default
-# 先在實驗主機建立本機映像；以下 run 不拉取映像或連外。
-docker --context &quot;$ctx&quot; build -t docker-research-local:trial .
-stamp=&quot;$(date +%s)-$$&quot;
-for limit in 24m 96m; do
-  name=&quot;docker-research-mem-${limit}-${stamp}&quot;
-  docker --context &quot;$ctx&quot; run --pull=never --network none --name &quot;$name&quot; \
-    --memory &quot;$limit&quot; --memory-swap &quot;$limit&quot; --pids-limit 16 \
-    docker-research-local:trial python -c \
-    &#x27;b=bytearray(32*1024*1024); b[::4096]=bytes(8192); print(&quot;allocated&quot;,len(b))&#x27;
-  # 退出碼保留對照；命令本身報錯不等於成功重現 OOM。
-  docker --context &quot;$ctx&quot; inspect --format     &#x27;{{.State.ExitCode}} OOM={{.State.OOMKilled}}&#x27; &quot;$name&quot; &amp;&amp;
-    docker --context &quot;$ctx&quot; rm &quot;$name&quot;
-done</code></pre>
-<p>高上限組應產生 <code>allocated</code> 標記；低上限組可能在配置前或配置中失敗。若 <code>OOM=true</code>，且受控主機同期的對應群組 <code>oom_kill</code> 或 OOM 紀錄相符，支持被 OOM 終止；<code>exit=137</code> 單獨只能作為 SIGKILL 型態的線索，不能單獨判 OOM。不要把失敗閾值推廣成 Python 記憶體需求。</p>
+<p>每輪先以唯一標籤建置，成功後讀取同一個本機 Engine 的映像 ID；兩組都按這個 ID 執行。兩組同樣配置 32 MiB 合成 buffer，只有記憶體上限不同，兩組停用額外 swap；啟動後保留停止的容器供 <code>inspect</code>。不可在生產 context 執行。若主機無法限制記憶體／swap，跳過，不當成通過；Python 原先的 RSS、配置器是否碰到所有頁、架構或宿主壓力都會影響結果。以 Bash 執行。證據目錄保留建置紀錄、映像 ID、兩組的標準輸出與錯誤、Docker CLI 退出碼及容器狀態；完成採證後只移除本輪識別出的容器。</p>
+<pre><code>(
+  set -eu
+  ctx=default  # 僅在確認為本機實驗 Engine 後執行
+  evidence=$(mktemp -d ./docker-d2.XXXXXX)
+  printf &#x27;證據目錄：%s\n&#x27; &quot;$evidence&quot;
+  ref=&quot;docker-research-local:${evidence##*/}&quot;
+  if ! docker --context &quot;$ctx&quot; build -t &quot;$ref&quot; . &gt;&quot;$evidence/build.log&quot; 2&gt;&amp;1; then
+    echo &#x27;建置失敗；停止，不執行任何容器。&#x27; &gt;&amp;2
+    exit 1
+  fi
+  image=$(docker --context &quot;$ctx&quot; image inspect --format &#x27;{{.Id}}&#x27; &quot;$ref&quot;)
+  [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+  printf &#x27;%s\n&#x27; &quot;$ctx&quot; &gt;&quot;$evidence/context&quot;
+  printf &#x27;%s\n&#x27; &quot;$image&quot; &gt;&quot;$evidence/image.id&quot;
+  valid=1
+  for limit in 24m 96m; do
+    dir=&quot;$evidence/$limit&quot;
+    mkdir &quot;$dir&quot;
+    rc=0
+    docker --context &quot;$ctx&quot; run --pull=never --network none \
+      --cidfile &quot;$dir/container.id&quot; --memory &quot;$limit&quot; \
+      --memory-swap &quot;$limit&quot; --pids-limit 16 &quot;$image&quot; python -c \
+      &#x27;b=bytearray(32*1024*1024); b[::4096]=bytes(8192); print(&quot;allocated&quot;,len(b))&#x27; \
+      &gt;&quot;$dir/stdout&quot; 2&gt;&quot;$dir/stderr&quot; || rc=$?
+    printf &#x27;%s\n&#x27; &quot;$rc&quot; &gt;&quot;$dir/cli.exit&quot;
+    cid=$(cat &quot;$dir/container.id&quot; 2&gt;/dev/null) || cid=
+    if [[ ! $cid =~ ^[0-9a-f]{64}$ ]] ||
+      ! docker --context &quot;$ctx&quot; inspect --format \
+        &#x27;{{.Image}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}&#x27; \
+        &quot;$cid&quot; &gt;&quot;$dir/state.txt&quot; 2&gt;&quot;$dir/inspect.stderr&quot;; then
+      echo &quot;$limit：未取得本輪容器狀態。&quot; &gt;&amp;2
+      valid=0
+      continue
+    fi
+    read -r actual status ec oom &lt;&quot;$dir/state.txt&quot; || { valid=0; continue; }
+    if [[ $actual != &quot;$image&quot; ]]; then
+      echo &quot;$limit：容器映像不符，保留供查核。&quot; &gt;&amp;2
+      valid=0
+      continue
+    fi
+    if [[ $status != exited || $rc != &quot;$ec&quot; ]] ||
+       [[ $limit == 24m &amp;&amp; ( $rc != 137 || $oom != true ) ]] ||
+       [[ $limit == 96m &amp;&amp; ( $rc != 0 || $oom != false ) ]] ||
+       { [[ $limit == 96m ]] &amp;&amp; ! grep -qx &#x27;allocated 33554432&#x27; &quot;$dir/stdout&quot;; }; then
+      echo &quot;$limit：未符合對照組預期，請核對證據。&quot; &gt;&amp;2
+      valid=0
+    fi
+    docker --context &quot;$ctx&quot; rm &quot;$cid&quot; &gt;&quot;$dir/cleanup.log&quot; 2&gt;&amp;1 || valid=0
+  done
+  if (( ! valid )); then exit 1; fi
+  echo &#x27;兩組容器結果相符；仍須以本輪群組 OOM 證據確認原因。&#x27;
+)</code></pre>
+<p>腳本退出 0 只表示兩組容器紀錄符合預期。若要確認 OOM，須另外保留同輪 cgroup 的 <code>oom_kill</code> 差值或可對應容器的核心紀錄。高上限組應產生 <code>allocated</code> 標記；低上限組可能在配置前或配置中失敗。若 <code>OOM=true</code>，且受控主機同期的對應群組 <code>oom_kill</code> 或 OOM 紀錄相符，支持被 OOM 終止；<code>exit=137</code> 單獨只能作為 SIGKILL 型態的線索，不能單獨判 OOM。不要把失敗閾值推廣成 Python 記憶體需求。</p>
 <h3>D3｜測試停止預算，不碰正式資料</h3>
-<p>同一個 Python 合成工作以 exec-form 作為容器命令。在 SIGTERM handler 模擬 2 秒結清：5 秒寬裕組應見 <code>drained</code> 與 exit 0；1 秒組應見終止但沒有結清標記。執行 <code>docker stop</code> 前先確認該測試容器已寫出 <code>ready</code>；未出現時不要開始計時。排程高度負載時，應以實際觀察判讀。</p>
-<pre><code>ctx=default
+<p>沿用 D2 成功建置的本機映像。先將 <code>D2_EVIDENCE</code> 設為該輪輸出的證據目錄；確認仍是同一台本機實驗 Engine。在 SIGTERM handler 模擬 2 秒結清：5 秒寬裕組應見 <code>drained</code> 與 exit 0；1 秒組應見終止但沒有結清標記。執行 <code>docker stop</code> 前先確認該測試容器已寫出 <code>ready</code>；未出現時不要開始計時。排程高度負載時，應以實際觀察判讀。</p>
+<pre><code># 在 Bash 測試終端設定，例如：export D2_EVIDENCE=./docker-d2.XXXXXX
+ctx=&quot;$(cat &quot;${D2_EVIDENCE:?請指定 D2 證據目錄}/context&quot;)&quot; || exit 1
+image=&quot;$(cat &quot;$D2_EVIDENCE/image.id&quot;)&quot; || exit 1
+[[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 stamp=&quot;$(date +%s)-$$&quot;
 name=&quot;docker-research-term-${stamp}&quot;
 docker --context &quot;$ctx&quot; run -d --pull=never --network none --name &quot;$name&quot; \
-  docker-research-local:trial python -u -c &#x27;
+  &quot;$image&quot; python -u -c &#x27;
 import signal, time
 def finish(signum, frame):
     print(&quot;draining&quot;)
@@ -179,7 +220,7 @@ signal.signal(signal.SIGTERM, finish)
 print(&quot;ready&quot;)
 while True:
     time.sleep(0.1)
-&#x27;
+&#x27; || exit 1
 docker --context &quot;$ctx&quot; logs &quot;$name&quot;  # 確認 ready 後，再執行下一行
 docker --context &quot;$ctx&quot; stop --timeout 5 &quot;$name&quot;
 docker --context &quot;$ctx&quot; logs &quot;$name&quot;
