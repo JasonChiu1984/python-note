@@ -937,7 +937,7 @@ assert list(good_temperatures([])) == []
 <p class="kicker">TECHNIQUE 6-8</p><h3 id="skill-6-8-title">6-8　itertools：組合有限與無限走訪器</h3>
 <p><strong>用在哪裡：</strong>用標準函式庫表達封頂讀取、相鄰比較、累積與連續分段，能少寫容易差一的游標邏輯。先問資料是否有限、輸入是否已排序，以及下游何時才讀下一個元素。</p>
 <h4>運作流程</h4><ol class="topic-flow" aria-label="依序閱讀流程"><li><span>先用 islice 為無限來源設定上限</span></li><li><span>用 pairwise 取得相鄰差值</span></li><li><span>需要逐筆累積時用 accumulate</span></li><li><span>依鍵連續分段時用 groupby</span></li></ol>
-<h4>機制解析</h4><p>count 依起始值及步長持續產生值；islice 可限制讀出筆數；pairwise 產生相鄰的重疊配對；accumulate 逐筆產生累積值；groupby 遇到鍵變化才開新群組。groupby 不會重排或聚合全部相同鍵，若資料已依鍵排序，才會形成每鍵一組的結果。</p>
+<h4>機制解析</h4><p>count 依起始值及步長持續產生值；islice 可限制讀出筆數；pairwise 產生相鄰的重疊配對；accumulate 逐筆產生累積值；groupby 遇到鍵變化才開新群組。groupby 不會重排，也不會合併隔開的同鍵群組。只要同一鍵的資料連在一起，就會每鍵一組；按鍵排序是一種做法，但不是必要條件。若要保留原本的事件先後順序，不要為了分組而排序。</p>
 <p class="pit"><strong>限制與踩坑：</strong>不要對無限走訪器呼叫 list 或不設上限的 sum。islice 不接受負索引或負步長，不是 list 切片的通用替代品。groupby 的各組共用同一來源，要在進入下一組前消費或獨立存下該組。組合工具也不一定用固定空間：tee 的消費進度差距會累積暫存；product 會先把輸入收集成內部池。</p>
 <button type="button" data-copy="skill-6-8-code">複製 6-8 程式</button><span class="status" role="status"></span>
 <pre tabindex="0" aria-label="6-8 Python 範例"><code id="skill-6-8-code">from itertools import accumulate, count, groupby, islice, pairwise
@@ -956,6 +956,12 @@ events = [(&quot;ok&quot;, 1), (&quot;ok&quot;, 2), (&quot;warn&quot;, 3), (&quo
 runs = [(key, [seq for _, seq in group])
         for key, group in groupby(events, key=lambda row: row[0])]
 assert runs == [(&quot;ok&quot;, [1, 2]), (&quot;warn&quot;, [3]), (&quot;ok&quot;, [4])]
+
+# 鍵沒有排序，但相同鍵都連在一起，仍然每鍵一組。
+blocks = [(&quot;z&quot;, 1), (&quot;z&quot;, 2), (&quot;a&quot;, 3)]
+assert [(k, len(list(g))) for k, g in groupby(blocks, key=lambda row: row[0])] == [
+    (&quot;z&quot;, 2), (&quot;a&quot;, 1),
+]
 </code></pre><p class="topic-note">複製後可當獨立 Python 程式執行；也可下載本章驗證器一次跑完。</p>
 </article><p><a href="#chapter-index">回分章索引</a></p></section><section id="chapter-7" class="chapter"><p class="kicker">PYTHON FIELD GUIDE · CH 07</p>
 <h2>第 7 章　dict 取值、排序、合併與輸出技巧</h2><p>釐清預設值、碰撞順序、淺層資料和序列化契約。</p><h3>章節架構圖</h3><ol class="chapter-flow" aria-label="依序閱讀流程"><li><span>鍵值輸入</span></li><li><span>取值與排序／合併</span></li><li><span>明確輸出</span></li></ol><table class="tech-table chapter-table"><caption>何時使用：本章技巧速查</caption><thead><tr><th scope="col">編號／技巧</th><th scope="col">適用情境</th></tr></thead><tbody><tr><th scope="row"><a href="#skill-7-1">7-1 找不到鍵時，選對 dict 的預設值</a></th><td>設備設定沒有指定取樣週期時可用預設值；但設定為 0 或 None 不一定等同沒設定。要先決定是「讀取時備援」，還是「缺值時建立新項目」。</td></tr><tr><th scope="row"><a href="#skill-7-2">7-2 按鍵、值或複合條件排序 dict</a></th><td>報表往往要按設備名稱或優先度排序。字典保留插入順序，不等於已按鍵或值排序；排序規則是報表的一部分，應明確寫出。</td></tr><tr><th scope="row"><a href="#skill-7-3">7-3 用 dict 分派固定命令（模擬 switch）</a></th><td>命令對應一個處理函式，例如把 CLI 操作名稱對應到摘要或明細。分派表讓允許的命令集中管理，比反覆撰寫同型態的 if/elif 易維護。</td></tr><tr><th scope="row"><a href="#skill-7-4">7-4 更新字典鍵值時，避開迭代與共用物件陷阱</a></th><td>批次整理設定時，常同時刪除舊鍵、重新命名，或複製後改巢狀設定。這些操作若混在同一迴圈，容易在更新途中失敗，或意外修改原始資料。</td></tr><tr><th scope="row"><a href="#skill-7-5">7-5 合併 dict：右邊優先不是遞迴合併</a></th><td>多層設定常來自預設值、環境值與使用者覆蓋。合併前要定義同名鍵由誰勝出、要不要保留原字典，以及巢狀值是整組替換還是逐項合併。</td></tr><tr><th scope="row"><a href="#skill-7-6">7-6 依輸出用途美觀呈現 dict</a></th><td>用 pprint 看除錯資料，用 JSON 做系統間交換。兩者看起來相近，但只有 JSON 保證其他語言能依標準解析。</td></tr></tbody></table>
