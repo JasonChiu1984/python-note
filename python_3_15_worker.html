@@ -1700,22 +1700,25 @@
         badge: 'Python 3.15 新特性',
         title: '結構化併發與 TaskGroup.cancel()',
         shortTitle: 'TaskGroup.cancel()',
-        principle: '將所有 Worker 協程收斂在 asyncio.TaskGroup 生命週期內，等待受該群組管理的任務清理；群組外的 task 不受保護。Python 3.15 新增原生 tg.cancel()，讓系統收到停機訊號或熔斷條件時，可直接以「非異常」的方式優雅取消群組內所有任務，徹底告別自訂 _Terminate 例外加 contextlib.suppress 的醜陋 Hack。',
-        benefits: ['群組內任務集中回收', '無需自訂例外 Hack', '與 SIGTERM 優雅整合'],
-        oldTitle: '傳統 ≤3.12 脆弱寫法（野放 Task 或例外 Hack）',
-        oldCode: `class _ForceStop(Exception):
+        principle: '將所有 Worker 協程收斂在 asyncio.TaskGroup 生命週期內，等待受該群組管理的任務清理；群組外的 task 不受保護。Python 3.15 新增原生 tg.cancel()，讓系統收到停機訊號或熔斷條件時，可直接以「非異常」的方式優雅取消群組內所有任務，無須再以專用例外中止群組；其他工作例外仍會按 TaskGroup 規則向外傳遞。',
+        benefits: ['群組內任務集中回收', '無需自訂停止例外', '與 SIGTERM 優雅整合'],
+        oldTitle: 'Python 3.11–3.14：以專用例外中止群組',
+        oldCode: `import asyncio
+
+class _ForceStop(Exception):
     pass
 
-# ❌ 脆弱寫法 1：野放背景 Task，出錯無人回收
-bg_task = asyncio.create_task(worker_loop(queue))
-
-# ❌ 脆弱寫法 2：為提前結束 TaskGroup 被迫丟假例外
-with contextlib.suppress(_ForceStop):
-    async with asyncio.TaskGroup() as tg:
-        tg.create_task(worker_loop(queue))
-        await stop_event.wait()
-        raise _ForceStop()  # 污染 ExceptionGroup 與除錯堆疊`,
-        oldHighlight: [5, 8, 12],
+async def run_worker_pool(queue, stop_event):
+    try:
+        async with asyncio.TaskGroup() as tg:
+            for i in range(4):
+                tg.create_task(worker_loop(i, queue))
+            await stop_event.wait()
+            raise _ForceStop()
+    except* _ForceStop:
+        # 只攔下停止訊號，保留群組內其他工作例外。
+        pass`,
+        oldHighlight: [7, 11, 12],
         newTitle: 'Python 3.15 可控寫法（原生 tg.cancel()）',
         newCode: `async def run_worker_pool(queue: asyncio.Queue, stop_event: asyncio.Event):
     async with asyncio.TaskGroup() as tg:
