@@ -833,13 +833,20 @@
         <div>
           <h2 class="text-xl font-bold text-white">Python 3.15 Worker 教學藍圖</h2>
           <p class="text-sm text-slate-400 mt-1">
-            核心範例可在 Python 3.15.2 執行測試；外部 SDK 與雲端 DLQ 是載入示意，並非已配置服務。未實作健康檢查 HTTP 端點或耐久佇列。全面運用 <code class="font-mono text-py315">frozendict</code>、<code class="font-mono text-py315">sentinel</code>、<code class="font-mono text-py315">lazy import</code>、<code class="font-mono text-py315">TaskGroup.cancel()</code> 與 3.15 <code class="font-mono text-py315">ContextDecorator</code>。
+            核心範例可在 Python 3.15.2 執行測試；處理器只模擬可取消的非同步工作，不會產出 PDF；雲端 DLQ 僅示範延遲匯入，並非已配置服務。未實作健康檢查 HTTP 端點或耐久佇列。全面運用 <code class="font-mono text-py315">frozendict</code>、<code class="font-mono text-py315">sentinel</code>、<code class="font-mono text-py315">lazy import</code>、<code class="font-mono text-py315">TaskGroup.cancel()</code> 與 3.15 <code class="font-mono text-py315">ContextDecorator</code>。
           </p>
         </div>
         <button id="btn-copy-blueprint" class="shrink-0 px-4 py-2.5 rounded-xl text-xs font-bold bg-electric hover:bg-blue-500 text-white transition flex items-center gap-2 shadow-glowBlue">
           <span>📋</span><span>複製目前檔案程式碼</span>
         </button>
       </div>
+
+      <aside class="mb-4 rounded-xl border border-lab-border bg-lab-card p-4 text-sm text-slate-300" aria-label="逾時與同步 PDF 的限制">
+        <strong class="text-white">等待逾時，不代表 PDF 已停止。</strong>
+        已開始的 <code>asyncio.to_thread()</code> 工作可能繼續執行。協程釋放限流名額，甚至退出 <code>TaskGroup</code>，都不能證明底層執行緒已停止。同一任務若立刻重試，兩次渲染可能同時寫檔。
+        正式接入同步 SDK 時，先確認前次已終止再重試；需要強制限時就由父程序監督可終止的獨立子程序，確認子程序已退出。每次嘗試寫入獨立暫存檔，只有驗收通過的結果才由父程序在同一檔案系統原子發布。
+        <a class="underline" href="https://docs.python.org/3.15/library/concurrent.futures.html#concurrent.futures.Future.cancel">Python 官方取消語意</a>
+      </aside>
 
       <!-- IDE Layout: Left File Tree + Right Code Viewer -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -2832,8 +2839,7 @@ import random
 import signal
 from collections.abc import Awaitable, Callable
 
-# Python 3.15 (PEP 810): 顯式延遲載入重型依賴，大幅縮短容器冷啟動時間
-lazy import heavy_pdf_sdk
+# Python 3.15 (PEP 810)：首次實際使用時才載入雲端 DLQ 用戶端。
 lazy import cloud_dlq_client
 
 from config import Job, WorkerConfig
@@ -2895,6 +2901,7 @@ class ControllableWorkerSystem:
         if await self.idem.already_done(job.idempotency_key):
             return  # 冪等防護：重複投遞直接安全略過
 
+        # 僅適用於取消會終止實際工作，且可安全重試的處理器。
         timeout_sec = job.effective_timeout(self.cfg)
         for attempt in range(1, self.cfg.max_attempts + 1):
             try:
@@ -2951,11 +2958,8 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop_event.set)
 
     async def sample_handler(job: Job) -> None:
-        if job.kind == "pdf":
-            # 同步 CPU 密集工作切出事件迴圈，避免阻塞其他協程
-            await asyncio.to_thread(heavy_pdf_sdk.render, job.payload)
-        else:
-            await asyncio.sleep(0.05)
+        # 教學替身：等待可被取消，不啟動背景執行緒，也不會產出 PDF。
+        await asyncio.sleep(0.05)
 
     system = ControllableWorkerSystem(cfg, handler=sample_handler)
     await system.serve(stop_event)
