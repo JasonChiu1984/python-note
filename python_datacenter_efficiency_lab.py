@@ -152,6 +152,8 @@ class TestLab(unittest.TestCase):
         r = self.calculate(rows)
         self.assertEqual(r["facility_kwh"], 935)
         self.assertEqual(r["it_kwh"], 600)
+        self.assertEqual(r["pue_kwh_per_kwh_it"], Decimal(935) / 600)
+        self.assertNotEqual(r["pue_kwh_per_kwh_it"], Decimal(785) / 600)
 
     def test_bad_boundary(self):
         with self.assertRaisesRegex(ValueError, "總用電低於 IT"):
