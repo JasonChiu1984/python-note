@@ -2064,33 +2064,44 @@ async def handle_job(job: Job) -> None:
       },
       {
         id: 'test_taskgroup_cancel_zero_orphans',
-        title: '驗證 3.15 tg.cancel() 後無任何殘留背景 Task',
+        title: '驗證 3.15 tg.cancel() 回收群組內的 Worker',
         tag: 'Python 3.15',
         durationGood: 1.1,
         durationBuggy: 2.8,
         buggyFails: true,
         passDetails: [
-          '✓ 啟動前快照 baseline = asyncio.all_tasks()',
-          '✓ 透過 asyncio.Event 確認 4 個 Worker 皆已進入處理中狀態',
-          '✓ 呼叫 Python 3.15 tg.cancel() 後，asyncio.all_tasks() - baseline == set()（0 孤兒）'
+          '✓ 用 asyncio.Event 等待測試中的 4 個 Worker 全部就緒',
+          '✓ 用 tg.cancel() 要求取消，離開群組後檢查四個任務皆已取消且完成清理',
+          '✓ 在隔離測試中比較前後快照，確認沒有新增的待處理 Task'
         ],
-        failTraceback: `AssertionError: Orphan tasks leaked after cancel: {<Task pending name='untracked-bg-worker-1'>, <Task pending name='untracked-bg-worker-2'>}\n診斷原因：Buggy 實作使用裸 asyncio.create_task() 且未納入 TaskGroup 管理，造成協程洩漏。`,
-        code: `async def test_taskgroup_cancel_zero_orphans(self):
+        failTraceback: 'AssertionError: 快照多出未納入 TaskGroup 的待處理任務。群組無法代為取消以 asyncio.create_task() 獨立建立的任務。',
+        code: `import asyncio
+
+async def main():
     baseline = asyncio.all_tasks()
-    started = asyncio.Event()
+    ready = [asyncio.Event() for _ in range(4)]
+    cleaned = set()
 
-    async def slow_handler(job: Job):
-        started.set()
-        await asyncio.Future()  # 模擬永久阻塞中的 I/O
+    async def worker(i):
+        try:
+            ready[i].set()
+            await asyncio.Future()
+        finally:
+            cleaned.add(i)
 
-    async with asyncio.TaskGroup() as tg:
-        tg.create_task(run_worker(slow_handler), name="w-1")
-        await started.wait()
-        # Python 3.15 原生取消，無需自訂例外 Hack
-        tg.cancel()
+    async with asyncio.timeout(5):
+        async with asyncio.TaskGroup() as tg:
+            workers = [tg.create_task(worker(i)) for i in range(4)]
+            for event in ready:
+                await event.wait()
+            tg.cancel()
 
-    leaked = asyncio.all_tasks() - baseline
-    self.assertEqual(leaked, set(), f"偵測到孤兒任務洩漏: {leaked}")`
+    assert all(task.cancelled() for task in workers)
+    assert cleaned == set(range(4)), cleaned
+    assert not (asyncio.all_tasks() - baseline)
+
+if __name__ == "__main__":
+    asyncio.run(main())`
       },
       {
         id: 'test_timeout_retry_and_dlq_routing',
