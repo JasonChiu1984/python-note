@@ -222,6 +222,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <div class="course-example" id="example-batch-scheduler-engineering">
 <h3>範例程式碼 · 批次排程與續跑</h3>
 <p>從 runner.py 對照工作租約與 checkpoint，辨認中斷後從哪一筆繼續。</p>
+<p>租約以工作名稱為範圍，只要有一輪還在執行，就拒絕再次取得；即使兩輪的 worker ID 相同也不例外。否則內層執行可提前釋放租約，外層結束還可能把續跑游標寫回較舊的位置。此記憶體範例只示範同一個 runner 的重入防護，不提供跨執行緒、跨程序或跨機器的鎖定。</p>
 <p><code>backfill_from=None</code> 表示例行續跑。回補下限只接受非負整數，包含該 ID；<code>0</code> 才是明確重跑本次提供的整批資料。上界由呼叫端先裁切輸入。NaN、無限值、負數、布林值、浮點數與字串在取得租約或呼叫 handler 前就會被拒絕。</p>
 <p>續跑游標假設 ID 是非負整數、嚴格遞增且不重複。可以跳號，但游標以下的晚到工作要另走回補。範例先固定並驗證整批輸入，再呼叫 handler；若資料亂序，先查清上游分頁或重複交付，不要直接把最後一筆當成正確游標。</p>
 <p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
@@ -285,7 +286,7 @@ class SchedulerExecutionError(RuntimeError):
 
 
 class LeaseConflictError(RuntimeError):
-    """Raised when another worker already owns the job lease."""
+    """Raised when the job already has an active lease."""
 
 
 @dataclass(frozen=True)
@@ -319,7 +320,7 @@ class BatchJobRunner:
 
     def acquire_lease(self, job: JobConfig, worker_id: str) -&gt; None:
         current = self._leases.get(job.name)
-        if current and current != worker_id:
+        if current is not None:
             raise LeaseConflictError(f"job {job.name} is already leased by {current}")
         self._leases[job.name] = worker_id
 
@@ -449,6 +450,24 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         self.runner.acquire_lease(self.job, "worker-a")
         with self.assertRaises(LeaseConflictError):
             self.runner.acquire_lease(self.job, "worker-b")
+
+    def test_same_worker_reentry_keeps_outer_lease_and_checkpoint(self) -&gt; None:
+        nested_items: list[int] = []
+
+        def handler(item: int) -&gt; None:
+            self.assertEqual(item, 1)
+            with self.assertRaises(LeaseConflictError):
+                self.runner.run_job(self.job, [2], "worker-a", nested_items.append)
+            self.assertEqual(self.runner.get_checkpoint(self.job), -1)
+            with self.assertRaises(LeaseConflictError):
+                self.runner.acquire_lease(self.job, "worker-b")
+
+        self.runner.run_job(self.job, [1], "worker-a", handler)
+        self.assertEqual(nested_items, [])
+        self.assertEqual(self.runner.get_checkpoint(self.job), 1)
+        self.runner.run_job(self.job, [2], "worker-a", nested_items.append)
+        self.assertEqual(nested_items, [2])
+        self.assertEqual(self.runner.get_checkpoint(self.job), 2)
 
     def test_resume_cursor_is_isolated_by_job_name_and_key(self) -&gt; None:
         runner = BatchJobRunner()
@@ -747,7 +766,7 @@ site-a/daily-kwh/2026-11-01 已完成，略過（冪等）</code></pre><h3>工�
         ["config-backfill", "Configuration", "backfill 要帶 reason 與 window", "回補不是臨時重跑，要能說明從哪裡開始、為何重跑。", "backfill_from=1200", "rerun scope is explicit."]
       ],
       example: [
-        ["example-lease", "Example", "lease conflict 要能被拒絕", "若另一個 worker 已持有 lease，新的執行應立即失敗。", "LeaseConflictError", "mutual exclusion works."],
+        ["example-lease", "Example", "lease conflict 要能被拒絕", "工作已有執行中的租約，就拒絕新的一輪，不論 worker ID 是否相同。", "LeaseConflictError", "mutual exclusion works."],
         ["example-resume", "Example", "checkpoint resume 跳過已完成項目", "第二次執行應從最後 checkpoint 之後開始。", "resume from checkpoint + 1", "duplicate work is reduced."],
         ["example-dead-letter", "Example", "壞項目要進 dead-letter", "超過 retry budget 後應隔離失敗項目，不要卡住全批。", "{\"item\": 5, \"attempts\": 3}", "failure is isolated."]
       ],

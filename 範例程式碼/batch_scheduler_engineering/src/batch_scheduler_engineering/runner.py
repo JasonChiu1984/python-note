@@ -8,7 +8,7 @@ class SchedulerExecutionError(RuntimeError):
 
 
 class LeaseConflictError(RuntimeError):
-    """Raised when another worker already owns the job lease."""
+    """Raised when the job already has an active lease."""
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class BatchJobRunner:
 
     def acquire_lease(self, job: JobConfig, worker_id: str) -> None:
         current = self._leases.get(job.name)
-        if current and current != worker_id:
+        if current is not None:
             raise LeaseConflictError(f"job {job.name} is already leased by {current}")
         self._leases[job.name] = worker_id
 

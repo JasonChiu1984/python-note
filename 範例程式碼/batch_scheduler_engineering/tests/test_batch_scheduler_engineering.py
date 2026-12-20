@@ -28,6 +28,24 @@ class BatchSchedulerEngineeringTests(unittest.TestCase):
         with self.assertRaises(LeaseConflictError):
             self.runner.acquire_lease(self.job, "worker-b")
 
+    def test_same_worker_reentry_keeps_outer_lease_and_checkpoint(self) -> None:
+        nested_items: list[int] = []
+
+        def handler(item: int) -> None:
+            self.assertEqual(item, 1)
+            with self.assertRaises(LeaseConflictError):
+                self.runner.run_job(self.job, [2], "worker-a", nested_items.append)
+            self.assertEqual(self.runner.get_checkpoint(self.job), -1)
+            with self.assertRaises(LeaseConflictError):
+                self.runner.acquire_lease(self.job, "worker-b")
+
+        self.runner.run_job(self.job, [1], "worker-a", handler)
+        self.assertEqual(nested_items, [])
+        self.assertEqual(self.runner.get_checkpoint(self.job), 1)
+        self.runner.run_job(self.job, [2], "worker-a", nested_items.append)
+        self.assertEqual(nested_items, [2])
+        self.assertEqual(self.runner.get_checkpoint(self.job), 2)
+
     def test_resume_cursor_is_isolated_by_job_name_and_key(self) -> None:
         runner = BatchJobRunner()
         ahu = JobConfig("ahu", "ops", "daily", "daily")
