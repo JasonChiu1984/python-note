@@ -52,6 +52,8 @@ batch_scheduler_engineering/
 
 ## 驗證
 
+快速驗證會核對實際處理順序、重試、最終失敗與回補後的例行游標；租約重入另由單元測試驗證。
+
 ```bash
 python3 -m py_compile \
   src/batch_scheduler_engineering/*.py \

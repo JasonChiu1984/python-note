@@ -228,6 +228,7 @@ python python_batch_scheduler_deep_lab.py --date 2025-03-09 --zone America/New_Y
 <p>續跑游標以 <code>(job.name, checkpoint_key)</code> 識別。不同工作可各自使用 <code>daily</code>，不會因另一個工作已推進游標而跳過資料；同名工作也可用不同鍵區分資料流。租約仍以工作名稱管理。</p>
 <p>執行報告與每筆失敗都列出 <code>checkpoint_key</code>。同名工作若有 north、south 兩條資料流，即使兩邊都是 ID 5 失敗，也能依工作名稱、游標鍵與項目 ID 找到要回補的資料。此欄位不改變租約或續跑游標。</p>
 <p><code>dead_letter_count</code> 與 <code>dead_letters</code> 只列本次執行最終失敗的項目，成功或未處理任何項目的執行回傳空清單。<code>runner.dead_letters()</code> 另外提供此 runner 生命週期內的累計快照；這是記憶體範例，不是持久化的失敗佇列。</p>
+<p>快速驗證會核對實際處理順序、重試、最終失敗與回補後的例行游標；租約重入另由單元測試驗證。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/batch_scheduler_engineering
 PYTHONPATH=src python3 scripts/run_batch_scheduler_smoke.py</code></pre>
 <!-- example-source: batch_scheduler_engineering -->
@@ -251,24 +252,40 @@ def main() -&gt; None:
         max_attempts=3,
     )
     failures: dict[int, int] = {2: 1, 5: 3}
+    attempts: list[int] = []
+    replayed: list[int] = []
 
     def handler(item: int) -&gt; None:
+        attempts.append(item)
         remaining = failures.get(item, 0)
         if remaining:
             failures[item] = remaining - 1
-            raise SchedulerExecutionError(f"transient failure on item {item}")
+            raise SchedulerExecutionError(f"simulated failure on item {item}")
 
     first = runner.run_job(job, [0, 1, 2, 3], "worker-a", handler)
+    if (attempts != [0, 1, 2, 2, 3] or first["processed"] != 4
+            or first["retries"] != 1 or first["last_checkpoint"] != 3
+            or first["dead_letter_count"] != 0 or first["dead_letters"]):
+        raise SystemExit("batch scheduler smoke failed: first run")
+    attempts.clear()
+
     second = runner.run_job(job, [0, 1, 2, 3, 4, 5], "worker-a", handler)
-    backfill = runner.run_job(job, [1, 2, 3], "worker-b", lambda item: None, backfill_from=1)
+    dead_letters = second["dead_letters"]
+    if (attempts != [4, 5, 5, 5] or second["processed"] != 1
+            or second["retries"] != 2 or second["last_checkpoint"] != 4
+            or second["dead_letter_count"] != 1 or len(dead_letters) != 1
+            or dead_letters[0]["item"] != 5 or dead_letters[0]["attempts"] != 3):
+        raise SystemExit("batch scheduler smoke failed: routine resume")
+
+    backfill = runner.run_job(job, [1, 2, 3], "worker-b", replayed.append, backfill_from=1)
+    if (replayed != [1, 2, 3] or backfill["backfill_mode"] is not True
+            or backfill["processed"] != 3 or backfill["last_replayed_item"] != 3
+            or backfill["last_checkpoint"] != 4 or runner.get_checkpoint(job) != 4
+            or backfill["dead_letter_count"] != 0 or backfill["dead_letters"]):
+        raise SystemExit("batch scheduler smoke failed: backfill")
+
     print(json.dumps({"first": first, "second": second, "backfill": backfill}, ensure_ascii=False, indent=2))
-    if (second["dead_letter_count"] != 1
-            or len(second["dead_letters"]) != 1
-            or backfill["backfill_mode"] is not True
-            or backfill["dead_letter_count"] != 0
-            or backfill["dead_letters"]):
-        raise SystemExit("batch scheduler smoke failed")
-    print("batch scheduler smoke passed: lease + checkpoint + retry + dead-letter + backfill")
+    print("batch scheduler smoke passed: checkpoint + retry + dead-letter + backfill")
 
 
 if __name__ == "__main__":
