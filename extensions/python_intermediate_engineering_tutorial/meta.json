@@ -3,19 +3,19 @@
  "checked": "2026-11-28",
  "intro": "中級課程的各個主題（dataclass、生成器、上下文管理器、自訂例外、logging）單獨看都不難，難在組合使用。本節用一個「讀點位表 → 驗證 → 摘要」的小任務把它們串起來。",
  "example_title": "綜合練習：點位表驗證",
- "example_desc": "rows() 是生成器，逐列解析記憶體中的 CSV 字串；StringIO 並不是磁碟上的串流讀檔。rows() 先檢查必要表頭與重複欄名；parse() 拒絕缺值、空白、多出欄位及非有限 scale，數字轉換錯誤用 PointError 串接原始例外（raise … from）；timed() 是上下文管理器；警告以 logging 輸出到標準輸出。耗時不印出，讓輸出可重現。",
+ "example_desc": "rows() 是生成器，逐列解析記憶體中的 CSV 字串；StringIO 並不是磁碟上的串流讀檔。rows() 使用 strict=True，先檢查必要表頭與重複欄名；無法解析的 CSV 會引發 csv.Error；parse() 拒絕缺值、空白、多出欄位及非有限 scale，數字轉換錯誤用 PointError 串接原始例外（raise … from）；timed() 是上下文管理器；警告以 logging 輸出到標準輸出。耗時不印出，讓輸出可重現。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "一列錯誤讓整份點位表匯入失敗",
   "paragraphs": [
-   "某匯入程式遇到第一個格式錯誤就整個中止，現場工程師每次只能修一列。範例的做法是把「可以略過的資料錯誤」定義成 PointError，記錄警告後繼續處理下一列，最後報告有效點位；表頭缺必要欄位或重複／空白欄名會引發 SchemaError 並中止匯入，程式本身的錯誤亦不攔截。診斷的列號含表頭，以 CSV 邏輯記錄計數；引號內換行時不一定等於實體行號。",
+   "某匯入程式遇到第一個格式錯誤就整個中止，現場工程師每次只能修一列。範例的做法是把「可以略過的資料錯誤」定義成 PointError，記錄警告後繼續處理下一列，最後報告有效點位；表頭缺必要欄位或重複／空白欄名會引發 SchemaError 並中止匯入；若引號未閉合，預設寬鬆解析可能把下一筆資料吃進備註欄。strict=True 使這類解析錯誤引發 csv.Error 並停止整份匯入，合法的引號內換行仍保留。不回傳部分點位清單，也不把程式錯誤略過；timed() 只在成功時記錄完成，例外時記錄中止並重新拋出。診斷的列號含表頭，以 CSV 邏輯記錄計數；引號內換行時不一定等於實體行號。",
    "區分例外類型是中級程式設計的關鍵：攔截太廣（except Exception）會把程式錯誤也當成資料問題略過，攔截太窄又會讓單一壞資料中斷整批處理。"
   ],
   "steps": [
    "為「預期會發生、可以處理」的錯誤定義專用例外類別。",
-   "只在逐列解析時攔截 PointError；表頭的 SchemaError 及其他程式錯誤讓它往外拋。",
+   "只在逐列解析時攔截 PointError；表頭的 SchemaError、解析器的 csv.Error 及其他程式錯誤讓它往外拋，不以實體換行強行復原記錄。",
    "用 raise … from 保留原始例外，日誌與除錯時才看得到根本原因。",
-   "處理大型 CSV 實檔時，可用 with open(path, encoding='utf-8', newline='') as f 搭配 csv.DictReader(f) 逐列讀取，避免先載入完整檔案；但範例中的 points 清單與 seen 集合仍隨有效資料量增加，不能宣稱總記憶體固定。"
+   "處理大型 CSV 實檔時，可用 with open(path, encoding='utf-8-sig', newline='') as f 搭配 csv.DictReader(f, strict=True) 逐列讀取，避免先載入完整檔案；utf-8-sig 可讀取有／無 UTF-8 BOM 的檔案，無效編碼仍應中止。若接入資料庫，須先完整驗證或用交易回滾，不能僅靠 strict=True 保證原子性；但範例中的 points 清單與 seen 集合仍隨有效資料量增加，不能宣稱總記憶體固定。"
   ]
  },
  "updates": [
@@ -25,6 +25,14 @@
     {
      "title": "Python 版本狀態",
      "url": "https://devguide.python.org/versions/"
+    },
+    {
+     "title": "Python csv：Dialect.strict",
+     "url": "https://docs.python.org/3/library/csv.html#csv.Dialect.strict"
+    },
+    {
+     "title": "Python codecs：UTF-8 signature",
+     "url": "https://docs.python.org/3/library/codecs.html#encodings-and-unicode"
     }
    ]
   }
@@ -44,7 +52,7 @@
   },
   {
    "q": "timed() 的 finally 有什麼用？若驗證過程丟出例外會怎樣？",
-   "a": "<p>finally 確保即使區塊中發生例外，也會記錄完成訊息（以及耗時），然後例外繼續往外拋。這是上下文管理器做資源清理與計時的標準寫法。</p>"
+   "a": "<p>finally 確保即使區塊中發生例外也會記錄耗時；else 只在成功時記錄完成訊息，except 記錄中止並重新拋出例外，不把未完成的匯入誤報為成功。</p>"
   }
  ]
 }

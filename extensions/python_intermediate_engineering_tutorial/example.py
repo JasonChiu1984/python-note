@@ -39,7 +39,8 @@ class Point:
 
 
 def rows(text):
-    reader = csv.DictReader(io.StringIO(text))  # 逐列解析；StringIO 仍持有完整字串
+    reader = csv.DictReader(io.StringIO(text, newline=''), strict=True)
+    # 逐列解析；StringIO 仍持有完整字串。csv.Error 必須中止整份匯入。
     fields = reader.fieldnames or []
     if not set(REQUIRED_FIELDS).issubset(fields):
         raise SchemaError("CSV 表頭缺少必要欄位")
@@ -68,8 +69,12 @@ def timed(label):
     start = perf_counter()
     try:
         yield
-    finally:
+    except Exception as e:
+        log.error("%s 中止：%s", label, e)
+        raise  # 記錄失敗，不把程式或檔案錯誤當成可略過的資料錯誤
+    else:
         log.info("%s 完成（耗時已記錄，不印出以保持輸出可重現）", label)
+    finally:
         _ = perf_counter() - start
 
 

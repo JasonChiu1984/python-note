@@ -1,8 +1,11 @@
 """Regression for row errors versus schema errors in the point-list lesson."""
+import csv
+import io
 import runpy
 import subprocess
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "extensions/python_intermediate_engineering_tutorial/example.py"
@@ -60,6 +63,50 @@ class PointTableTest(unittest.TestCase):
             points = collect_points(HEADER + "A,1,0.1,C\nA,2,0.2,C\n")
         self.assertEqual([(p.name, p.addr) for p in points], [("A", 1)])
         self.assertIn("名稱重複", logs.output[0])
+
+    def test_unclosed_quote_aborts_whole_file_without_success(self):
+        header = "name,addr,scale,unit,note\n"
+        for text in (
+            header + 'FIRST,0,1,degC,ok\nBROKEN,1,1,degC,"未關引號\nSENTINEL,2,1,degC,ok\n',
+            '"name,addr,scale,unit\nFIRST,0,1,degC\n',
+            header + 'FIRST,0,1,degC,ok\nBROKEN,1,1,degC,"note"x\nSENTINEL,2,1,degC,ok\n',
+        ):
+            with self.subTest(text=text):
+                with self.assertLogs("points", level="INFO") as logs:
+                    with self.assertRaises(csv.Error):
+                        collect_points(text)
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("中止", logs.output[0])
+                self.assertNotIn("完成", logs.output[0])
+
+    def test_valid_multiline_metadata_retains_following_record(self):
+        stream = io.StringIO(newline="")
+        csv.writer(stream).writerows([
+            ["name", "addr", "scale", "unit", "note"],
+            ["FIRST", 0, 1, "degC", "ok"],
+            ["MULTILINE", 1, 1, "degC", '合法\r\n第二行,"備註"'],
+            ["BAD", 2, "abc", "degC", "skip"],
+            ["SENTINEL", 3, 1, "degC", "ok"],
+        ])
+        with self.assertLogs("points", level="WARNING") as logs:
+            points = collect_points(stream.getvalue())
+        self.assertEqual([p.name for p in points], ["FIRST", "MULTILINE", "SENTINEL"])
+        self.assertIn("第 4 列格式錯誤", logs.output[0])
+
+    def test_documented_utf8_file_boundary(self):
+        text = HEADER + "AHU_溫度,0,1,degC\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "point.csv"
+            for encoding in ("utf-8", "utf-8-sig"):
+                with self.subTest(encoding=encoding):
+                    path.write_bytes(text.encode(encoding))
+                    with path.open(encoding="utf-8-sig", newline="") as f:
+                        rows = list(csv.DictReader(f, strict=True))
+                    self.assertEqual(rows[0]["name"], "AHU_溫度")
+            path.write_bytes(b"\xff")
+            with self.assertRaises(UnicodeDecodeError):
+                with path.open(encoding="utf-8-sig", newline="") as f:
+                    list(csv.DictReader(f, strict=True))
 
     def test_original_script_output_remains_unchanged(self):
         proc = subprocess.run([sys.executable, str(EXAMPLE)], check=True, capture_output=True, text=True)
