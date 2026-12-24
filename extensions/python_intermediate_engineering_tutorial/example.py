@@ -31,7 +31,7 @@ class Point:
 
 
 def rows(text):
-    yield from csv.DictReader(io.StringIO(text))        # 生成器：大檔也不會一次讀進記憶體
+    yield from csv.DictReader(io.StringIO(text))        # 生成器逐列解析；StringIO 仍以完整字串作為記憶體來源
 
 
 def parse(row, line):
