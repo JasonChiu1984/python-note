@@ -3,17 +3,17 @@
  "checked": "2026-11-28",
  "intro": "中級課程的各個主題（dataclass、生成器、上下文管理器、自訂例外、logging）單獨看都不難，難在組合使用。本節用一個「讀點位表 → 驗證 → 摘要」的小任務把它們串起來。",
  "example_title": "綜合練習：點位表驗證",
- "example_desc": "rows() 是生成器，逐列解析記憶體中的 CSV 字串；StringIO 並不是磁碟上的串流讀檔。parse() 把格式錯誤轉成自訂的 PointError 並保留原始例外（raise … from）；timed() 是上下文管理器；警告以 logging 輸出到標準輸出。耗時不印出，讓輸出可重現。",
+ "example_desc": "rows() 是生成器，逐列解析記憶體中的 CSV 字串；StringIO 並不是磁碟上的串流讀檔。rows() 先檢查必要表頭與重複欄名；parse() 拒絕缺值、空白、多出欄位及非有限 scale，數字轉換錯誤用 PointError 串接原始例外（raise … from）；timed() 是上下文管理器；警告以 logging 輸出到標準輸出。耗時不印出，讓輸出可重現。",
  "run_note": "只需 Python 3.10 以上，無第三方套件",
  "case": {
   "title": "一列錯誤讓整份點位表匯入失敗",
   "paragraphs": [
-   "某匯入程式遇到第一個格式錯誤就整個中止，現場工程師每次只能修一列。範例的做法是把「可以略過的資料錯誤」定義成 PointError，記錄警告後繼續處理下一列，最後報告有效點位；程式本身的錯誤（例如 KeyError 表示欄位名稱不對）則不攔截，讓它直接中止。",
+   "某匯入程式遇到第一個格式錯誤就整個中止，現場工程師每次只能修一列。範例的做法是把「可以略過的資料錯誤」定義成 PointError，記錄警告後繼續處理下一列，最後報告有效點位；表頭缺必要欄位或重複／空白欄名會引發 SchemaError 並中止匯入，程式本身的錯誤亦不攔截。診斷的列號含表頭，以 CSV 邏輯記錄計數；引號內換行時不一定等於實體行號。",
    "區分例外類型是中級程式設計的關鍵：攔截太廣（except Exception）會把程式錯誤也當成資料問題略過，攔截太窄又會讓單一壞資料中斷整批處理。"
   ],
   "steps": [
    "為「預期會發生、可以處理」的錯誤定義專用例外類別。",
-   "只攔截專用例外，其他例外讓它往外拋。",
+   "只在逐列解析時攔截 PointError；表頭的 SchemaError 及其他程式錯誤讓它往外拋。",
    "用 raise … from 保留原始例外，日誌與除錯時才看得到根本原因。",
    "處理大型 CSV 實檔時，可用 with open(path, encoding='utf-8', newline='') as f 搭配 csv.DictReader(f) 逐列讀取，避免先載入完整檔案；但範例中的 points 清單與 seen 集合仍隨有效資料量增加，不能宣稱總記憶體固定。"
   ]
@@ -36,7 +36,7 @@
   },
   {
    "q": "把 parse() 的 except ValueError 改成 except Exception，會有什麼風險？",
-   "a": "<p>若 CSV 欄位名稱打錯（例如 adress），row[\"addr\"] 會丟 KeyError，也會被包裝成 PointError 並略過，結果每一列都被略過，程式卻正常結束、報告 0 個點位。程式錯誤應該讓程式失敗。</p>"
+   "a": "<p>過度攔截可能把程式錯誤誤報為可略過的資料錯誤。此例先驗證表頭，若 addr 寫成 adress 會在 rows() 引發 SchemaError，不能在逐列解析時把它當成 PointError；parse() 內陌生的程式錯誤也應往外拋。</p>"
   },
   {
    "q": "raise PointError(...) from e 的 from e 有什麼作用？",
