@@ -1,5 +1,6 @@
 """由狀態事件紀錄計算稼動率與 OEE，並把「未知」時段獨立列出（標準函式庫）。"""
 from datetime import datetime, timedelta
+import math
 
 PLANNED = (datetime(2026, 11, 20, 8, 0), datetime(2026, 11, 20, 16, 0))   # 計畫生產 8 小時
 EVENTS = [                     # (開始時間, 狀態)；狀態持續到下一筆事件
@@ -23,11 +24,16 @@ def durations():
 
 def full_window_oee(planned_seconds, good, ideal_cycle_s, *, counts_cover_window):
     """只用同一計畫窗內、覆蓋已核實的良品數；無法核實則不報。"""
+    if not all(math.isfinite(v) for v in (planned_seconds, good, ideal_cycle_s)):
+        raise ValueError("計畫秒數、良品數與理想節拍必須是有限數值")
     if planned_seconds <= 0 or ideal_cycle_s <= 0 or good < 0:
         raise ValueError("計畫秒數與理想節拍須為正，良品數不得為負")
     if not counts_cover_window:
         return None
-    return good * ideal_cycle_s / planned_seconds
+    ratio = good * ideal_cycle_s / planned_seconds
+    if not math.isfinite(ratio):
+        raise ValueError("OEE 計算結果不是有限數值")
+    return ratio
 
 
 if __name__ == "__main__":
