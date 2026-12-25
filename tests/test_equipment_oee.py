@@ -107,5 +107,39 @@ class EquipmentWindowTest(unittest.TestCase):
                     durations(invalid, [])
 
 
+class EquipmentStateTest(unittest.TestCase):
+    def test_reject_unmapped_states_and_typo(self):
+        for invalid in ("unknwon", "OFFLINE", "RUN", "stop_unknown", "", None,
+                        0, True, [], {"state": "unknown"}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "12:00.*狀態未解碼或不支援"):
+                    durations(planned, [(t, invalid if t == "12:00" else s)
+                                        for t, s in events])
+
+    def test_bad_state_rejected_before_and_after_bounds(self):
+        for t in ("07:50", "16:00", "16:01"):
+            for prior in (False, True):
+                with self.subTest(t=t, prior=prior):
+                    with self.assertRaisesRegex(ValueError, t + ".*OFFLINE"):
+                        durations(planned, [(t, "OFFLINE")], prior_valid=prior)
+
+    def test_explicit_unknown_is_not_known_stop(self):
+        for log, prior in (([("08:00", "unknown")], False),
+                           ([("07:50", "unknown")], True)):
+            with self.subTest(log=log, prior=prior):
+                self.assertEqual(durations(planned, log, prior_valid=prior),
+                                 {"unknown": 480 * minute})
+        self.assertEqual(oee(28800, 690, 30, counts_cover_window=True), 0.71875)
+        self.assertIsNone(oee(28800, 690, 30, counts_cover_window=False))
+
+    def test_documented_stop_reason_exercise(self):
+        log = [(t, s) for t, s in events]
+        log.insert(6, ("14:20", "stop_material"))
+        self.assertEqual(durations(planned, log),
+                         {"run": 385 * minute, "stop_changeover": 30 * minute,
+                          "unknown": 20 * minute, "stop_fault": 15 * minute,
+                          "stop_material": 30 * minute})
+
+
 if __name__ == "__main__":
     unittest.main()

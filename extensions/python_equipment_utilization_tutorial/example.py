@@ -8,6 +8,8 @@ EVENTS = [                     # (開始時間, 狀態)；狀態持續到下一�
     ("12:00", "unknown"),      # 閘道器斷線，無回授
     ("12:20", "run"), ("14:05", "stop_fault"), ("14:50", "run"),
 ]
+# 已解碼狀態：運轉、換線停機、故障停機、待料停機（練習）、未知。
+STATES = ("run", "stop_changeover", "stop_fault", "stop_material", "unknown")
 IDEAL_CYCLE_S = 30            # 理想節拍：每件 30 秒
 GOOD, TOTAL = 690, 720        # 由獨立計數器確認涵蓋整個計畫窗的良品與總產出
 
@@ -27,12 +29,14 @@ def durations(planned=None, events=None, *, prior_valid=False):
         if previous is not None and at <= previous:
             raise ValueError("事件時間須嚴格遞增，不接受重複或倒序")
         previous = at
+        if not isinstance(next_state, str) or next_state not in STATES:
+            raise ValueError(f"事件 {t} 的狀態未解碼或不支援：{next_state!r}")
         if at < start:
             if prior_valid:  # 呼叫者已核實最後一筆窗前狀態持續至窗首
                 state = next_state
             continue
         if at >= end:
-            continue  # 右界事件不屬於本窗；仍檢查整份事件紀錄順序
+            continue  # 右界事件不屬於本窗；仍檢查整份事件紀錄順序與狀態
         if at > cursor:
             acc[state] = acc.get(state, timedelta()) + (at - cursor)
         cursor, state = at, next_state
