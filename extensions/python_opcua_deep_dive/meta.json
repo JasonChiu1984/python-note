@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁強調 NodeId、Namespace URI 與 DataValue 是整合契約。本節把三件事寫成可執行的小工具：解析 NodeId 字串、依 StatusCode 的最高位元分級，以及用 SourceTimestamp 判斷資料是否過期。",
  "example_title": "NodeId 解析、StatusCode 分級與資料時效",
- "example_desc": "NodeId 支援 ns=（命名空間索引）與 nsu=（命名空間 URI）兩種寫法；省略命名空間表示 ns=0，i=、s=、g=、b= 四種識別碼前綴都能拆欄。這個示例保留原始識別碼，不驗證數值範圍、GUID、Base64 或 Namespace URI，也不解析 ExpandedNodeId。正式驗證請用 OPC UA SDK，並依 OPC 10000-6 §5.1.12 的字串格式。StatusCode 只看最高兩位元就能分出 Good、Uncertain、Bad。此例以來源時間判斷年齡：來源缺值或時戳先後不一致時不判定為新鮮；缺少伺服器時戳仍可依來源時間判斷。兩種時戳的差值不是網路延遲，也不能代替 StatusCode 與連線健康檢查。",
+ "example_desc": "NodeId 支援 ns=（命名空間索引）與 nsu=（命名空間 URI）兩種寫法；省略命名空間表示 ns=0，i=、s=、g=、b= 四種識別碼前綴都能拆欄。這個示例保留原始識別碼，不驗證數值範圍、GUID、Base64 或 Namespace URI，也不解析 ExpandedNodeId。正式驗證請用 OPC UA SDK，並依 OPC 10000-6 §5.1.12 的字串格式。StatusCode 是 32 位元無號整數。最高兩位元 00 是 Good、01 是 Uncertain、10 是 Bad；11 為保留值，依 OPC 10000-4 §7.38.1 表 176，用戶端應按 Bad 處理，不使用其值。此函式只做品質分級，仍須保留完整 StatusCode 供診斷，並處理其他旗標。此例以來源時間判斷年齡：來源缺值或時戳先後不一致時不判定為新鮮；缺少伺服器時戳仍可依來源時間判斷。兩種時戳的差值不是網路延遲，也不能代替 StatusCode 與連線健康檢查。",
  "run_note": "只需 Python 3.10 以上，無第三方套件；不需要 OPC UA 伺服器",
  "diagrams": [
   {"kind": "sequence", "title": "從連線到第一筆通知", "file": "diagram-session-setup.svg",
@@ -36,6 +36,10 @@
   }
  ],
  "exercises": [
+  {
+   "q": "若 StatusCode 的最高兩位元為 11（例如 0xC0000000），能否使用該數值？",
+   "a": "<p>不能。11 是保留碼，但用戶端應將其按 Bad 處理；即使時間戳新鮮也不可把它當成有效量測。完整碼仍應保留供診斷。<a href=\"https://reference.opcfoundation.org/specs/OPC-10000-4/7.38.1\">OPC 10000-4 §7.38.1 表 176</a>。</p>"
+  },
   {
    "q": "字串 ns=2;s=AHU01;SAT 會被怎麼解析？這說明了什麼？",
    "a": "<p>正規表示式的 id 群組會取到 AHU01;SAT。字串型 NodeId 的識別碼可以包含分號，解析時先分出可選的命名空間前綴，再保留 s= 後面的完整識別碼；不能用 split(';') 把後面的分號拆掉。</p>"

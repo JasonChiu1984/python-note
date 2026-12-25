@@ -18,8 +18,10 @@ def parse_nodeid(text):
 
 
 def severity(status_code: int):
-    """StatusCode 最高兩個位元：00 Good、01 Uncertain、10 Bad。"""
-    return {0: "Good", 1: "Uncertain", 2: "Bad"}.get(status_code >> 30, "Reserved")
+    """用戶端品質分級：00 Good、01 Uncertain；10 Bad、11 Reserved 均視為 Bad。"""
+    if not isinstance(status_code, int) or isinstance(status_code, bool) or not 0 <= status_code <= 0xFFFFFFFF:
+        raise ValueError("StatusCode 必須是 32 位元無號整數")
+    return ("Good", "Uncertain", "Bad", "Bad")[status_code >> 30]
 
 
 def freshness(source_ts, server_ts, now, max_age=timedelta(seconds=30)):
