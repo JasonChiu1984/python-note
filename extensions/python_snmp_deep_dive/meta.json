@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁研究 SNMP 的量測與安全。本節把 SNMPv2c GetRequest 用 BER 手動編碼一次，讓你看到 community 字串確實以明文出現在封包裡；並示範 Counter32 回捲時怎麼正確計算流量。",
  "example_title": "BER 編碼 GetRequest 與 Counter32 回捲",
- "example_desc": "tlv() 實作 BER 的標籤—長度—值，oid() 處理物件識別碼的特殊編碼（前兩個數字合併、大數以 7 bits 分段）。編碼結果可以與 Wireshark 的 SNMP 解析對照。",
+ "example_desc": "tlv() 實作 BER 的標籤—長度—值，oid() 處理物件識別碼的特殊編碼（前兩個數字合併後仍依 7 bits 分段，不保證只占一個位元組；INTEGER 使用最短二補數）。編碼結果可以與 Wireshark 的 SNMP 解析對照。",
  "run_note": "只需 Python 3.10 以上，無第三方套件；不會送出任何封包",
  "diagrams": [
   {"kind": "sequence", "title": "輪詢與通知兩條資料流", "file": "diagram-poll-and-notify.svg",
@@ -31,6 +31,14 @@
     {
      "title": "PyPI：pysnmp",
      "url": "https://pypi.org/project/pysnmp/"
+    },
+    {
+     "title": "ITU-T X.690 §8.3、§8.19：BER INTEGER 與 OBJECT IDENTIFIER",
+     "url": "https://www.itu.int/rec/T-REC-X.690-202102-I/en"
+    },
+    {
+     "title": "RFC 2578 §3.5：SMIv2 OBJECT IDENTIFIER",
+     "url": "https://www.rfc-editor.org/rfc/rfc2578.html#section-3.5"
     }
    ]
   }
@@ -38,11 +46,15 @@
  "exercises": [
   {
    "q": "OID 1.3.6.1 的前兩個數字為什麼編碼成單一位元組 0x2B？",
-   "a": "<p>BER 規定前兩個數字合併為 40 × X + Y：40 × 1 + 3 = 43 = 0x2B。這是為了節省一個位元組，也是手動解析 OID 時最常出錯的地方。</p>"
+   "a": "<p>BER 規定前兩個數字合併為 40 × X + Y：40 × 1 + 3 = 43 = 0x2B。合併後仍然使用 base-128，不一定只有一個位元組。例如 <code>2.48.0</code> 的合併值為 128，編碼為 <code>81 00</code>，完整 TLV 為 <code>06 03 81 00 00</code>；<code>2.999.1</code> 為 <code>06 03 88 37 01</code>。SMIv2 限定 2～128 個子識別碼，每一項介於 0 與 2³²−1；首項限 0、1、2，首項為 0 或 1 時第二項不超過 39。</p>"
   },
   {
    "q": "若 OID 中有一個數字是 300，會被編成哪些位元組？",
    "a": "<p>300 = 0b1_0010_1100，以 7 bits 分段為 0000010 與 0101100，前段加上續傳位元得到 0x82 0x2C。可呼叫 oid('1.3.300') 驗證。</p>"
+  },
+  {
+   "q": "BER INTEGER 為何 -128 只需要一個內容位元組？",
+   "a": "<p>有號二補數一個位元組可表示 −128～127，故 <code>integer(-128)</code> 為 <code>02 01 80</code>；−129 需要兩個內容位元組 <code>FF 7F</code>。X.690 §8.3 要求不得多放冗餘符號位元組。</p>"
   },
   {
    "q": "rate() 能處理一次輪詢間隔內回捲兩次的情況嗎？",

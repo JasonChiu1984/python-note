@@ -11,19 +11,31 @@ def tlv(tag, value: bytes):
 
 
 def integer(v):
-    return tlv(0x02, v.to_bytes(max(1, (v.bit_length() + 8) // 8), "big", signed=True))
+    # X.690: signed two's complement, without redundant sign octets.
+    magnitude_bits = (v if v >= 0 else ~v).bit_length()
+    return tlv(0x02, v.to_bytes(max(1, (magnitude_bits + 8) // 8), "big", signed=True))
+
+
+def _base128(value):
+    chunk = [value & 0x7F]
+    value >>= 7
+    while value:
+        chunk.insert(0, 0x80 | (value & 0x7F))
+        value >>= 7
+    return bytes(chunk)
 
 
 def oid(dotted):
+    # SMIv2: 2..128 nonnegative 32-bit components; no negative shifts.
     parts = [int(x) for x in dotted.split(".")]
-    body = bytes([40 * parts[0] + parts[1]])
-    for p in parts[2:]:
-        chunk = [p & 0x7F]
-        p >>= 7
-        while p:
-            chunk.insert(0, 0x80 | (p & 0x7F))
-            p >>= 7
-        body += bytes(chunk)
+    if not 2 <= len(parts) <= 128 or any(not 0 <= p < 2**32 for p in parts):
+        raise ValueError("OID 必須包含 2～128 個非負 32 位元子識別碼")
+    if parts[0] not in (0, 1, 2) or (parts[0] < 2 and parts[1] > 39):
+        raise ValueError("OID 前兩個子識別碼不合法")
+    # The combined first subidentifier is also base-128, not a single byte.
+    body = _base128(40 * parts[0] + parts[1])
+    for value in parts[2:]:
+        body += _base128(value)
     return tlv(0x06, body)
 
 
