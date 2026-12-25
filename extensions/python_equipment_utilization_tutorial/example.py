@@ -12,13 +12,31 @@ IDEAL_CYCLE_S = 30            # 理想節拍：每件 30 秒
 GOOD, TOTAL = 690, 720        # 由獨立計數器確認涵蓋整個計畫窗的良品與總產出
 
 
-def durations():
-    day = PLANNED[0].date()
-    times = [datetime.combine(day, datetime.strptime(t, "%H:%M").time()) for t, _ in EVENTS]
-    times.append(PLANNED[1])
+def durations(planned=None, events=None, *, prior_valid=False):
+    """單日半開計畫窗 [start, end)；未核實窗前狀態時由 unknown 開始。"""
+    start, end = PLANNED if planned is None else planned
+    events = EVENTS if events is None else events
+    if start.tzinfo is not None or end.tzinfo is not None:
+        raise ValueError("本例使用同日、無時區的本地時間")
+    if end <= start or start.date() != end.date():
+        raise ValueError("本例使用同日且長度為正的計畫窗")
     acc: dict[str, timedelta] = {}
-    for (start, end), (_, state) in zip(zip(times, times[1:]), EVENTS):
-        acc[state] = acc.get(state, timedelta()) + (end - start)
+    cursor, state, previous = start, "unknown", None
+    for t, next_state in events:
+        at = datetime.combine(start.date(), datetime.strptime(t, "%H:%M").time())
+        if previous is not None and at <= previous:
+            raise ValueError("事件時間須嚴格遞增，不接受重複或倒序")
+        previous = at
+        if at < start:
+            if prior_valid:  # 呼叫者已核實最後一筆窗前狀態持續至窗首
+                state = next_state
+            continue
+        if at >= end:
+            continue  # 右界事件不屬於本窗；仍檢查整份事件紀錄順序
+        if at > cursor:
+            acc[state] = acc.get(state, timedelta()) + (at - cursor)
+        cursor, state = at, next_state
+    acc[state] = acc.get(state, timedelta()) + (end - cursor)
     return acc
 
 
