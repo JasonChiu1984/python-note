@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁說明 at-least-once 與冪等消費。本節把兩端串起來：寫入端用 Outbox 模式保證事件不會漏送，消費端用事件 ID 去重保證重送不會重複處理，並模擬派送器在最危險的時間點崩潰。",
  "example_title": "Outbox 模式與冪等消費",
- "example_desc": "change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite。",
+ "example_desc": "change_setpoint() 把設定點更新與待送事件放在同一個交易；dispatch() 送出後才標記 sent，崩潰時事件會被重送；消費端以 consumed 表的主鍵去重，與業務寫入同一交易。全部使用記憶體中的 SQLite；以 AUTOINCREMENT 保留已提交的自動事件 ID 不重用，實際跨程序重啟則需要持久化資料庫。",
  "run_note": "只需 Python 3.10 以上（SQLite 3.24 以上支援 ON CONFLICT DO UPDATE），無第三方套件",
  "case": {
   "title": "設定點改了，稽核系統卻沒收到事件",
@@ -25,6 +25,10 @@
     {
      "title": "SQLite：UPSERT",
      "url": "https://www.sqlite.org/lang_upsert.html"
+    },
+    {
+     "title": "SQLite：AUTOINCREMENT",
+     "url": "https://www.sqlite.org/autoinc.html"
     }
    ]
   }
@@ -40,11 +44,11 @@
   },
   {
    "q": "outbox 表會一直變大。要怎麼處理？",
-   "a": "<p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可改成送出後直接刪除，但要確保刪除與標記是同一操作。</p>"
+   "a": "<p>已送出（sent=1）的事件可定期刪除或搬到歷史表，保留期限依稽核需求而定。也可於確認送出成功後直接刪除，但不能因清理而重用已提交的事件 ID。普通 INTEGER PRIMARY KEY 刪除最大 ID 後可能重用，讓消費端誤把新事件當重送；本例改用 AUTOINCREMENT。</p>"
   },
   {
    "q": "消費端 consumed 表的 event_id 為什麼可以當成去重依據？",
-   "a": "<p>outbox 的 id 由資料庫產生且唯一，同一事件重送時 id 相同。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p>"
+   "a": "<p>本例由同一 SQLite 資料庫的 AUTOINCREMENT 自動產生 id；已提交的 id 不因刪除資料而重用，同一事件重送時 id 相同。這不保證連號、不同資料庫或重建／還原資料庫後仍全域唯一；不得手動重置 sqlite_sequence 或指定舊 ID。若事件來自多個來源系統，要用「來源＋事件 ID」作為複合鍵，避免不同來源的 id 相撞。</p>"
   }
  ]
 }

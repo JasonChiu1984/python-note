@@ -7,7 +7,8 @@ def setup():
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.executescript("""
         CREATE TABLE setpoint(device TEXT PRIMARY KEY, value REAL);
-        CREATE TABLE outbox(id INTEGER PRIMARY KEY, payload TEXT, sent INTEGER DEFAULT 0);
+        -- 自動產生的已提交事件 ID 不可因清理已送資料而重用。
+        CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT, sent INTEGER DEFAULT 0);
         CREATE TABLE consumed(event_id INTEGER PRIMARY KEY);
         CREATE TABLE audit(event_id INTEGER, device TEXT, value REAL);
     """)
