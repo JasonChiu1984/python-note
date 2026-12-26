@@ -1,5 +1,6 @@
 """多來源設定合併：預設值 < 設定檔 < 環境變數，記錄每個值的來源，必填缺漏或型別錯誤時啟動即失敗（標準函式庫）。"""
 import json
+import math
 
 SCHEMA = {   # 名稱: (型別, 必填, 預設值, 是否敏感)
     "MODBUS_HOST": (str, True, None, False),
@@ -17,18 +18,32 @@ def parse(typ, raw):
         if str(raw).lower() in ("0", "false", "no"):
             return False
         raise ValueError(f"無法解讀為布林值：{raw!r}")
+    if typ is str:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("必須是非空白字串")
+        return raw
+    if typ is int and (isinstance(raw, bool) or not isinstance(raw, (str, int))):
+        raise ValueError("必須是整數或整數字串")
+    if typ is float and (isinstance(raw, bool) or not isinstance(raw, (str, int, float))):
+        raise ValueError("必須是數值或數值字串")
     return typ(raw)
 
 
 def load(file_cfg: dict, env: dict):
     values, sources, errors = {}, {}, []
-    for key, (typ, required, default, _) in SCHEMA.items():
+    for key, (typ, required, default, sensitive) in SCHEMA.items():
         for src, layer in (("env", env), ("file", file_cfg)):
             if key in layer:
                 try:
-                    values[key], sources[key] = parse(typ, layer[key]), src
-                except ValueError as e:
-                    errors.append(f"{key}（{src}）：{e}")
+                    value = parse(typ, layer[key])
+                    if key == "MODBUS_PORT" and not 1 <= value <= 65535:
+                        raise ValueError("埠號必須介於 1–65535")
+                    if key == "POLL_SECONDS" and (not math.isfinite(value) or value <= 0):
+                        raise ValueError("輪詢週期必須是有限正數")
+                    values[key], sources[key] = value, src
+                except (ValueError, TypeError, OverflowError) as e:
+                    message = "敏感設定值不合法（已遮蔽）" if sensitive else str(e)
+                    errors.append(f"{key}（{src}）：{message}")
                 break
         else:
             if required:

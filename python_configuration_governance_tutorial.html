@@ -518,8 +518,9 @@ if __name__ == "__main__":
       <section class="section-block" id="troubleshooting" data-group="troubleshooting"><div class="section-head"><div><span class="eyebrow">Troubleshooting</span><h2>先排除 drift，再看程式碼</h2><p>大量「只有某環境才壞」的問題，本質上都是設定契約不清楚。</p></div></div><div class="cards"></div></section>
       <section class="section-block" id="best-practices" data-group="bestPractices"><div class="section-head"><div><span class="eyebrow">Best Practices</span><h2>讓設定變成可交付、可稽核資產</h2><p>版本發布時，設定證據、secret 邊界與 flag 狀態都應可回溯。</p></div></div><div class="cards"></div></section>
       <div class="pager"><a class="button" href="index.html">回教材入口</a><a class="button primary" href="#top">回頁首</a></div>
-    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明設定的優先序、必填與 fail-safe 行為。本節實作一個小型設定載入器：三層來源依優先序合併、每個值記錄來源、敏感值在證據中遮蔽，任何錯誤都在啟動時一次列出並拒絕啟動。</p><h3>可實跑範例：多來源設定合併與來源證據</h3><p>優先序為環境變數 > 設定檔 > 預設值。evidence() 輸出每個設定的值與來源，DB_PASSWORD 以 *** 遮蔽，可以直接寫進啟動日誌。未知設定會被當成錯誤，用來抓拼錯的鍵名。</p><p><a class="button" download href="extensions/python_configuration_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多來源設定合併：預設值 &lt; 設定檔 &lt; 環境變數，記錄每個值的來源，必填缺漏或型別錯誤時啟動即失敗（標準函式庫）。&quot;&quot;&quot;
+    <!-- extension:start --><style>.ext-section{margin:2.5rem 0;padding:1.5rem;border:1px solid rgba(127,127,127,.35);border-radius:12px}.ext-section h3{margin-top:1.5rem}.ext-section details{margin:.5rem 0;padding:.5rem .75rem;border:1px solid rgba(127,127,127,.3);border-radius:8px}.ext-section summary{cursor:pointer;font-weight:600}.ext-section pre{overflow:auto;max-width:100%}.ext-section .ext-note{opacity:.85;font-size:.95em}</style><section class="ext-section" id="extension"><h2>延伸學習：實作、現場案例與自我檢查</h2><p>本頁說明設定的優先序、必填與 fail-safe 行為。本節實作一個小型設定載入器：三層來源依優先序合併、每個值記錄來源、敏感值在證據中遮蔽，任何錯誤都在啟動時一次列出並拒絕啟動。</p><h3>可實跑範例：多來源設定合併與來源證據</h3><p>優先序為環境變數 > 設定檔 > 預設值。evidence() 輸出每個設定的值與來源，DB_PASSWORD 以 *** 遮蔽，可以直接寫進啟動日誌。未知設定會被當成錯誤，用來抓拼錯的鍵名。 必填主機與密碼須為非空白字串，埠號為 1–65535 的整數，輪詢週期為有限正數；不合法的高優先序值不得回退，敏感欄位的錯誤內容亦遮蔽。</p><p><a class="button" download href="extensions/python_configuration_governance_tutorial/example.py">下載範例 example.py</a></p><pre><code class="language-python">&quot;&quot;&quot;多來源設定合併：預設值 &lt; 設定檔 &lt; 環境變數，記錄每個值的來源，必填缺漏或型別錯誤時啟動即失敗（標準函式庫）。&quot;&quot;&quot;
 import json
+import math
 
 SCHEMA = {   # 名稱: (型別, 必填, 預設值, 是否敏感)
     &quot;MODBUS_HOST&quot;: (str, True, None, False),
@@ -537,18 +538,32 @@ def parse(typ, raw):
         if str(raw).lower() in (&quot;0&quot;, &quot;false&quot;, &quot;no&quot;):
             return False
         raise ValueError(f&quot;無法解讀為布林值：{raw!r}&quot;)
+    if typ is str:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(&quot;必須是非空白字串&quot;)
+        return raw
+    if typ is int and (isinstance(raw, bool) or not isinstance(raw, (str, int))):
+        raise ValueError(&quot;必須是整數或整數字串&quot;)
+    if typ is float and (isinstance(raw, bool) or not isinstance(raw, (str, int, float))):
+        raise ValueError(&quot;必須是數值或數值字串&quot;)
     return typ(raw)
 
 
 def load(file_cfg: dict, env: dict):
     values, sources, errors = {}, {}, []
-    for key, (typ, required, default, _) in SCHEMA.items():
+    for key, (typ, required, default, sensitive) in SCHEMA.items():
         for src, layer in ((&quot;env&quot;, env), (&quot;file&quot;, file_cfg)):
             if key in layer:
                 try:
-                    values[key], sources[key] = parse(typ, layer[key]), src
-                except ValueError as e:
-                    errors.append(f&quot;{key}（{src}）：{e}&quot;)
+                    value = parse(typ, layer[key])
+                    if key == &quot;MODBUS_PORT&quot; and not 1 &lt;= value &lt;= 65535:
+                        raise ValueError(&quot;埠號必須介於 1–65535&quot;)
+                    if key == &quot;POLL_SECONDS&quot; and (not math.isfinite(value) or value &lt;= 0):
+                        raise ValueError(&quot;輪詢週期必須是有限正數&quot;)
+                    values[key], sources[key] = value, src
+                except (ValueError, TypeError, OverflowError) as e:
+                    message = &quot;敏感設定值不合法（已遮蔽）&quot; if sensitive else str(e)
+                    errors.append(f&quot;{key}（{src}）：{message}&quot;)
                 break
         else:
             if required:
