@@ -1,4 +1,5 @@
 """外部 payload（TypedDict）→ 驗證 → 內部領域物件（frozen dataclass），並收集所有錯誤一次回報（標準函式庫）。"""
+import math
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict, get_type_hints
 
@@ -22,6 +23,8 @@ ALLOWED_TYPES = {"int16", "uint16", "float32"}
 
 
 def to_domain(raw: dict) -> Point:
+    if not isinstance(raw, dict):
+        raise ValueError("payload 必須是 dict")
     errors = []
     hints = get_type_hints(PointPayload)
     for key in ("name", "addr", "datatype"):
@@ -29,17 +32,27 @@ def to_domain(raw: dict) -> Point:
             errors.append(f"缺少 {key}")
     unknown = set(raw) - set(hints)
     if unknown:
-        errors.append(f"未知欄位 {sorted(unknown)}")
+        errors.append(f"未知欄位 {sorted(unknown, key=repr)}")
+    if "name" in raw and (not isinstance(raw["name"], str) or not raw["name"].strip()):
+        errors.append("name 必須是非空白字串")
     if "addr" in raw and (not isinstance(raw["addr"], int) or isinstance(raw["addr"], bool) or not 0 <= raw["addr"] <= 65535):
         errors.append(f"addr 必須是 0–65535 的整數，收到 {raw['addr']!r}")
-    if "datatype" in raw and raw["datatype"] not in ALLOWED_TYPES:
+    if "datatype" in raw and (not isinstance(raw["datatype"], str) or raw["datatype"] not in ALLOWED_TYPES):
         errors.append(f"datatype 必須是 {sorted(ALLOWED_TYPES)}，收到 {raw['datatype']!r}")
     scale = raw.get("scale", 1.0)
     if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale == 0:
         errors.append(f"scale 必須是非零數值，收到 {scale!r}")
+    else:
+        try:
+            scale = float(scale)
+        except OverflowError:
+            errors.append("scale 超出 float 表示範圍")
+        else:
+            if not math.isfinite(scale):
+                errors.append("scale 必須是有限數值")
     if errors:
         raise ValueError("；".join(errors))
-    return Point(raw["name"], raw["addr"], raw["datatype"], float(scale))
+    return Point(raw["name"], raw["addr"], raw["datatype"], scale)
 
 
 if __name__ == "__main__":

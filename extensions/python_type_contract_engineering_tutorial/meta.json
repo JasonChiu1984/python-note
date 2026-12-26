@@ -3,7 +3,7 @@
  "checked": "2026-11-28",
  "intro": "本頁主張把外部 payload 與內部領域狀態分開。本節示範完整的邊界轉換：外部資料用 TypedDict 描述形狀，進入系統時逐欄驗證並收集所有錯誤，通過後才轉成不可變的領域物件。",
  "example_title": "TypedDict 邊界驗證與領域物件轉換",
- "example_desc": "TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍，並把所有錯誤一次回報。bool 是 int 的子類別，要特別排除。",
+ "example_desc": "TypedDict 只是給型別檢查器看的描述，執行期不會自動驗證；所以 to_domain() 自行檢查必要欄位、未知欄位、型別與範圍，並把所有錯誤一次回報。name 必須為非空白字串，datatype 先檢查字串型別再檢查白名單；scale 必須能轉為有限、非零 float。bool 是 int 的子類別，要特別排除。",
  "run_note": "只需 Python 3.11 以上（typing.NotRequired），無第三方套件",
  "case": {
   "title": "點位匯入只回報第一個錯誤，修了十次才成功",
@@ -27,6 +27,10 @@
      "url": "https://peps.python.org/pep-0728/"
     },
     {
+     "title": "Python：math.isfinite",
+     "url": "https://docs.python.org/3/library/math.html#math.isfinite"
+    },
+    {
      "title": "PyPI：pydantic",
      "url": "https://pypi.org/project/pydantic/"
     }
@@ -41,6 +45,10 @@
   {
    "q": "TypedDict 在執行期會檢查欄位型別嗎？",
    "a": "<p>不會。TypedDict 在執行期就是普通 dict，只有型別檢查器會使用它的描述。執行期驗證必須自己寫或交給 Pydantic 等工具。</p>"
+  },
+  {
+   "q": "若同一列 name 為 None、datatype 為空 list、scale 為 NaN，為什麼不能直接驗證集合成員或 float？",
+   "a": "<p>list 不能作為 set 成員，直接查詢會拋出 TypeError 而漏報其他欄位；NaN 或無限值不會被非零檢查擋下，極大整數轉 float 也可能溢位。先驗 datatype 型別、檢查 name，再檢查倍率轉換及 math.isfinite()。三個欄位錯誤在一次 ValueError 中呈現，不能建立 Point，也不能將非法倍率當作零。</p>"
   },
   {
    "q": "若要允許 scale 為 0（代表此點位停用），要怎麼修改契約與程式？",
