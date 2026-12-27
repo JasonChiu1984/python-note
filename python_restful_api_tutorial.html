@@ -257,6 +257,7 @@ curl -i -X PUT -H 'Content-Type: application/json' -H 'If-Match: "1"' \
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -303,9 +304,29 @@ def retry_after_seconds(value, now, fallback):
     if value.isascii() and value.isdecimal():
         return int(value)
     try:
-        when = parsedate_to_datetime(value)
-        if when.tzinfo is None:
-            return fallback
+        # RFC 9110 §5.6.7：HTTP-date 有三種接收格式。
+        # RFC 850 的兩位數年份不可使用 email 解析器的固定世紀分界。
+        old = re.fullmatch(r&quot;([A-Za-z]+, [0-9]{2}-[A-Za-z]{3}-)([0-9]{2})&quot;
+                           r&quot;( [0-9]{2}:[0-9]{2}:[0-9]{2} GMT)&quot;, value)
+        if old:
+            # 先用閏年解析月、日和時間，再以 UTC 當下時間決定世紀。
+            when = parsedate_to_datetime(old[1] + &quot;2000&quot; + old[3])
+            now_utc = now.astimezone(timezone.utc)
+            limit_year = now_utc.year + 50
+            year = limit_year - (limit_year - int(old[2])) % 100
+            def parts(dt):
+                return dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond
+            if year == limit_year and parts(when) &gt; parts(now_utc):
+                year -= 100
+            when = when.replace(year=year)
+        else:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                # 只有 HTTP 的 asctime-date 格式省略時區，仍代表 UTC。
+                if not re.fullmatch(r&quot;[A-Za-z]{3} [A-Za-z]{3} (?:[0-9]{2}| [0-9]) &quot;
+                                    r&quot;[0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}&quot;, value):
+                    return fallback
+                when = when.replace(tzinfo=timezone.utc)
         return max(0.0, (when - now).total_seconds())
     except (ValueError, TypeError, OverflowError):
         return fallback
@@ -356,7 +377,7 @@ if __name__ == &quot;__main__&quot;:
 </code></pre><p class="ext-note">執行方式：<code>python example.py</code>，只需 Python 3.10 以上，無第三方套件；會暫時佔用一個本機埠</p><h4>預期輸出（以 Python 3.13 實際執行產生）</h4><pre><code>共讀到 11 台設備，告警中：[&#x27;AHU-04&#x27;, &#x27;AHU-08&#x27;]
 重試紀錄（狀態碼, 等待秒數）：[(429, 2), (503, 2)]
 伺服器實際收到 GET 次數：5
-POST 收到 503，Retry-After=5；非冪等請求不自動重試，交由使用者確認</code></pre><h3>工程現場案例：能源平台 API 限流，夜間報表少了一半設備</h3><p>某專案每晚從雲端能源平台 API 抓所有電表資料產生日報。平台改版後加了每分鐘請求上限，超過時回 429 與 Retry-After。原本的程式遇到非 200 就跳過該頁，於是報表靜悄悄地少了一半電表，持續兩週才被發現。</p><p>修正方式是把錯誤分成三類：可重試（429、503）依 Retry-After 退避；不可重試（400、401、404）立即失敗並告警；結果不明（POST 逾時）不自動重送，改用查詢確認是否已建立。最後再比對抓到的筆數與清冊總數，不一致就讓排程失敗。</p><ol><li>列出整合會用到的每個端點與方法，標註是否冪等（GET、PUT、DELETE 是；POST、PATCH 預設不是）。</li><li>設定重試次數及等待預算；伺服器要求的延遲超出預算就停止或延後排程，不能把延遲截短後提前重送。</li><li>寫入類請求帶冪等鍵（例如 Idempotency-Key 標頭或用戶端產生的 ID），讓伺服器能辨識重送。</li><li>排程結束前驗證完整性：筆數、最後時間戳、各分頁是否都成功，任何一項不符就回非零結束碼。</li></ol><h3>版本與法規更新（核對日期 2026-11-28）</h3><ul><li>錯誤回應格式建議採 RFC 9457 Problem Details（application/problem+json），它在 2023 年取代 RFC 7807，欄位包含 type、title、status、detail、instance。用戶端應先依 HTTP 狀態碼判斷，再讀 detail 給人看。 <a href="https://www.rfc-editor.org/rfc/rfc9457">來源：RFC 9457</a></li><li>冪等方法的定義以 RFC 9110 第 9.2.2 節為準：PUT、DELETE 與安全方法（GET、HEAD、OPTIONS、TRACE）是冪等的。 <a href="https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2">來源：RFC 9110 §9.2.2</a> <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3">來源：RFC 9110 §10.2.3</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>範例的 GET 被呼叫了 5 次，但只有 3 頁資料。多出來的 2 次是哪裡來的？</p><details><summary>看解答</summary><p>第 2 次呼叫收到 429、第 3 次收到 503，都是同一頁（offset=5）的重試。成功的是第 1、4、5 次，分別取得 offset 0、5、10 三頁。</p></details></li><li><p>Retry-After 是 HTTP 日期、已過期或超出等待預算時，各怎麼處理？</p><details><summary>看解答</summary><p>HTTP 日期換算成 UTC 時差；過去日期以零秒計，格式無效才用本地退避策略。若超過等待預算，停止或交給排程延後，不截短伺服器的等待要求。</p></details></li><li><p>為什麼 POST 收到 503 不應自動重試？什麼條件下可以？</p><details><summary>看解答</summary><p>POST 不是冪等的，伺服器可能已經處理但回應失敗，重送會建立重複資料。若 API 支援冪等鍵，用戶端每次重送都帶同一個鍵，伺服器就能辨識並回傳第一次的結果，這時才可以安全重試。</p></details></li><li><p>把 request() 的 max_attempts 改成 2，執行結果會變成什麼？</p><details><summary>看解答</summary><p>offset=5 那頁第一次收到 429，重試一次又收到 503，已達上限，HTTPError 會向外拋出，程式在分頁迴圈中中止。這正是希望的行為：與其產生不完整的報表，不如明確失敗。</p></details></li><li><p>若伺服器第 2 次呼叫回 429 並帶 Retry-After: 120，範例的分頁迴圈會怎樣？讀到幾台設備？</p><details><summary>看解答</summary><p>120 秒超過 max_wait（30 秒），request() 不會把等待截短成 30 秒後提前重送，而是直接拋出 HTTPError(429)。實際執行（把第 2 次呼叫改成回 Retry-After: 120）的結果：只讀到第一頁 5 台、waits 是空清單、伺服器收到 2 次 GET。排程應記錄伺服器要求的等待時間並延後整批工作，而不是把 5 台當成完整清冊產生報表。</p></details></li></ol></section><!-- extension:end -->
+POST 收到 503，Retry-After=5；非冪等請求不自動重試，交由使用者確認</code></pre><h3>工程現場案例：能源平台 API 限流，夜間報表少了一半設備</h3><p>某專案每晚從雲端能源平台 API 抓所有電表資料產生日報。平台改版後加了每分鐘請求上限，超過時回 429 與 Retry-After。原本的程式遇到非 200 就跳過該頁，於是報表靜悄悄地少了一半電表，持續兩週才被發現。</p><p>修正方式是把錯誤分成三類：可重試（429、503）依 Retry-After 退避；不可重試（400、401、404）立即失敗並告警；結果不明（POST 逾時）不自動重送，改用查詢確認是否已建立。最後再比對抓到的筆數與清冊總數，不一致就讓排程失敗。</p><ol><li>列出整合會用到的每個端點與方法，標註是否冪等（GET、PUT、DELETE 是；POST、PATCH 預設不是）。</li><li>設定重試次數及等待預算；伺服器要求的延遲超出預算就停止或延後排程，不能把延遲截短後提前重送。</li><li>寫入類請求帶冪等鍵（例如 Idempotency-Key 標頭或用戶端產生的 ID），讓伺服器能辨識重送。</li><li>排程結束前驗證完整性：筆數、最後時間戳、各分頁是否都成功，任何一項不符就回非零結束碼。</li></ol><h3>版本與法規更新（核對日期 2026-12-27）</h3><ul><li>錯誤回應格式建議採 RFC 9457 Problem Details（application/problem+json），它在 2023 年取代 RFC 7807，欄位包含 type、title、status、detail、instance。用戶端應先依 HTTP 狀態碼判斷，再讀 detail 給人看。 <a href="https://www.rfc-editor.org/rfc/rfc9457">來源：RFC 9457</a></li><li>冪等方法的定義以 RFC 9110 第 9.2.2 節為準：PUT、DELETE 與安全方法（GET、HEAD、OPTIONS、TRACE）是冪等的。 <a href="https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2">來源：RFC 9110 §9.2.2</a> <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3">來源：RFC 9110 §10.2.3</a> <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7">來源：RFC 9110 §5.6.7</a></li></ul><h3>練習題與自我檢查</h3><ol><li><p>範例的 GET 被呼叫了 5 次，但只有 3 頁資料。多出來的 2 次是哪裡來的？</p><details><summary>看解答</summary><p>第 2 次呼叫收到 429、第 3 次收到 503，都是同一頁（offset=5）的重試。成功的是第 1、4、5 次，分別取得 offset 0、5、10 三頁。</p></details></li><li><p>Retry-After 是 HTTP 日期、已過期或超出等待預算時，各怎麼處理？</p><details><summary>看解答</summary><p>HTTP 日期支援 IMF-fixdate 與舊式 RFC 850、asctime，皆換算成 UTC 時差。RFC 850 的兩位數年份須依接收時間解讀，asctime 雖無時區字樣仍為 UTC。過去日期以零秒計，無法解析才用本地退避策略。若超過單次等待預算，停止或交給排程延後，不截短伺服器的等待要求。</p></details></li><li><p>為什麼 POST 收到 503 不應自動重試？什麼條件下可以？</p><details><summary>看解答</summary><p>POST 不是冪等的，伺服器可能已經處理但回應失敗，重送會建立重複資料。若 API 支援冪等鍵，用戶端每次重送都帶同一個鍵，伺服器就能辨識並回傳第一次的結果，這時才可以安全重試。</p></details></li><li><p>把 request() 的 max_attempts 改成 2，執行結果會變成什麼？</p><details><summary>看解答</summary><p>offset=5 那頁第一次收到 429，重試一次又收到 503，已達上限，HTTPError 會向外拋出，程式在分頁迴圈中中止。這正是希望的行為：與其產生不完整的報表，不如明確失敗。</p></details></li><li><p>若伺服器第 2 次呼叫回 429 並帶 Retry-After: 120，範例的分頁迴圈會怎樣？讀到幾台設備？</p><details><summary>看解答</summary><p>120 秒超過 max_wait（30 秒），request() 不會把等待截短成 30 秒後提前重送，而是直接拋出 HTTPError(429)。實際執行（把第 2 次呼叫改成回 Retry-After: 120）的結果：只讀到第一頁 5 台、waits 是空清單、伺服器收到 2 次 GET。排程應記錄伺服器要求的等待時間並延後整批工作，而不是把 5 台當成完整清冊產生報表。</p></details></li></ol></section><!-- extension:end -->
 </main>
 </div>
 <script>

@@ -223,3 +223,65 @@ def test_chiller_cube_law_diagram_does_not_imply_a_power_limit():
     pump_label = next(label for label in labels if "流量 70.7 L/s" in label)
     assert "冰水泵約 71.8 kW" in pump_label
     assert "≤" not in pump_label and "上限" not in pump_label
+
+
+def test_retry_after_http_date_formats_and_century_boundary():
+    from datetime import datetime, timezone
+    from email.utils import format_datetime
+    from runpy import run_path
+
+    retry = run_path(str(ROOT / "extensions/python_restful_api_tutorial/example.py"))["retry_after_seconds"]
+    now = datetime(2026, 12, 27, 7, 0, tzinfo=timezone.utc)
+    later = now.replace(second=37)
+    far = now.replace(year=2069)
+    limit = now.replace(year=2076)
+    rfc850 = "%A, %d-%b-%y %H:%M:%S GMT"
+    assert retry(format_datetime(later, usegmt=True), now, 2) == 37
+    assert retry(later.strftime(rfc850), now, 2) == 37
+    assert retry("Sun Dec 27 07:00:37 2026", now, 2) == 37
+    assert retry("Sun Nov  6 08:49:37 1994", now, 2) == 0
+    assert retry(far.strftime(rfc850), now, 2) == (far - now).total_seconds()
+    assert retry(limit.strftime(rfc850), now, 2) == (limit - now).total_seconds()
+    assert retry(limit.replace(second=1).strftime(rfc850), now, 2) == 0
+    assert retry("Sun, 27 Dec 2026 07:00:37", now, 2) == 2
+    for value, expected in [(None, 2), ("0", 0), ("120", 120), ("2.5", 2), ("１２", 2)]:
+        assert retry(value, now, 2) == expected
+
+
+def test_retry_after_legacy_date_over_budget_does_not_retry():
+    from datetime import datetime, timezone
+    from email.message import Message
+    from io import BytesIO
+    from runpy import run_path
+    from unittest.mock import patch
+    from urllib.error import HTTPError
+    import urllib.request
+
+    request = run_path(str(ROOT / "extensions/python_restful_api_tutorial/example.py"))["request"]
+    now = datetime(2026, 12, 27, 7, 0, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    for value in ("Sun Dec 27 07:00:37 2026", "Friday, 27-Dec-69 07:00:00 GMT"):
+        for status in (429, 503):
+            headers = Message()
+            headers["Retry-After"] = value
+            waits = []
+            with patch.dict(request.__globals__, {"datetime": Clock}), \
+                    patch.object(urllib.request, "build_opener") as build:
+                opener = build.return_value
+                opener.open.side_effect = [
+                    HTTPError("http://example.test", status, "synthetic", headers, BytesIO(b"{}")),
+                    BytesIO(b'{"ok": true}'),
+                ]
+                try:
+                    request("GET", "http://example.test", waits=waits, max_wait=30)
+                except HTTPError as exc:
+                    assert exc.code == status
+                else:
+                    raise AssertionError("retried before Retry-After")
+                assert opener.open.call_count == 1
+                assert waits == []

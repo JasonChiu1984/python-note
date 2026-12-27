@@ -6,6 +6,7 @@
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -52,9 +53,29 @@ def retry_after_seconds(value, now, fallback):
     if value.isascii() and value.isdecimal():
         return int(value)
     try:
-        when = parsedate_to_datetime(value)
-        if when.tzinfo is None:
-            return fallback
+        # RFC 9110 §5.6.7：HTTP-date 有三種接收格式。
+        # RFC 850 的兩位數年份不可使用 email 解析器的固定世紀分界。
+        old = re.fullmatch(r"([A-Za-z]+, [0-9]{2}-[A-Za-z]{3}-)([0-9]{2})"
+                           r"( [0-9]{2}:[0-9]{2}:[0-9]{2} GMT)", value)
+        if old:
+            # 先用閏年解析月、日和時間，再以 UTC 當下時間決定世紀。
+            when = parsedate_to_datetime(old[1] + "2000" + old[3])
+            now_utc = now.astimezone(timezone.utc)
+            limit_year = now_utc.year + 50
+            year = limit_year - (limit_year - int(old[2])) % 100
+            def parts(dt):
+                return dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond
+            if year == limit_year and parts(when) > parts(now_utc):
+                year -= 100
+            when = when.replace(year=year)
+        else:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                # 只有 HTTP 的 asctime-date 格式省略時區，仍代表 UTC。
+                if not re.fullmatch(r"[A-Za-z]{3} [A-Za-z]{3} (?:[0-9]{2}| [0-9]) "
+                                    r"[0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}", value):
+                    return fallback
+                when = when.replace(tzinfo=timezone.utc)
         return max(0.0, (when - now).total_seconds())
     except (ValueError, TypeError, OverflowError):
         return fallback
