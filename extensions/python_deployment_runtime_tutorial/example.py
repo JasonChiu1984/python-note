@@ -33,6 +33,6 @@ if __name__ == "__main__":
         signal.signal(signal.SIGTERM, on_sigterm)
         t = threading.Thread(target=worker, args=(["job-1", "job-2", "job-3", "job-4"],))
         t.start()
-        t.join(timeout=5)                                  # 停機期限，應小於平台的 terminationGracePeriod
+        t.join(timeout=5)                                  # 等待預算，不會強制終止執行緒
         print("\n".join(log))
-        print("結束狀態：", "如期完成" if not t.is_alive() else "超過期限，強制結束")
+        print("結束狀態：", "如期完成" if not t.is_alive() else "等待逾時，worker 仍在執行（未強制終止）")

@@ -285,3 +285,32 @@ def test_retry_after_legacy_date_over_budget_does_not_retry():
                     raise AssertionError("retried before Retry-After")
                 assert opener.open.call_count == 1
                 assert waits == []
+
+
+def test_deployment_join_timeout_reports_live_worker(tmp_path):
+    if os.name == "nt":
+        import pytest
+        pytest.skip("the example uses POSIX SIGTERM")
+    source = ROOT / "extensions/python_deployment_runtime_tutorial/example.py"
+    text = source.read_text(encoding="utf-8")
+    # In this isolated child, hold the worker at a synthetic safe point
+    # until the main thread has reported the join timeout. No real work is stopped.
+    assert text.count("time.sleep(0.01)") == 1
+    assert text.count("t.join(timeout=5)") == 1
+    fixture = text.replace("stop = threading.Event()", "stop = threading.Event()\nfixture_release = threading.Event()")
+    fixture = fixture.replace("time.sleep(0.01)", "fixture_release.wait()")
+    fixture = fixture.replace("t.join(timeout=5)", "t.join(timeout=0.01)")
+    fixture = fixture.replace('if __name__ == "__main__":',
+                              '    print("WORKER_FINISHED", flush=True)\n\nif __name__ == "__main__":')
+    # The original main block ends with the status print.
+    fixture = fixture.rstrip() + "\n        fixture_release.set()\n"
+    script = tmp_path / "timeout_fixture.py"
+    script.write_text(fixture, encoding="utf-8")
+    out = subprocess.run([sys.executable, "-u", str(script)],
+                         capture_output=True, text=True, timeout=8)
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    status = next(i for i, line in enumerate(lines) if line.startswith("結束狀態："))
+    assert "worker 仍在執行" in lines[status]
+    assert "未強制終止" in lines[status]
+    assert status < lines.index("WORKER_FINISHED")

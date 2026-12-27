@@ -1,9 +1,9 @@
 {
  "lang": "zh",
- "checked": "2026-11-28",
+ "checked": "2026-12-28",
  "intro": "本頁說明部署與執行環境。本節示範一個所有長時間執行的服務都必須處理的情境：部署平台送出 SIGTERM 時，停止接新工作、完成手上的工作、把還沒開始的工作留給下一次，並在期限內結束。",
  "example_title": "SIGTERM 優雅停機",
- "example_desc": "訊號處理器只設定一個 Event，實際的停止邏輯在工作迴圈裡檢查。範例在處理 job-2 時對自己送出 SIGTERM，模擬部署平台的停止要求。Windows 的訊號模型不同，範例在 Windows 上會直接說明並結束。",
+ "example_desc": "訊號處理器記錄停止訊號並設定 Event，實際停止邏輯由工作迴圈檢查。範例在處理 job-2 時對自己送出 SIGTERM。正常工作能在期限內完成；join(timeout=5) 只限制等待時間，逾時時非 daemon worker 仍在執行，不代表程序強制結束。Windows 的訊號模型不同，範例會直接說明並結束。",
  "run_note": "需 Linux 或 macOS，Python 3.10 以上，無第三方套件",
  "case": {
   "title": "每次滾動更新，總有一批設定寫到一半",
@@ -25,6 +25,10 @@
     {
      "title": "Python 文件：signal 與執行緒",
      "url": "https://docs.python.org/3/library/signal.html#signals-and-threads"
+    },
+    {
+     "title": "Python 文件：Thread.join 與 daemon",
+     "url": "https://docs.python.org/3/library/threading.html#threading.Thread.join"
     }
    ]
   }
@@ -43,8 +47,8 @@
    "a": "<p>SIGTERM 送給 PID 1 的 shell，shell 預設不轉發給子程序，Python 收不到訊號。應使用 exec 形式的 ENTRYPOINT，或使用 tini 等小型 init 轉發訊號。</p>"
   },
   {
-   "q": "t.join(timeout=5) 逾時後程式就結束了，worker 執行緒還在跑會怎樣？",
-   "a": "<p>若 worker 不是 daemon 執行緒，Python 會等它結束才真正退出，期限形同虛設；若是 daemon，會被直接中斷。期限到時應記錄未完成的工作，並明確決定強制結束的方式。</p>"
+   "q": "t.join(timeout=5) 逾時後，worker 執行緒還在跑，程序會退出嗎？",
+   "a": "<p>不一定。join() 回傳後要以 is_alive() 判斷是否逾時。範例的 worker 是非 daemon 執行緒，Python 仍會等它結束，因此只記錄等待逾時、未強制終止。daemon 不是安全的停機替代方案；工作應設計可取消與可續做的安全點，真正的強制終止須由外部部署平台按其寬限期限執行。</p>"
   }
  ]
 }
