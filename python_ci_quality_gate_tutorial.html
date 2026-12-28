@@ -232,41 +232,160 @@ jobs:
       <section class="section-block" id="sample" data-group="sample"><div class="section-head"><div><span class="eyebrow">Sample</span><h2>CI Quality Gate 範例專案</h2><p>`範例程式碼/ci_quality_gate/` 示範標準庫 py_compile、unittest、coverage policy、matrix policy、workflow contract 與 evidence manifest。 <a href="範例程式碼/ci_quality_gate/README.md">範例原始碼與執行說明</a>。</p></div></div><pre><code>cd 範例程式碼/ci_quality_gate
 python3 -m py_compile src/ci_quality_gate/*.py scripts/run_ci_gate.py
 PYTHONPATH=src python3 -m unittest discover -s tests -v
-python3 scripts/run_ci_gate.py</code></pre><div class="cards"></div>
+python3 scripts/run_ci_gate.py
+# 在獨立虛擬環境執行實測覆蓋率
+python3 -m pip install -r requirements-ci.txt
+python3 scripts/run_ci_gate.py --measure-coverage</code></pre><div class="cards"></div>
 <div class="course-example" id="example-ci-quality-gate">
 <h3>範例程式碼 · CI 品質檢查</h3>
 <p>從 pipeline.py 追蹤檢查順序，對照哪些條件會阻擋交付。</p>
 <p>從筆記根目錄執行（macOS／Linux）</p><pre tabindex="0"><code>cd 範例程式碼/ci_quality_gate
-PYTHONPATH=src python3 scripts/run_ci_gate.py</code></pre>
+python3 scripts/run_ci_gate.py</code></pre>
 <!-- example-source: ci_quality_gate -->
 <p class="example-repo"><a href="https://github.com/JasonChiu1984/python-note/tree/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/ci_quality_gate">在 GitHub 開啟專案資料夾</a></p>
 <details class="example-file"><summary><code>scripts/run_ci_gate.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/ci_quality_gate/scripts/run_ci_gate.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib import metadata
+import json
+import math
+import os
 from pathlib import Path
+import py_compile
+import subprocess
 import sys
+import tempfile
+import tomllib
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-
-from ci_quality_gate import build_release_evidence, evaluate_gate  # noqa: E402
 
 
-def main() -&gt; int:
-    report = evaluate_gate(ROOT, version="0.1.0", commit="local")
-    evidence = build_release_evidence(report)
-    evidence_path = ROOT / "ci_gate_evidence.json"
-    evidence_path.write_text(evidence + "\n", encoding="utf-8")
-    if report.passed:
-        print("ci quality gate passed: compile + tests + coverage + matrix + workflow")
-        return 0
-    print(evidence)
-    return 1
+def utc_now() -&gt; str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def git_provenance() -&gt; dict[str, object]:
+    def git(*args: str) -&gt; str:
+        return subprocess.check_output(
+            ["git", *args],
+            cwd=ROOT,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+
+    try:
+        commit = git("rev-parse", "--verify", "HEAD^{commit}")
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"commit": None, "worktree_dirty": None, "reason": type(error).__name__}
+    try:
+        return {"commit": commit, "worktree_dirty": bool(git("status", "--porcelain", "--", "."))}
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"commit": commit, "worktree_dirty": None, "reason": type(error).__name__}
+
+
+def write_json(path: Path, data: dict[str, object]) -&gt; None:
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False,
+    )
+    draft = Path(temporary.name)
+    try:
+        with temporary:
+            json.dump(data, temporary, ensure_ascii=False, indent=2)
+            temporary.write("\n")
+        os.replace(draft, path)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def run_gate(evidence: dict[str, object], run_dir: Path, *, timeout: float, measured: bool) -&gt; int:
+    step = "import"
+    try:
+        sys.path.insert(0, str(ROOT / "src"))
+        from ci_quality_gate import evaluate_gate
+
+        step = "configuration"
+        policy = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        step = "evaluation"
+        report = evaluate_gate(
+            ROOT,
+            version=policy["project"]["version"],
+            commit=str(evidence["commit"] or "unavailable"),
+            timeout=timeout,
+            coverage_dir=run_dir if measured else None,
+        )
+        result = report.to_dict()
+        evidence.update(version=result["version"], results=result["results"])
+        if report.passed:
+            evidence.update(status="passed", stage="complete", reason=None)
+            return 0
+        blocked = next(check for check in report.results if check.blocking and not check.passed)
+        timed_out = blocked.name.endswith("_timeout")
+        evidence.update(status="timeout" if timed_out else "failed", stage=blocked.name, reason=blocked.detail)
+        return 124 if timed_out else 1
+    except (py_compile.PyCompileError, SyntaxError) as error:
+        evidence.update(status="failed", stage="compile", reason=type(error).__name__)
+        return 1
+    except KeyboardInterrupt:
+        evidence.update(status="interrupted", stage=step, reason="KeyboardInterrupt")
+        return 130
+    except Exception as error:
+        evidence.update(status="failed", stage=step, reason=type(error).__name__)
+        return 1
+
+
+def cli() -&gt; int:
+    parser = argparse.ArgumentParser(description="Run the tutorial CI gate and save per-run evidence.")
+    parser.add_argument("--output-dir", type=Path, default=ROOT, help="Parent of the evidence and manifest.")
+    parser.add_argument("--timeout", type=float, default=60, help="Seconds allowed per test or coverage subprocess.")
+    parser.add_argument("--measure-coverage", action="store_true", help="Require measured coverage using coverage.py.")
+    args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout &lt;= 0:
+        parser.error("--timeout must be positive and finite")
+
+    run_id = uuid4().hex
+    created_at = utc_now()
+    output = args.output_dir.resolve()
+    run_dir = output / "ci-runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=False)
+    provenance = git_provenance()
+    try:
+        coverage_version = metadata.version("coverage") if args.measure_coverage else None
+    except metadata.PackageNotFoundError:
+        coverage_version = None
+    evidence = {
+        "schema_version": 1, "run_id": run_id, "created_at": created_at,
+        "command": [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+        "cwd": str(ROOT), "python": sys.version, "coverage_version": coverage_version,
+        "coverage_mode": "measured" if args.measure_coverage else "model",
+        "commit": provenance["commit"], "git": provenance, "results": [],
+    }
+    exit_code = run_gate(evidence, run_dir, timeout=args.timeout, measured=args.measure_coverage)
+    evidence.update(passed=exit_code == 0, exit_code=exit_code, finished_at=utc_now())
+    report_path = run_dir / "ci_gate_evidence.json"
+    write_json(report_path, evidence)
+    files = [report_path]
+    if (run_dir / "coverage.json").is_file():
+        files.append(run_dir / "coverage.json")
+    write_json(run_dir / "manifest.json", {
+        "schema_version": 1, "run_id": run_id, "created_at": created_at,
+        "commit": evidence["commit"], "command": evidence["command"],
+        "python": evidence["python"], "coverage_version": coverage_version,
+        "sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
+    })
+    write_json(output / report_path.name, evidence)
+    print(f"CI gate {evidence['status']} at {evidence['stage']}: {report_path}")
+    return exit_code
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())
 </code></pre></details>
 <details class="example-file"><summary><code>src/ci_quality_gate/checks.py</code></summary>
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/ci_quality_gate/src/ci_quality_gate/checks.py">在 GitHub 查看此檔案</a></p>
@@ -325,20 +444,59 @@ def run_py_compile(paths: Iterable[Path]) -&gt; CheckResult:
     return CheckResult("py_compile", True, f"compiled {checked} python files")
 
 
-def run_unittest(project_root: Path) -&gt; CheckResult:
+def run_unittest(project_root: Path, *, timeout: float = 60, coverage_dir: Path | None = None) -&gt; CheckResult:
     command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
-    completed = subprocess.run(
-        command,
-        cwd=project_root,
-        env={**os.environ, "PYTHONPATH": "src"},
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if completed.returncode == 0:
-        return CheckResult("unittest", True, "unittest discover passed")
-    detail = (completed.stdout + completed.stderr).strip().splitlines()[-1:]
-    return CheckResult("unittest", False, detail[0] if detail else "unittest failed")
+    if coverage_dir is not None:
+        command = [
+            sys.executable, "-m", "coverage", "run",
+            f"--data-file={coverage_dir / '.coverage'}",
+            "--source=ci_quality_gate", "-m", *command[2:],
+        ]
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=project_root,
+            env={**os.environ, "PYTHONPATH": "src"},
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        return CheckResult("unittest_timeout", False, f"unittest exceeded {error.timeout:g}s")
+    lines = (completed.stdout + completed.stderr).splitlines()
+    count = next((line for line in lines if line.startswith("Ran ")), "")
+    if completed.returncode == 0 and count and not count.startswith("Ran 0 "):
+        return CheckResult("unittest", True, count)
+    detail = lines[-1] if lines else "no test output"
+    return CheckResult("unittest", False, f"exit {completed.returncode}: {detail}")
+
+
+def measure_coverage(project_root: Path, run_dir: Path, *, timeout: float, floor: int = 80) -&gt; CheckResult:
+    output = run_dir / "coverage.json"
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable, "-m", "coverage", "json",
+                f"--data-file={run_dir / '.coverage'}", "-o", str(output),
+                f"--fail-under={floor}",
+            ],
+            cwd=project_root,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return CheckResult("coverage_timeout", False, f"coverage report exceeded {timeout:g}s")
+    if completed.returncode in (0, 2) and output.is_file():
+        totals = json.loads(output.read_text(encoding="utf-8"))["totals"]
+        return CheckResult(
+            "measured_coverage",
+            completed.returncode == 0,
+            f"ci_quality_gate line coverage {totals['percent_covered']:.2f}% (floor {floor}%)",
+        )
+    return CheckResult("measured_coverage", False, f"coverage report unavailable (exit {completed.returncode})")
 
 
 def check_coverage_policy(covered_items: int, total_items: int, floor: int = 80) -&gt; CheckResult:
@@ -354,33 +512,45 @@ def check_runtime_matrix(stable: str, beta: str) -&gt; tuple[CheckResult, CheckR
     beta_ok = beta.startswith("3.15")
     return (
         CheckResult("stable_runtime", stable_ok, f"stable runtime lane {stable}", blocking=True),
-        CheckResult("beta_runtime", beta_ok, f"beta preview lane {beta}", blocking=False),
+        CheckResult("beta_runtime", beta_ok, f"optional compatibility lane {beta}", blocking=False),
     )
 
 
 def check_workflow_contract(path: Path) -&gt; CheckResult:
     text = path.read_text(encoding="utf-8")
-    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15-dev", "compile", "test"]
+    required = ["pull_request", "push", "workflow_dispatch", "3.14", "3.15", "compile", "test"]
     missing = [item for item in required if item not in text]
     if missing:
         return CheckResult("workflow_contract", False, f"missing workflow tokens: {', '.join(missing)}")
-    return CheckResult("workflow_contract", True, "workflow has trigger, matrix, compile, and test")
+    return CheckResult("workflow_contract", True, "workflow contains expected tutorial tokens")
 
 
 def build_release_evidence(report: GateReport) -&gt; str:
     return json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def evaluate_gate(project_root: Path, version: str, commit: str) -&gt; GateReport:
+def evaluate_gate(
+    project_root: Path,
+    version: str,
+    commit: str,
+    *,
+    timeout: float = 60,
+    coverage_dir: Path | None = None,
+) -&gt; GateReport:
     source_files = sorted((project_root / "src").glob("ci_quality_gate/*.py"))
     script_files = sorted((project_root / "scripts").glob("*.py"))
-    results: list[CheckResult] = [
-        run_py_compile([*source_files, *script_files]),
-        run_unittest(project_root),
-        check_coverage_policy(covered_items=9, total_items=10, floor=80),
-        check_workflow_contract(project_root / ".github" / "workflows" / "python-ci.yml"),
-    ]
-    results.extend(check_runtime_matrix(stable="3.14", beta="3.15-dev"))
+    tests = sorted((project_root / "tests").glob("test_*.py"))
+    compiled = run_py_compile([*source_files, *script_files, *tests])
+    unit = run_unittest(project_root, timeout=timeout, coverage_dir=coverage_dir)
+    results = [compiled, unit]
+    if not unit.passed:
+        return GateReport(version=version, commit=commit, results=tuple(results))
+    if coverage_dir is None:
+        results.append(check_coverage_policy(covered_items=9, total_items=10, floor=80))
+    else:
+        results.append(measure_coverage(project_root, coverage_dir, timeout=timeout))
+    results.append(check_workflow_contract(project_root / ".github" / "workflows" / "python-ci.yml"))
+    results.extend(check_runtime_matrix(stable="3.14", beta="3.15"))
     return GateReport(version=version, commit=commit, results=tuple(results))
 </code></pre></details>
 <details class="example-file"><summary><code>src/ci_quality_gate/pipeline.py</code></summary>
@@ -435,9 +605,13 @@ __all__ = [
 <p><a href="https://github.com/JasonChiu1984/python-note/blob/main/%E7%AF%84%E4%BE%8B%E7%A8%8B%E5%BC%8F%E7%A2%BC/ci_quality_gate/tests/test_ci_quality_gate.py">在 GitHub 查看此檔案</a></p>
 <pre tabindex="0"><code>from __future__ import annotations
 
+import json
 from pathlib import Path
+import py_compile
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from ci_quality_gate.checks import (
     CheckResult,
@@ -446,6 +620,10 @@ from ci_quality_gate.checks import (
     check_coverage_policy,
     check_runtime_matrix,
     check_workflow_contract,
+    evaluate_gate,
+    measure_coverage,
+    run_py_compile,
+    run_unittest,
 )
 from ci_quality_gate.pipeline import CIJob, Pipeline
 
@@ -493,6 +671,77 @@ class QualityGateTests(unittest.TestCase):
         results = Pipeline(jobs).run()
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].name, "compile")
+
+    def test_invalid_syntax_surfaces_a_compile_failure(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invalid.py"
+            path.write_text("def invalid(\n", encoding="utf-8")
+            with self.assertRaises(py_compile.PyCompileError):
+                run_py_compile([path])
+
+    def test_unittest_rejects_empty_test_discovery_and_nonzero_exit(self) -&gt; None:
+        for completed in (
+            subprocess.CompletedProcess([], 0, "", "Ran 0 tests\nOK\n"),
+            subprocess.CompletedProcess([], 1, "", "Ran 1 test\nFAILED (failures=1)\n"),
+        ):
+            with self.subTest(completed=completed), patch(
+                "ci_quality_gate.checks.subprocess.run", return_value=completed,
+            ):
+                self.assertFalse(run_unittest(Path(".")).passed)
+
+    def test_unittest_reports_timeout(self) -&gt; None:
+        with patch("ci_quality_gate.checks.subprocess.run", side_effect=subprocess.TimeoutExpired("test", 1)):
+            result = run_unittest(Path("."), timeout=1)
+        self.assertEqual(result.name, "unittest_timeout")
+        self.assertFalse(result.passed)
+
+    def test_measured_coverage_keeps_the_report_when_below_floor(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "coverage.json"
+            report.write_text(json.dumps({"totals": {"percent_covered": 71.5}}), encoding="utf-8")
+            completed = subprocess.CompletedProcess([], 2, "", "")
+            with patch("ci_quality_gate.checks.subprocess.run", return_value=completed):
+                result = measure_coverage(root, root, timeout=1)
+            self.assertFalse(result.passed)
+            self.assertIn("71.50%", result.detail)
+            self.assertTrue(report.is_file())
+
+    def test_measured_coverage_reports_unavailable_and_timeout(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            completed = subprocess.CompletedProcess([], 1, "", "")
+            with patch("ci_quality_gate.checks.subprocess.run", return_value=completed):
+                self.assertFalse(measure_coverage(root, root, timeout=1).passed)
+            with patch("ci_quality_gate.checks.subprocess.run", side_effect=subprocess.TimeoutExpired("coverage", 1)):
+                self.assertEqual(measure_coverage(root, root, timeout=1).name, "coverage_timeout")
+
+    def test_gate_uses_actual_coverage_in_measured_mode(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow = root / ".github" / "workflows" / "python-ci.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text("pull_request push workflow_dispatch 3.14 3.15 compile test", encoding="utf-8")
+            (root / "coverage.json").write_text(
+                json.dumps({"totals": {"percent_covered": 84}}), encoding="utf-8",
+            )
+            test_result = subprocess.CompletedProcess([], 0, "", "Ran 1 test\nOK\n")
+            coverage_result = subprocess.CompletedProcess([], 0, "", "")
+            with patch("ci_quality_gate.checks.subprocess.run", side_effect=[test_result, coverage_result]) as run:
+                report = evaluate_gate(root, "0.1.0", "abc123", coverage_dir=root)
+            self.assertTrue(report.passed)
+            self.assertIn("coverage", run.call_args_list[0].args[0])
+            self.assertIn("measured_coverage", [check.name for check in report.results])
+            self.assertNotIn("coverage_policy", [check.name for check in report.results])
+
+    def test_gate_preserves_test_failure_as_the_blocking_result(self) -&gt; None:
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "ci_quality_gate.checks.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 1, "", "FAILED\n"),
+        ):
+            report = evaluate_gate(Path(tmp), "0.1.0", "abc123")
+        self.assertFalse(report.passed)
+        self.assertEqual([check.name for check in report.results], ["py_compile", "unittest"])
 
 
 if __name__ == "__main__":
@@ -584,12 +833,12 @@ if __name__ == &quot;__main__&quot;:
       local: [
         ["local-compile", "Local", "py_compile 是最低成本語法 gate", "它會編譯指定檔案。用匯入檢查或 smoke test 補上依賴、擴充模組及模組頂層執行的驗證。", "python -m py_compile src/pkg/*.py", "syntax gate is fast."],
         ["local-unit", "Local", "unittest gate 驗證核心行為", "標準庫 unittest 可讓教材不依賴第三方套件，先把 gate 概念跑通。", "PYTHONPATH=src python -m unittest discover -s tests -v", "behavior gate is repeatable."],
-        ["local-smoke", "Local", "smoke script 串起開發者入口", "一支 run_ci_gate.py 可以讓本機與 CI 共用同一組檢查。", "python scripts/run_ci_gate.py", "local gate matches CI."],
+        ["local-smoke", "Local", "smoke script 串起開發者入口", "一支 run_ci_gate.py 可以讓本機與 CI 共用同一組檢查。", "python scripts/run_ci_gate.py --measure-coverage", "local gate matches CI."],
         ["local-fastfail", "Local", "Fail-fast 要用在阻擋型錯誤", "compile 失敗時不需要繼續跑後續 release gate，避免噪音。", "if blocking and failed: stop", "failure is easy to triage."]
       ],
       matrix: [
-        ["matrix-stable", "Matrix", "Stable runtime lane 是正式交付基準", "此例以 3.14 作為部署基準。CI 要列出全部宣稱支援的版本。", "python-version: 3.14", "production baseline is clear."],
-        ["matrix-beta", "Matrix", "依支援範圍決定 3.15 的發布條件", "Python 3.15 已正式發布。已承諾支援時，它必須通過；若仍在評估，可另設試行工作。", "python-version: ['3.13', '3.14', '3.15']", "advertised runtime support is verified."],
+        ["matrix-stable", "Matrix", "以必要測試線驗證目前支援版本", "本範例以 3.14 為必要檢查，3.14.11 是 2026-12-28 查核的上游維護版。專案正式支援的版本應各自通過測試。", "python-version: 3.14", "production baseline is clear."],
+        ["matrix-beta", "Matrix", "依支援範圍決定 3.15 的發布條件", "Python 3.15 已正式發布。已承諾支援時，它必須通過；若仍在評估，可另設試行工作。", "python-version: ['3.14', '3.15']", "advertised runtime support is verified."],
         ["matrix-os", "Matrix", "OS matrix 要跟部署環境對齊", "Linux service、Windows tool、macOS desktop package 的 matrix 不應完全相同。", "runs-on: ubuntu-latest", "CI reflects deployment target."],
         ["matrix-dependency", "Matrix", "Dependency matrix 不要無限制膨脹", "只挑風險最高的 Python 與 dependency 組合，避免 CI 太慢失去回饋價值。", "minimum + deployed + supported target", "feedback remains practical."]
       ],
@@ -614,8 +863,8 @@ if __name__ == &quot;__main__&quot;:
       sample: [
         ["sample-compile", "Sample", "範例執行 py_compile gate", "run_ci_gate.py 會編譯 src 與 scripts，先排除語法錯誤。", "run_py_compile(paths)", "compile gate passes."],
         ["sample-tests", "Sample", "範例執行 unittest gate", "範例測試 coverage policy、matrix policy、non-blocking failure 與 pipeline fail-fast。", "python -m unittest discover -s tests -v", "unit gate passes."],
-        ["sample-workflow", "Sample", "範例檢查 workflow contract", "workflow contract 會確認 trigger、stable/beta matrix、compile 與 test token。", "check_workflow_contract(path)", "workflow contract is present."],
-        ["sample-evidence", "Sample", "範例輸出 evidence manifest", "ci_gate_evidence.json 保存版本、commit、每個 gate 結果與 blocking 狀態。", "build_release_evidence(report)", "release evidence is written."]
+        ["sample-workflow", "Sample", "範例檢查 workflow contract", "範例檢查觸發條件、矩陣與編譯測試字串。GitHub Actions 結果由實際執行紀錄驗證。", "check_workflow_contract(path)", "workflow contract is present."],
+        ["sample-evidence", "Sample", "範例輸出 evidence manifest", "每輪保留執行識別碼、時間、提交、檢查結果及 SHA-256 清單。", "python scripts/run_ci_gate.py --measure-coverage", "release evidence is written."]
       ]
     };
     const completedKey = "python-ci-quality-completed";

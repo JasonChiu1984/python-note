@@ -13,9 +13,19 @@
 
 ## 本機驗收
 
+要重現 CPython 3.14 的回歸測試，請在範例目錄建立獨立的虛擬環境並使用鎖定依賴：
+
+```bash
+python3.14 -m venv /tmp/numpy-feature-tests
+/tmp/numpy-feature-tests/bin/python -m pip install -r ../requirements-data-test-py314.txt
+PYTHONPATH=src /tmp/numpy-feature-tests/bin/python -m pytest -q tests
+```
+
+安裝套件與執行 CLI 示範：
+
 ```bash
 python -m pip install -e ".[test]"
-pytest -q
+python -m pytest -q
 numpy-feature-pipeline samples/features.csv --out-dir /tmp/numpy-feature-demo
 ```
 
