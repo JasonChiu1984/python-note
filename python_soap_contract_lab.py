@@ -151,7 +151,8 @@ def read_response(version, reply):
         raise ContractError("回應容器的元素間不得有文字")
     if any(len(e) or e.attrib for e in child):
         raise ContractError("欄位應為純文字")
-    text = (child[0].text or "").strip()
+    # xsd:decimal collapse normalizes only XML whitespace, not Unicode spaces.
+    text = (child[0].text or "").strip(" \t\r\n")
     if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
         raise ContractError("不是 xsd:decimal 的本實驗詞彙格式")
     value, unit = Decimal(text), child[1].text
@@ -241,6 +242,19 @@ class Tests(unittest.TestCase):
         for a, b in ((b"degC", b"degF"), (b"7.25", b"150.01"), (b"7.25", b"7e0")):
             with self.subTest(value=b), self.assertRaises(ContractError):
                 read_response("1.2", Reply(200, item.content_type, item.body.replace(a, b)))
+
+    def test_decimal_whitespace_matches_xsd(self):
+        for v in SOAP:
+            item = success(v)
+            for pad in (" ", "\t", "\r", "\n", " \t\r\n"):
+                body = item.body.replace(b"7.25", (pad + "7.25" + pad).encode())
+                with self.subTest(version=v, pad=repr(pad)):
+                    self.assertEqual(read_response(v, Reply(200, item.content_type, body)), Decimal("7.25"))
+            for pad in ("\u0085", "\u00a0", "\u2003", "\u202f", "\u3000"):
+                for text in (pad + "7.25", "7.25" + pad, pad + "7.25" + pad):
+                    body = item.body.replace(b"7.25", text.encode())
+                    with self.subTest(version=v, text=repr(text)), self.assertRaises(ContractError):
+                        read_response(v, Reply(200, item.content_type, body))
 
     def test_header_is_not_silently_ignored(self):
         env = SOAP["1.2"]

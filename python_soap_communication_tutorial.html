@@ -56,7 +56,7 @@ Content-Type: application/soap+xml; charset=utf-8; action="urn:teaching:gateway:
 <section id="lab"><h2>07｜離線 Python：同一個契約驗兩版 SOAP</h2>
 <p><a href="python_soap_contract_lab.py" download>下載 Python 程式與單元測試</a>。存到本機後執行：</p>
 <pre><code>python3 python_soap_contract_lab.py -v</code></pre>
-<p>程式是額外縮窄的教學 profile：限定單一 Body 操作、拒絕所有 Header、限定 UTF-8、大小 32 KiB、深度 16、節點 200，並依 QName 驗證值和單位。<code>ReadPointResponse</code> 採元素序列：只允許空格、Tab、CR 或 LF 作為排版，拒絕欄位前、後或欄位間的其他文字。不是通用 SOAP client、不開網路、不執行 WSDL 服務。離線程式只實作窄化應用驗證，不能取代完整 XSD 驗證器或 SOAP 處理模型。<code>CHW_01</code> 的格式限制是應用規則，XSD 此處只宣告字串。</p>
+<p>程式是額外縮窄的教學 profile：限定單一 Body 操作、拒絕所有 Header、限定 UTF-8、大小 32 KiB、深度 16、節點 200，並依 QName 驗證值和單位。<code>ReadPointResponse</code> 採元素序列：只允許空格、Tab、CR 或 LF 作為排版，拒絕欄位前、後或欄位間的其他文字。<code>value</code> 的 <code>xsd:decimal</code> 正規化也只移除 XML 定義的四種邊界空白；不換行空格等 Unicode 空白並非合法十進位詞彙。不是通用 SOAP client、不開網路、不執行 WSDL 服務。離線程式只實作窄化應用驗證，不能取代完整 XSD 驗證器或 SOAP 處理模型。<code>CHW_01</code> 的格式限制是應用規則，XSD 此處只宣告字串。</p>
 <details><summary>展開完整實驗程式</summary><pre><code>&quot;&quot;&quot;離線 SOAP 契約實驗；不啟動伺服器、不送 HTTP、不接真實設備。&quot;&quot;&quot;
 import re
 import unittest
@@ -210,7 +210,8 @@ def read_response(version, reply):
         raise ContractError(&quot;回應容器的元素間不得有文字&quot;)
     if any(len(e) or e.attrib for e in child):
         raise ContractError(&quot;欄位應為純文字&quot;)
-    text = (child[0].text or &quot;&quot;).strip()
+    # xsd:decimal collapse normalizes only XML whitespace, not Unicode spaces.
+    text = (child[0].text or &quot;&quot;).strip(&quot; \t\r\n&quot;)
     if not re.fullmatch(r&quot;[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)&quot;, text):
         raise ContractError(&quot;不是 xsd:decimal 的本實驗詞彙格式&quot;)
     value, unit = Decimal(text), child[1].text
@@ -300,6 +301,19 @@ class Tests(unittest.TestCase):
         for a, b in ((b&quot;degC&quot;, b&quot;degF&quot;), (b&quot;7.25&quot;, b&quot;150.01&quot;), (b&quot;7.25&quot;, b&quot;7e0&quot;)):
             with self.subTest(value=b), self.assertRaises(ContractError):
                 read_response(&quot;1.2&quot;, Reply(200, item.content_type, item.body.replace(a, b)))
+
+    def test_decimal_whitespace_matches_xsd(self):
+        for v in SOAP:
+            item = success(v)
+            for pad in (&quot; &quot;, &quot;\t&quot;, &quot;\r&quot;, &quot;\n&quot;, &quot; \t\r\n&quot;):
+                body = item.body.replace(b&quot;7.25&quot;, (pad + &quot;7.25&quot; + pad).encode())
+                with self.subTest(version=v, pad=repr(pad)):
+                    self.assertEqual(read_response(v, Reply(200, item.content_type, body)), Decimal(&quot;7.25&quot;))
+            for pad in (&quot;\u0085&quot;, &quot;\u00a0&quot;, &quot;\u2003&quot;, &quot;\u202f&quot;, &quot;\u3000&quot;):
+                for text in (pad + &quot;7.25&quot;, &quot;7.25&quot; + pad, pad + &quot;7.25&quot; + pad):
+                    body = item.body.replace(b&quot;7.25&quot;, text.encode())
+                    with self.subTest(version=v, text=repr(text)), self.assertRaises(ContractError):
+                        read_response(v, Reply(200, item.content_type, body))
 
     def test_header_is_not_silently_ignored(self):
         env = SOAP[&quot;1.2&quot;]
